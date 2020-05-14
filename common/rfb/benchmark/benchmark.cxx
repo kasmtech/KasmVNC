@@ -38,8 +38,8 @@
 
 namespace benchmarking {
     class MockBufferStream final : public rdr::BufferedInStream {
-        bool fillBuffer(size_t maxSize, bool wait) override {
-            return true;
+        bool fillBuffer(size_t maxSize) override {
+            return false;
         }
     };
 

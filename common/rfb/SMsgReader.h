@@ -24,60 +24,107 @@
 #ifndef __RFB_SMSGREADER_H__
 #define __RFB_SMSGREADER_H__
 
+#include <vector>
+
+#include <rdr/types.h>
+
 namespace rdr { class InStream; }
 
 namespace rfb {
   class SMsgHandler;
+
+  // All read methods are non-blocking: they return true once a complete
+  // message (or step) has been processed, or false if more data is needed
+  // first, in which case they must be called again once more data has
+  // arrived. Partial progress is kept between calls, so a peer sending a
+  // message slowly only delays its own connection.
 
   class SMsgReader {
   public:
     SMsgReader(SMsgHandler* handler, rdr::InStream* is);
     virtual ~SMsgReader() = default;
 
-    void readClientInit();
+    bool readClientInit();
 
     // readMsg() reads a message, calling the handler as appropriate.
-    void readMsg();
+    bool readMsg();
 
     rdr::InStream* getInStream() { return is; }
 
   protected:
-    void readSetPixelFormat();
-    void readSetEncodings();
-    void readSetDesktopSize();
-    void readSetMaxVideoResolution();
+    bool readSetPixelFormat();
+    bool readSetEncodings();
+    bool readSetDesktopSize();
+    bool readSetMaxVideoResolution();
 
-    void readFramebufferUpdateRequest();
-    void readEnableContinuousUpdates();
+    bool readFramebufferUpdateRequest();
+    bool readEnableContinuousUpdates();
 
-    void readFence();
+    bool readFence();
 
-    void readKeyEvent();
-    void readPointerEvent();
-    void readClientCutText();
-    void readExtendedClipboard(rdr::S32 len);
-    void readRequestStats();
-    void readFrameStats();
-    void readNetworkStats();
-    void readSystemStats();
-    void readBinaryClipboard() const;
-    void readKeepAlive();
+    bool readKeyEvent();
+    bool readPointerEvent();
+    bool readClientCutText();
+    bool readRequestStats();
+    bool readFrameStats();
+    bool readNetworkStats();
+    bool readSystemStats();
+    bool readBinaryClipboard();
+    bool readKeepAlive();
 
-    void readQEMUMessage();
-    void readQEMUKeyEvent();
+    bool readQEMUMessage();
 
-    void readWebRTCSignal();
+    bool readWebRTCSignal();
 
-    void readLegacyUpgradeToUdp();
-    void readSubscribeUnixRelay();
-    void readUnixRelay();
-    void readVideoEncodersRequest() const;
-    void readDirectMouseEvent() const;
-    void readLatencyMeasurementRequest() const;
-    void readTouchEvent() const;
+    bool readLegacyUpgradeToUdp();
+    bool readSubscribeUnixRelay();
+    bool readUnixRelay();
+    bool readVideoEncodersRequest();
+    bool readDirectMouseEvent();
+    bool readLatencyMeasurementRequest();
+    bool readTouchEvent();
+
+    // Discards the rest of the current message without buffering it.
+    bool skipMessage(size_t len);
+    // Consumes up to "remaining" bytes, returning true once all are gone.
+    bool skipBytes(size_t& remaining);
+    // Appends to "payload" until it holds "total" bytes, without requiring
+    // the whole payload to fit in the input stream's buffer.
+    bool readPayload(std::vector<rdr::U8>& payload, size_t total);
 
     SMsgHandler* handler;
     rdr::InStream* is;
+
+  private:
+    enum MsgState {
+      MSGSTATE_IDLE,     // waiting for a message type
+      MSGSTATE_MESSAGE,  // reading the body of currentMsgType
+      MSGSTATE_SKIP,     // discarding the rest of the current message
+    };
+
+    MsgState state;
+    rdr::U8 currentMsgType;
+    size_t skipRemaining;
+
+    // Progress through a multi-step message (binary clipboard, unix relay)
+    // that cannot be buffered in one go
+    enum PayloadStage {
+      PAYLOAD_HEADER,
+      PAYLOAD_ENTRY_HEADER,
+      PAYLOAD_ENTRY_DATA,
+      PAYLOAD_ENTRY_SKIP,
+    };
+
+    PayloadStage payloadStage;
+    std::vector<rdr::U8> payload;
+    size_t payloadLen;
+
+    rdr::U8 clipNum, clipIndex, clipValid;
+    rdr::U32 clipTotal;
+    char clipMime[32];
+    char clipMimes[255][32];
+
+    char relayName[64];
   };
 }
 #endif

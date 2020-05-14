@@ -128,7 +128,7 @@ bool CSecurityVeNCrypt::processMsg(CConnection* cc)
   if (nAvailableTypes) {
     /* read in the types possible */
     if (!haveListOfTypes) {
-      if (is->checkNoWait(4)) {
+      if (is->hasData(4)) {
 	availableTypes[iAvailableType++] = is->readU32();
 	haveListOfTypes = (iAvailableType >= nAvailableTypes);
 	vlog.debug("Server offers security type %s (%d)",

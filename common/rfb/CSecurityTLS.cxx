@@ -144,7 +144,7 @@ bool CSecurityTLS::processMsg(CConnection* cc)
   client = cc;
 
   if (!session) {
-    if (!is->checkNoWait(1))
+    if (!is->hasData(1))
       return false;
 
     if (is->readU8() == 0)

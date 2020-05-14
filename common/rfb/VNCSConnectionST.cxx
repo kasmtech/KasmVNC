@@ -257,17 +257,20 @@ void VNCSConnectionST::processMessages()
     // multiple small responses.
     sock->cork(true);
 
-    while (getInStream()->checkNoWait(1)) {
-      if (pendingSyncFence) {
+    // processMsg() never blocks: it returns false once it needs more data
+    // than has arrived, and any partial message is resumed on the next read
+    // event. A slow client therefore cannot stall the server for others.
+    while (state() != RFBSTATE_CLOSING) {
+      if (pendingSyncFence)
         syncFence = true;
-        pendingSyncFence = false;
-      }
 
-      processMsg();
+      if (!processMsg())
+        break;
 
       if (syncFence) {
         writer()->writeFence(fenceFlags, fenceDataLen, fenceData);
         syncFence = false;
+        pendingSyncFence = false;
       }
     }
 
@@ -1936,7 +1939,7 @@ void VNCSConnectionST::setSocketTimeouts()
   soonestTimeout(&timeoutms, secsToMillis(rfb::Server::idleTimeout));
   if (timeoutms == 0)
     timeoutms = -1;
-  sock->inStream().setTimeout(timeoutms);
+  // Input is always non-blocking; only output still has a timeout
   sock->outStream().setTimeout(timeoutms);
 }
 

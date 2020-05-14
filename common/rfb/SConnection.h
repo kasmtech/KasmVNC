@@ -65,8 +65,11 @@ namespace rfb {
     void initialiseProtocol();
 
     // processMsg() should be called whenever there is data to read on the
-    // InStream.  You must have called initialiseProtocol() first.
-    void processMsg();
+    // InStream.  You must have called initialiseProtocol() first. It never
+    // blocks: it processes at most one message and returns true if it did,
+    // or false if more data is needed first. Call it repeatedly until it
+    // returns false.
+    bool processMsg();
 
     // approveConnection() is called to either accept or reject the connection.
     // If accept is false, the reason string gives the reason for the
@@ -264,11 +267,11 @@ namespace rfb {
 
     bool readyForSetColourMapEntries;
 
-    void processVersionMsg();
-    void processSecurityTypeMsg();
+    bool processVersionMsg();
+    bool processSecurityTypeMsg();
     void processSecurityType(int secType);
-    void processSecurityMsg();
-    void processInitMsg();
+    bool processSecurityMsg();
+    bool processInitMsg();
 
     int defaultMajorVersion, defaultMinorVersion;
     rdr::InStream* is;
