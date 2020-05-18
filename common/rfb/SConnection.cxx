@@ -217,12 +217,8 @@ void SConnection::processSecurityMsg()
 {
   vlog.debug("processing security message");
   try {
-    bool done = ssecurity->processMsg(this);
-    if (done) {
-      state_ = RFBSTATE_QUERYING;
-      //setAccessRights(ssecurity->getAccessRights());
-      queryConnection(ssecurity->getUserName());
-    }
+    if (!ssecurity->processMsg(this))
+      return;
   } catch (AuthFailureException& e) {
     vlog.error("AuthFailureException: %s", e.str());
     os->writeU32(secResultFailed);
@@ -231,6 +227,10 @@ void SConnection::processSecurityMsg()
     os->flush();
     throw;
   }
+
+  state_ = RFBSTATE_QUERYING;
+  //setAccessRights(ssecurity->getAccessRights());
+  queryConnection(ssecurity->getUserName());
 }
 
 void SConnection::processInitMsg()
