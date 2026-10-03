@@ -550,6 +550,12 @@ static void clearClipboardCb(void *messager)
   msgr->netClearClipboard();
 }
 
+static void viewerUserAgentCb(void *messager, const char *peer, const char *ua)
+{
+  GetAPIMessager *msgr = (GetAPIMessager *) messager;
+  msgr->netSetViewerUserAgent(peer, ua);
+}
+
 static void getSessionsCb(void *messager,  char **ptr)
 {
   GetAPIMessager *msgr =  (GetAPIMessager *) messager;
@@ -716,6 +722,7 @@ WebsocketListener::WebsocketListener(const struct sockaddr *listenaddr,
   settings.serverFrameStatsReadyCb = serverFrameStatsReadyCb;
 
   settings.clearClipboardCb = clearClipboardCb;
+  settings.viewerUserAgentCb = viewerUserAgentCb;
   settings.getSessionsCb = getSessionsCb;
   settings.get_system_stats_cb = get_system_stats_cb;
 

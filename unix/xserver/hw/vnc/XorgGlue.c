@@ -22,8 +22,13 @@
 #endif
 
 #include <assert.h>
+#include <string.h>
 
+#include <X11/Xatom.h>
+#include "dixstruct.h"
+#include "property.h"
 #include "scrnintstr.h"
+#include "windowstr.h"
 #ifdef RANDR
 #include "randrstr.h"
 #endif
@@ -38,6 +43,22 @@ const char *vncGetDisplay(void)
 unsigned long vncGetServerGeneration(void)
 {
   return serverGeneration;
+}
+
+// Publish the connected viewers (get_sessions JSON) on the root window, so
+// processes in the session can see who is watching and from what device:
+//   xprop -root _KASMVNC_VIEWERS
+void vncSetViewersProperty(const char *json)
+{
+  const char name[] = "_KASMVNC_VIEWERS";
+  Atom atom = MakeAtom(name, sizeof(name) - 1, TRUE);
+
+  if (atom == BAD_RESOURCE || !screenInfo.numScreens)
+    return;
+
+  dixChangeWindowProperty(serverClient, screenInfo.screens[0]->root, atom,
+                          XA_STRING, 8, PropModeReplace, strlen(json),
+                          (void *) json, TRUE);
 }
 
 void vncFatalError(const char *format, ...)

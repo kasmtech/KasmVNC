@@ -49,6 +49,7 @@ namespace network {
     void mainUpdateUserInfo(const uint8_t ownerConn, const uint8_t numUsers);
 
     void mainUpdateSessionsInfo(std::string newSessionsInfo);
+    std::string mainTakeViewerUserAgent(const char *peer);
 
     // from network threads
     uint8_t *netGetScreenshot(uint16_t w, uint16_t h, const uint8_t q, const bool dedup, uint32_t &len);
@@ -70,6 +71,7 @@ namespace network {
     void netClearClipboard();
     void netUpdateSystemStats();
     void netGetSystemStats(const char **ptr, uint32_t *len);
+    void netSetViewerUserAgent(const char *peer, const char *ua);
 
     enum USER_ACTION {
       NONE,
@@ -148,6 +150,10 @@ namespace network {
     pthread_mutex_t userInfoMutex;
     std::mutex sessionInfoMutex;
     std::string sessionsInfo;
+
+    // User-Agent per websocket proxy socket, from handshake to accept
+    std::mutex viewerUserAgentMutex;
+    std::map<std::string, std::string> viewerUserAgents;
 
     SystemStats system_stats;
     std::mutex system_stats_mutex;

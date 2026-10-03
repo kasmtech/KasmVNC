@@ -72,10 +72,15 @@ namespace rfb {
   struct SessionInfo {
     std::string userName;
     time_t connectionTime;
-    SessionInfo(const std::string& name, const time_t& time)
+    std::string userAgent;
+    bool touch;
+    SessionInfo(const std::string& name, const time_t& time,
+                const std::string& ua = "", bool touch_ = false)
     {
       userName = name;
       connectionTime = time;
+      userAgent = ua;
+      touch = touch_;
     }
 
     };

@@ -119,6 +119,8 @@ public:
   virtual void receivedUnixRelayData(const char name[], const unsigned char *buf,
                                      const unsigned len);
 
+  virtual void viewersChanged(const char* json);
+
 protected:
   bool handleListenerEvent(int fd,
                            std::list<network::SocketListener*>* sockets,

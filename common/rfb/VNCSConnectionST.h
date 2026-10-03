@@ -235,6 +235,10 @@ namespace rfb {
     // Returns connection time
     time_t getConnectionTime() const { return connectionTime; }
 
+    // Viewer's browser User-Agent (websocket clients only; empty otherwise)
+    const std::string& getViewerUserAgent() const { return viewerUserAgent; }
+    bool viewerSupportsTouch() const { return cp.supportsTouchEvents; }
+
     // Returns access rights
     AccessRights getAccessRights() const { return accessRights; }
   private:
@@ -381,6 +385,7 @@ namespace rfb {
     char unixRelaySubscriptions[MAX_UNIX_RELAYS][MAX_UNIX_RELAY_NAME_LEN] = {};
     bool complainedAboutNoViewRights;
     std::string clientUsername;
+    std::string viewerUserAgent;
     bool pendingClientRefresh{false};
     uint32_t pendingLatencyMeasurementId{0};
   };

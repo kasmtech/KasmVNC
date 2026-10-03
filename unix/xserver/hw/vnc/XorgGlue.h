@@ -46,6 +46,8 @@ void vncGetScreenFormat(int scrIdx, int *depth, int *bpp,
 int vncGetScreenX(int scrIdx);
 int vncGetScreenY(int scrIdx);
 
+void vncSetViewersProperty(const char *json);
+
 // These hide in xvnc.c or vncModule.c
 void vncClientGone(int fd);
 int vncRandRCanCreateScreenOutputs(int scrIdx, int extraOutputs);

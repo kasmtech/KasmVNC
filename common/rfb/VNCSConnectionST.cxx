@@ -123,8 +123,11 @@ VNCSConnectionST::VNCSConnectionST(VNCServerST* server_, network::Socket *s, con
 
   server->clients.push_front(this);
 
-  if (server->apimessager)
+  if (server->apimessager) {
+    CharArray peerAddress(sock->getPeerAddress());
+    viewerUserAgent = server->apimessager->mainTakeViewerUserAgent(peerAddress.buf);
     server->apimessager->mainUpdateUserInfo(checkOwnerConn(), server->clients.size());
+  }
 }
 
 
@@ -1301,6 +1304,8 @@ void VNCSConnectionST::supportsTouchEvents() {
 
     if (Server::allowTouchSupport)
         writer()->writeTouchEventsSupported();
+    if (server->apimessager && authenticated())
+        server->updateSessionUsersList();
 }
 
 bool VNCSConnectionST::handleTimeout(Timer* t)

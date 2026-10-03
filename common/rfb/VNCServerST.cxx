@@ -838,7 +838,8 @@ std::vector<SessionInfo> VNCServerST::getSessionUsers() {
     if (!client->authenticated()) {
       continue;
     }
-    users.push_back(SessionInfo(client->getUsername(),client->getConnectionTime()));
+    users.push_back(SessionInfo(client->getUsername(), client->getConnectionTime(),
+                                client->getViewerUserAgent(), client->viewerSupportsTouch()));
   }
   return users;
 }
@@ -847,6 +848,7 @@ void VNCServerST::updateSessionUsersList()
 {
   auto sessionUsers = getSessionUsers();
   std::string sessionUsersJson = formatUsersToJson(sessionUsers);
+  desktop->viewersChanged(sessionUsersJson.c_str());
   apimessager->mainUpdateSessionsInfo(sessionUsersJson);
 }
 

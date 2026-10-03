@@ -60,6 +60,7 @@ typedef struct {
 
     char      user[USERNAME_LEN];
     char      ip[64];
+    char      useragent[256];
 } ws_ctx_t;
 
 struct wspass_t {
@@ -111,6 +112,8 @@ typedef struct {
     void (*getSessionsCb)(void *messager, char **buf);
 
     void (*get_system_stats_cb)(void *messager, const char **ptr, uint32_t *len);
+    // peer = proxy socket name (as WebSocket::getPeerAddress() sees it); ua NULL = forget
+    void (*viewerUserAgentCb)(void *messager, const char *peer, const char *ua);
 } settings_t;
 
 #ifdef __cplusplus

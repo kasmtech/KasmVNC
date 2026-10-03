@@ -265,12 +265,18 @@ void proxy_handler(ws_ctx_t *ws_ctx) {
         return;
     }
 
+    if (settings.viewerUserAgentCb)
+        settings.viewerUserAgentCb(settings.messager, myaddr.sun_path + 1,
+                                   ws_ctx->useragent);
+
     handler_msg("connecting to VNC target\n");
 
     if (connect(tsock, (struct sockaddr *) &addr, sizeof(sa_family_t) + strlen(sockname)) < 0) {
         wserr("Could not connect to target: %s\n", strerror(errno));
         close(tsock);
 
+        if (settings.viewerUserAgentCb)
+            settings.viewerUserAgentCb(settings.messager, myaddr.sun_path + 1, NULL);
         return;
     }
 
@@ -278,6 +284,9 @@ void proxy_handler(ws_ctx_t *ws_ctx) {
 
     shutdown(tsock, SHUT_RDWR);
     close(tsock);
+
+    if (settings.viewerUserAgentCb)
+        settings.viewerUserAgentCb(settings.messager, myaddr.sun_path + 1, NULL);
 }
 
 #if 0

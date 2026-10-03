@@ -195,6 +195,17 @@ void GetAPIMessager::mainUpdateSessionsInfo(std::string newSessionsInfo)
 	lock.unlock();
 }
 
+std::string GetAPIMessager::mainTakeViewerUserAgent(const char *peer)
+{
+	std::lock_guard<std::mutex> lock(viewerUserAgentMutex);
+	const auto it = viewerUserAgents.find(peer);
+	if (it == viewerUserAgents.end())
+		return {};
+	std::string ua = std::move(it->second);
+	viewerUserAgents.erase(it);
+	return ua;
+}
+
 // from network threads
 uint8_t *GetAPIMessager::netGetScreenshot(uint16_t w, uint16_t h,
 	const uint8_t q, const bool dedup, uint32_t &len) {
@@ -564,6 +575,15 @@ void GetAPIMessager::netGetUsers(const char **outptr) {
 const std::string_view GetAPIMessager::netGetSessions()
 {
 	return sessionsInfo;
+}
+
+void GetAPIMessager::netSetViewerUserAgent(const char *peer, const char *ua)
+{
+	std::lock_guard<std::mutex> lock(viewerUserAgentMutex);
+	if (ua)
+		viewerUserAgents[peer] = ua;
+	else
+		viewerUserAgents.erase(peer);
 }
 
 void GetAPIMessager::netGetBottleneckStats(char *buf, uint32_t len) {

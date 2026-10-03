@@ -683,6 +683,11 @@ bool XserverDesktop::handleTimeout(Timer* t)
   return false;
 }
 
+void XserverDesktop::viewersChanged(const char* json)
+{
+  vncSetViewersProperty(json);
+}
+
 void XserverDesktop::receivedUnixRelayData(const char name[], const unsigned char *buf,
                                            const unsigned len)
 {

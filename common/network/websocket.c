@@ -1995,6 +1995,21 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
         }
     }
 
+    // Viewer User-Agent, so the session can tell a phone or tablet viewer
+    // apart. Printable ASCII only, without quotes or backslashes: it is
+    // embedded verbatim in the sessions JSON.
+    ws_ctx->useragent[0] = '\0';
+    const char *ua = strcasestr(handshake, "\r\nUser-Agent: ");
+    if (ua) {
+        ua += 14;
+        unsigned n = 0;
+        for (; *ua && *ua != '\r' && n < sizeof(ws_ctx->useragent) - 1; ua++) {
+            if (*ua >= 0x20 && *ua < 0x7f && *ua != '"' && *ua != '\\')
+                ws_ctx->useragent[n++] = *ua;
+        }
+        ws_ctx->useragent[n] = '\0';
+    }
+
     // Early URL parsing for the auth denies
     char url[2048] = "-";
     const char *end = strchr(handshake + 4, ' ');
