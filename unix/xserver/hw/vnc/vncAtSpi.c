@@ -207,6 +207,48 @@ static enum TextControlType is_text_control(AtspiAccessible *acc) {
     return TEXT_CONTROL_TYPE_NONE;
 }
 
+/* Chrome on X11 with a device scale factor (Xft/DPI) reports its own interface -
+ * frames, toolbar, address bar, popups - to AT-SPI in unscaled points, but web
+ * content in pixels, and its GetAccessibleAtPoint takes pixels. At scale 2.31 the
+ * address bar of a 1206-pixel-wide window is reported as 223x24+122+51 inside a
+ * 522x927 frame. ui_scale is the ratio for the window of the latest tap, from its
+ * X window's size over its frame's extents (find_window_at_point); 1 when they
+ * agree, as for GTK apps. Touched only on the AT-SPI thread. */
+static double ui_scale = 1.0;
+
+/* TRUE when acc is web content: it has a document ancestor below its frame. */
+static int in_web_document(AtspiAccessible *acc) {
+    AtspiAccessible *a = g_object_ref(acc);
+    int found = 0;
+    for (int i = 0; i < 64 && a; i++) {
+        AtspiRole r = atspi_accessible_get_role(a, NULL);
+        if (r == ATSPI_ROLE_DOCUMENT_WEB || r == ATSPI_ROLE_DOCUMENT_FRAME) {
+            found = 1;
+            break;
+        }
+        if (r == ATSPI_ROLE_FRAME || r == ATSPI_ROLE_WINDOW || r == ATSPI_ROLE_APPLICATION)
+            break;
+        AtspiAccessible *p = atspi_accessible_get_parent(a, NULL);
+        g_object_unref(a);
+        a = p;
+    }
+    if (a)
+        g_object_unref(a);
+    return found;
+}
+
+static int scaled(int v, double k) {
+    double d = v * k;
+    return (int) (d < 0 ? d - 0.5 : d + 0.5);
+}
+
+static void scale_rect(TextFieldRect *r, double k) {
+    r->x = scaled(r->x, k);
+    r->y = scaled(r->y, k);
+    r->w = scaled(r->w, k);
+    r->h = scaled(r->h, k);
+}
+
 static void get_rects(AtspiAccessible *acc, TapFocusInfo *info) {
     AtspiText *text = atspi_accessible_get_text_iface(acc);
     if (text) {
@@ -233,6 +275,11 @@ static void get_rects(AtspiAccessible *acc, TapFocusInfo *info) {
             g_free(r);
         }
         g_object_unref(comp);
+    }
+
+    if (ui_scale != 1.0 && !in_web_document(acc)) {
+        scale_rect(&info->caret, ui_scale);
+        scale_rect(&info->field, ui_scale);
     }
 }
 
@@ -262,6 +309,8 @@ static void collect_text_fields(AtspiAccessible *node, TextInputFields *out, int
                         slot->y = r->y;
                         slot->w = r->width;
                         slot->h = r->height;
+                        if (ui_scale != 1.0 && !in_web_document(child))
+                            scale_rect(slot, ui_scale);
                     }
                     g_free(r);
                 }
@@ -498,8 +547,11 @@ static double rect_iou(const HitRect *a, const HitRect *b) {
 
 /* TRUE when the window's extents contain (x, y); *out gets the rect.
  * Degenerate rects are skipped - xfwm4 always exposes a 5x5 decoy window
- * parked at (-1000,-1000) that even carries the ACTIVE state. */
-static int window_rect_at_point(AtspiAccessible *win, int x, int y, HitRect *out) {
+ * parked at (-1000,-1000) that even carries the ACTIVE state.
+ * xrect, when given, is the X window under the point, of the same process:
+ * if the extents are that window's size divided by one factor (Chrome's
+ * interface in points, see ui_scale), they're scaled by it and *k gets it. */
+static int window_rect_at_point(AtspiAccessible *win, int x, int y, const HitRect *xrect, HitRect *out, double *k) {
     AtspiComponent *comp = atspi_accessible_get_component_iface(win);
     if (!comp)
         return 0;
@@ -507,12 +559,22 @@ static int window_rect_at_point(AtspiAccessible *win, int x, int y, HitRect *out
     int inside = 0;
     AtspiRect *r = atspi_component_get_extents(comp, ATSPI_COORD_TYPE_SCREEN, NULL);
     if (r) {
-        if (r->width > 1 && r->height > 1 && x >= r->x && x < r->x + r->width && y >= r->y && y < r->y + r->height) {
+        HitRect e = {r->x, r->y, r->width, r->height};
+        double f = 1.0;
+        if (xrect && e.w > 1 && e.h > 1) {
+            double kx = (double) xrect->w / e.w, ky = (double) xrect->h / e.h;
+            if (kx > 1.05 && kx - ky < 0.02 * kx && ky - kx < 0.02 * kx) {
+                f = kx;
+                e.x = scaled(e.x, f);
+                e.y = scaled(e.y, f);
+                e.w = xrect->w;
+                e.h = xrect->h;
+            }
+        }
+        if (e.w > 1 && e.h > 1 && x >= e.x && x < e.x + e.w && y >= e.y && y < e.y + e.h) {
             inside = 1;
-            out->x = r->x;
-            out->y = r->y;
-            out->w = r->width;
-            out->h = r->height;
+            *out = e;
+            *k = f;
         }
         g_free(r);
     }
@@ -550,6 +612,7 @@ static AtspiAccessible *find_window_at_point(int x, int y) {
     double best_score = -1.0;
     long best_area = 0;
     int best_active = 0;
+    double best_k = 1.0;
 
     gint napps = atspi_accessible_get_child_count(desktop, NULL);
     for (gint i = 0; i < napps; i++) {
@@ -570,7 +633,8 @@ static AtspiAccessible *find_window_at_point(int x, int y) {
                 continue;
 
             HitRect wrect;
-            if (window_rect_at_point(win, x, y, &wrect)) {
+            double k = 1.0;
+            if (window_rect_at_point(win, x, y, pid_match && have_xrect ? &xrect : NULL, &wrect, &k)) {
                 int active = 0;
                 AtspiStateSet *states = atspi_accessible_get_state_set(win);
                 if (states) {
@@ -602,6 +666,7 @@ static AtspiAccessible *find_window_at_point(int x, int y) {
                     best_score = score;
                     best_area = area;
                     best_active = active;
+                    best_k = k;
                 }
             }
             g_object_unref(win);
@@ -609,6 +674,11 @@ static AtspiAccessible *find_window_at_point(int x, int y) {
         g_object_unref(app);
     }
     g_object_unref(desktop);
+    if (best) {
+        if (best_k != ui_scale)
+            ATSPI_TRACE("vncAtSpi: window interface scale %.2f (was %.2f)\n", best_k, ui_scale);
+        ui_scale = best_k;
+    }
     return best;
 }
 
