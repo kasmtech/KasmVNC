@@ -122,6 +122,12 @@ namespace rfb {
     bool supportsDirectMouse;
     bool supportsTouchEvents{false};
 
+    // The viewer's device, from the client (pseudoEncodingDevice*):
+    // deviceUnknown until a client sends it.
+    enum DeviceClass { deviceUnknown, deviceDesktop, devicePhone, deviceTablet };
+    DeviceClass deviceClass{deviceUnknown};
+    int devicePixelRatio{0};  // hundredths; 0 = not sent
+
     bool supportsUdp;
 
     int compressLevel;

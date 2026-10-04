@@ -47,6 +47,8 @@ void SMsgHandler::setEncodings(int nEncodings, const rdr::S32* encodings)
   firstQEMUKeyEvent = !cp.supportsQEMUKeyEvent;
   firstDirectMouse = !cp.supportsDirectMouse;
   const bool firstTouchEvents = !cp.supportsTouchEvents;
+  const ConnParams::DeviceClass oldDeviceClass = cp.deviceClass;
+  const int oldDevicePixelRatio = cp.devicePixelRatio;
 
   cp.setEncodings(nEncodings, encodings);
 
@@ -64,6 +66,8 @@ void SMsgHandler::setEncodings(int nEncodings, const rdr::S32* encodings)
     supportsDirectMouse();
   if (cp.supportsTouchEvents && firstTouchEvents)
       supportsTouchEvents();
+  if (cp.deviceClass != oldDeviceClass || cp.devicePixelRatio != oldDevicePixelRatio)
+    deviceInfoChanged();
 }
 
 void SMsgHandler::supportsDirectMouse()
@@ -71,6 +75,8 @@ void SMsgHandler::supportsDirectMouse()
 }
 
 void SMsgHandler::supportsTouchEvents() {}
+
+void SMsgHandler::deviceInfoChanged() {}
 
 void SMsgHandler::handleClipboardAnnounceBinary(const unsigned, const char mimes[][32])
 {

@@ -107,6 +107,9 @@ namespace rfb {
     // client supports the direct mouse extension
     virtual void supportsDirectMouse();
     virtual void supportsTouchEvents();
+    // deviceInfoChanged() is called when SetEncodings changes the viewer's
+    // device class or pixel ratio (ConnParams::deviceClass, devicePixelRatio).
+    virtual void deviceInfoChanged();
 
     virtual void udpUpgrade(const char *resp) = 0;
     virtual void udpDowngrade(const bool) = 0;

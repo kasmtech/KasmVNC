@@ -238,6 +238,17 @@ namespace rfb {
     // Viewer's browser User-Agent (websocket clients only; empty otherwise)
     const std::string& getViewerUserAgent() const { return viewerUserAgent; }
     bool viewerSupportsTouch() const { return cp.supportsTouchEvents; }
+    // The viewer's device as its client reports it: "desktop", "phone",
+    // "tablet", or empty when the client doesn't say (older clients).
+    const char* viewerDevice() const {
+      switch (cp.deviceClass) {
+      case ConnParams::deviceDesktop: return "desktop";
+      case ConnParams::devicePhone: return "phone";
+      case ConnParams::deviceTablet: return "tablet";
+      default: return "";
+      }
+    }
+    int viewerDevicePixelRatio() const { return cp.devicePixelRatio; }
 
     // Returns access rights
     AccessRights getAccessRights() const { return accessRights; }
@@ -279,6 +290,7 @@ namespace rfb {
     virtual void supportsLEDState();
     void supportsDirectMouse() override;
     void supportsTouchEvents() override;
+    void deviceInfoChanged() override;
 
     bool isPointerEventValid();
 

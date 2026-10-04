@@ -154,6 +154,8 @@ void ConnParams::setEncodings(int nEncodings, const rdr::S32* encodings)
   supportsDisconnectNotify = false;
   supportsDirectMouse = false;
   supportsTouchEvents = false;
+  deviceClass = deviceUnknown;
+  devicePixelRatio = 0;
   compressLevel = -1;
   qualityLevel = -1;
   fineQualityLevel = -1;
@@ -235,6 +237,15 @@ void ConnParams::setEncodings(int nEncodings, const rdr::S32* encodings)
       supportsTouchEvents = true;
       clientparlog("touchEvents", true);
       break;
+    case pseudoEncodingDeviceDesktop:
+      deviceClass = deviceDesktop;
+      break;
+    case pseudoEncodingDevicePhone:
+      deviceClass = devicePhone;
+      break;
+    case pseudoEncodingDeviceTablet:
+      deviceClass = deviceTablet;
+      break;
     case pseudoEncodingFence:
       supportsFence = true;
       clientparlog("fence", true);
@@ -275,6 +286,10 @@ void ConnParams::setEncodings(int nEncodings, const rdr::S32* encodings)
         kasmPassed[KASM_MAX_VIDEO_RESOLUTION] = true;
       break;
     }
+
+    if (encodings[i] >= pseudoEncodingDevicePixelRatio100 &&
+        encodings[i] <= pseudoEncodingDevicePixelRatio499)
+      devicePixelRatio = 100 + encodings[i] - pseudoEncodingDevicePixelRatio100;
 
     if (encodings[i] >= pseudoEncodingCompressLevel0 &&
         encodings[i] <= pseudoEncodingCompressLevel9) {

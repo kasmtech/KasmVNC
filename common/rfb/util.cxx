@@ -686,7 +686,7 @@ namespace rfb {
   {
     std::string usersList = "[";
     bool firstUser = true;
-    for (const auto&[userName, connectionTime, userAgent, touch] : users)
+    for (const auto&[userName, connectionTime, userAgent, touch, device, dpr] : users)
     {
       std::string username =userName;
       time_t connTime = connectionTime;
@@ -704,7 +704,19 @@ namespace rfb {
       userEntry.append(timeStr);
       userEntry.append("\", \"user_agent\":\"");
       userEntry.append(userAgent);
-      userEntry.append(touch ? "\", \"touch\":true}" : "\", \"touch\":false}");
+      userEntry.append(touch ? "\", \"touch\":true" : "\", \"touch\":false");
+      // Only what the client sent: an older client sends neither.
+      if (!device.empty()) {
+        userEntry.append(", \"device\":\"");
+        userEntry.append(device);
+        userEntry.append("\"");
+      }
+      if (dpr > 0) {
+        char dprStr[16];
+        snprintf(dprStr, sizeof(dprStr), ", \"dpr\":%d.%02d", dpr / 100, dpr % 100);
+        userEntry.append(dprStr);
+      }
+      userEntry.append("}");
 
       usersList.append(userEntry);
     }

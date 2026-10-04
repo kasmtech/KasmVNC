@@ -74,13 +74,18 @@ namespace rfb {
     time_t connectionTime;
     std::string userAgent;
     bool touch;
+    std::string device;  // "desktop", "phone" or "tablet" from the client; empty if not sent
+    int dpr;             // devicePixelRatio in hundredths; 0 if not sent
     SessionInfo(const std::string& name, const time_t& time,
-                const std::string& ua = "", bool touch_ = false)
+                const std::string& ua = "", bool touch_ = false,
+                const std::string& device_ = "", int dpr_ = 0)
     {
       userName = name;
       connectionTime = time;
       userAgent = ua;
       touch = touch_;
+      device = device_;
+      dpr = dpr_;
     }
 
     };

@@ -1308,6 +1308,13 @@ void VNCSConnectionST::supportsTouchEvents() {
         server->updateSessionUsersList();
 }
 
+void VNCSConnectionST::deviceInfoChanged() {
+    vlog.info("Viewer device: %s, pixel ratio %d.%02d", viewerDevice()[0] ? viewerDevice() : "not sent",
+              cp.devicePixelRatio / 100, cp.devicePixelRatio % 100);
+    if (server->apimessager && authenticated())
+        server->updateSessionUsersList();
+}
+
 bool VNCSConnectionST::handleTimeout(Timer* t)
 {
   try {

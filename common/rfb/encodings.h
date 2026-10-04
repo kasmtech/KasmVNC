@@ -90,6 +90,14 @@ namespace rfb {
   constexpr int pseudoEncodingKasmDisconnectNotify = -1885;
   constexpr int pseudoEncodingDirectMouse = -1884;
   constexpr int pseudoEncodingTouchEvents = -1883;
+  // The viewer's device, as the client classifies it (one of the three), and
+  // its devicePixelRatio in hundredths, 1.00 to 4.99. Sent with SetEncodings,
+  // so a server that doesn't know them ignores them.
+  constexpr int pseudoEncodingDeviceDesktop = -1882;
+  constexpr int pseudoEncodingDevicePhone = -1881;
+  constexpr int pseudoEncodingDeviceTablet = -1880;
+  constexpr int pseudoEncodingDevicePixelRatio100 = -1879;
+  constexpr int pseudoEncodingDevicePixelRatio499 = -1480;
 
     constexpr int pseudoEncodingHardwareProfile0 = -1170;
     constexpr int pseudoEncodingHardwareProfile4 = -1166;
