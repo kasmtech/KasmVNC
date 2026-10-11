@@ -981,6 +981,56 @@ static void dirlisting(ws_ctx_t *ws_ctx, const char fullpath[], const char path[
     weblog(200, wsthread_handler_id, 0, origip, ip, user, 1, path, totallen);
 }
 
+static uint8_t path_is_under(const char *path, const char *dir) {
+    const size_t len = strlen(dir);
+    if (len == 1 && dir[0] == '/')
+        return 1;
+    return !strncmp(path, dir, len) && (path[len] == '/' || path[len] == '\0');
+}
+
+/*
+ * Resolve a request path under the web root to the real path to serve.
+ * A link in the web root may point outside it: that is how ~/Downloads is
+ * published, as www/Downloads/Downloads. Beneath such a link the path must
+ * stay inside the linked directory, so a link made in ~/Downloads can't
+ * serve files from elsewhere. Returns 0 if the path is missing or leaves.
+ */
+static uint8_t resolve_served_path(const char *reqpath, char resolved[PATH_MAX]) {
+    char root[PATH_MAX], jail[PATH_MAX], prefix[PATH_MAX];
+
+    if (!realpath(settings.httpdir, root))
+        return 0;
+    strcpy(jail, root);
+    strcpy(prefix, root);
+    strcpy(resolved, root);
+
+    const char *p = reqpath;
+    while (*p) {
+        while (*p == '/')
+            p++;
+        if (!*p)
+            break;
+        const char *end = strchr(p, '/');
+        const size_t len = end ? (size_t) (end - p) : strlen(p);
+        const size_t used = strlen(prefix);
+        if (used + 1 + len >= PATH_MAX)
+            return 0;
+        prefix[used] = '/';
+        memcpy(prefix + used + 1, p, len);
+        prefix[used + 1 + len] = '\0';
+        p += len;
+
+        if (!realpath(prefix, resolved))
+            return 0;
+        if (!strcmp(jail, root) && !path_is_under(resolved, root))
+            strcpy(jail, resolved); // a link out of the web root
+        else if (!path_is_under(resolved, jail))
+            return 0;
+    }
+
+    return 1;
+}
+
 static void servefile(ws_ctx_t *ws_ctx, const char *in, const char * const user,
                       const char * const ip, const char * const origip) {
     char buf[WS_MAX_BUF_SIZE], path[PATH_MAX], fullpath[PATH_MAX];
@@ -1022,14 +1072,20 @@ static void servefile(ws_ctx_t *ws_ctx, const char *in, const char * const user,
     handler_msg("Requested file '%s'\n", buf);
     sprintf(fullpath, "%s/%s", settings.httpdir, buf);
 
-    DIR *dir = opendir(fullpath);
+    char resolved[PATH_MAX];
+    if (!resolve_served_path(buf, resolved)) {
+        handler_msg("file not found, or a link leaving its directory\n");
+        goto nope;
+    }
+
+    DIR *dir = opendir(resolved);
     if (dir) {
         closedir(dir);
         dirlisting(ws_ctx, fullpath, buf, user, ip, origip);
         return;
     }
 
-    FILE *f = fopen(fullpath, "r");
+    FILE *f = fopen(resolved, "r");
     if (!f) {
         handler_msg("file not found or insufficient permissions\n");
         goto nope;
