@@ -832,11 +832,127 @@ static void watch_hint(int x, int y, unsigned int touchId, int focused, AtspiAcc
     g_timeout_add(HINT_POLL_MS, check_hint, hc);
 }
 
-static int google_editor_window(AtspiAccessible *win) {
-    gchar *name = atspi_accessible_get_name(win, NULL);
-    int match = name && (strstr(name, "Google Docs") || strstr(name, "Google Sheets") || strstr(name, "Google Slides"));
-    g_free(name);
-    return match;
+/* Canvas editors (Google Docs, Sheets and Slides among them) draw their text
+ * on a drawing surface and type into a hidden contenteditable (an input
+ * proxy) that they focus, and move to the caret, when the surface is tapped.
+ * A tap lands on the surface, so its verdict is "not a text input"; the focus
+ * comes after it, outside the tap; and a later verdict that does find the
+ * proxy gives its rect, which no finger hits. So, for any app:
+ * - a tap on a surface while the app's latest focus is an input proxy is a
+ *   text tap, with the surface as the field;
+ * - an input proxy that takes focus within LATE_FOCUS_MS of a tap in the same
+ *   app that found no field answers that tap again (an ordinary field still
+ *   needs the tap inside it);
+ * - a text verdict whose field is an input proxy gets the last surface tapped
+ *   in that app as its field.
+ *
+ * Measured on k2 with real Google Docs (2026-10-06): the page is an SVG tile
+ * Chrome exposes as an image (1888x2628) inside a section, not a canvas, and
+ * the proxy is "Document content", a 1445x51 entry inside a 3 px high iframe
+ * parked 22924 px above the page. A Docs-shaped test page focuses a 2x51 one.
+ * So a surface is a canvas, or an image or section at least
+ * EDITOR_SURFACE_MIN_PX on both sides (a toolbar icon is smaller), and a proxy
+ * is a field at most INPUT_PROXY_MAX_PX in one direction, or one wholly above
+ * or left of the screen inside a parent that small (a real field scrolled out
+ * of view sits in a full-size document). On a freshly loaded page the first
+ * tap hit the web document (Chrome had not built the page into its tree yet),
+ * so that counts as a tap that found no field too. Touched only on the AT-SPI
+ * thread. */
+#define INPUT_PROXY_MAX_PX 4
+#define EDITOR_SURFACE_MIN_PX 100
+#define LATE_FOCUS_MS 1000.0
+
+typedef struct {
+    int valid;
+    unsigned int touchId;
+    double at; /* now_ms */
+    unsigned int pid;
+    TextFieldRect rect;
+} TappedWidget;
+
+/* The last tap that found no text field but hit a widget inside a window. */
+static TappedWidget last_miss;
+/* The last editor surface tapped. */
+static TappedWidget last_surface;
+/* The app whose latest focus gain was an input proxy (kept across the focus
+ * loss a tap on the surface can cause; cleared by its next other focus). */
+static unsigned int g_proxy_pid = 0;
+static int g_proxy_focused = 0;
+/* g_focused_rect is an input proxy. */
+static int g_focused_proxy = 0;
+
+static int rect_valid(const TextFieldRect *r) {
+    return r->w > 0 && r->h > 0;
+}
+
+static int is_tiny(int w, int h) {
+    return w > 0 && h > 0 && (w <= INPUT_PROXY_MAX_PX || h <= INPUT_PROXY_MAX_PX);
+}
+
+static int is_editor_surface(AtspiRole role, const TextFieldRect *r) {
+    if (role == ATSPI_ROLE_CANVAS)
+        return rect_valid(r);
+    return (role == ATSPI_ROLE_IMAGE || role == ATSPI_ROLE_SECTION) && r->w >= EDITOR_SURFACE_MIN_PX &&
+           r->h >= EDITOR_SURFACE_MIN_PX;
+}
+
+/* r is acc's field rect. */
+static int is_input_proxy(AtspiAccessible *acc, const TextFieldRect *r) {
+    if (!rect_valid(r))
+        return 0;
+    if (is_tiny(r->w, r->h))
+        return 1;
+    if (!acc || (r->x + r->w > 0 && r->y + r->h > 0))
+        return 0;
+    int tiny = 0;
+    AtspiAccessible *cur = g_object_ref(acc);
+    for (int i = 0; i < 3 && !tiny; i++) {
+        AtspiAccessible *parent = atspi_accessible_get_parent(cur, NULL);
+        g_object_unref(cur);
+        cur = parent;
+        if (!cur)
+            break;
+        AtspiComponent *comp = atspi_accessible_get_component_iface(cur);
+        if (comp) {
+            AtspiRect *pr = atspi_component_get_extents(comp, ATSPI_COORD_TYPE_SCREEN, NULL);
+            if (pr) {
+                tiny = is_tiny(pr->width, pr->height);
+                g_free(pr);
+            }
+            g_object_unref(comp);
+        }
+    }
+    if (cur)
+        g_object_unref(cur);
+    return tiny;
+}
+
+static void remember(TappedWidget *w, unsigned int pid, unsigned int touchId, const TextFieldRect *r) {
+    memset(w, 0, sizeof(*w));
+    if (!rect_valid(r))
+        return;
+    w->valid = 1;
+    w->touchId = touchId;
+    w->at = now_ms();
+    w->pid = pid;
+    w->rect = *r;
+}
+
+/* A text verdict whose field is an input proxy: the field is the last
+ * surface tapped in that app. */
+static void widen_input_proxy(TapFocusInfo *info, unsigned int pid, int proxy) {
+    if (!info->focused || !proxy || !last_surface.valid || last_surface.pid != pid)
+        return;
+    ATSPI_TRACE("vncAtSpi:   input proxy field %dx%d+%d+%d -> editor surface field=%dx%d+%d+%d\n",
+        info->field.w,
+        info->field.h,
+        info->field.x,
+        info->field.y,
+        last_surface.rect.w,
+        last_surface.rect.h,
+        last_surface.rect.x,
+        last_surface.rect.y);
+    info->field = last_surface.rect;
 }
 
 static void hit_test_tap_impl(int x, int y, unsigned int touchId) {
@@ -874,22 +990,39 @@ static void hit_test_tap_impl(int x, int y, unsigned int touchId) {
         g_free(name);
         g_free(win_name););
 
+    const unsigned int pid = atspi_accessible_get_process_id(win, NULL);
+    TextFieldRect target_rect = {0};
+    int surface = 0;
+    if (target != win) {
+        TapFocusInfo r = {0};
+        get_rects(target, &r);
+        target_rect = r.field;
+        surface = is_editor_surface(atspi_accessible_get_role(target, NULL), &target_rect);
+        if (surface)
+            remember(&last_surface, pid, touchId, &target_rect);
+    }
+
     if (target != win && is_text_control(target) != TEXT_CONTROL_TYPE_NONE) {
         info.focused = 1;
         get_rects(target, &info);
-    } else if (g_focused_valid && atspi_accessible_get_process_id(win, NULL) == g_focused_pid &&
-               x >= g_focused_rect.x && x < g_focused_rect.x + g_focused_rect.w && y >= g_focused_rect.y &&
+        widen_input_proxy(&info, pid, is_input_proxy(target, &info.field));
+    } else if (g_focused_valid && pid == g_focused_pid && x >= g_focused_rect.x &&
+               x < g_focused_rect.x + g_focused_rect.w && y >= g_focused_rect.y &&
                y < g_focused_rect.y + g_focused_rect.h) {
         info.focused = 1;
         info.field = g_focused_rect;
         ATSPI_TRACE("vncAtSpi: tap fell back to focused-field rect\n");
-    } else if (target && google_editor_window(win) &&
-               (atspi_accessible_get_role(target, NULL) == ATSPI_ROLE_CANVAS ||
-                   atspi_accessible_get_role(target, NULL) == ATSPI_ROLE_SECTION)) {
+        widen_input_proxy(&info, pid, g_focused_proxy);
+    } else if (surface && g_proxy_focused && pid == g_proxy_pid) {
         info.focused = 1;
-        get_rects(target, &info);
-        ATSPI_TRACE("vncAtSpi: Google editor canvas/section - forcing text input\n");
+        info.field = target_rect;
+        ATSPI_TRACE("vncAtSpi: tap on an editor surface while the app's input proxy has focus\n");
     }
+
+    if (info.focused || target == win)
+        memset(&last_miss, 0, sizeof(last_miss));
+    else
+        remember(&last_miss, pid, touchId, &target_rect);
 
     ATSPI_DEBUG_BLOCK(const char *reason = info.focused    ? "text control"
                                            : target == win ? "tap did not hit a child widget"
@@ -968,20 +1101,44 @@ static void on_focus_event(AtspiEvent *event, void *data) {
      * legacy "focus:" events only fire on gain */
     int gained = strncmp(event->type, "focus", 5) == 0 || event->detail1;
 
-    if (gained && is_text_control(obj) != TEXT_CONTROL_TYPE_NONE) {
-        get_rects(obj, &info);
+    const int text_control = gained && is_text_control(obj) != TEXT_CONTROL_TYPE_NONE;
+    if (gained) {
+        const unsigned int pid = atspi_accessible_get_process_id(obj, NULL);
+        int proxy = 0;
+        if (text_control) {
+            get_rects(obj, &info);
+            proxy = is_input_proxy(obj, &info.field);
+        }
+        if (proxy) {
+            g_proxy_pid = pid;
+            g_proxy_focused = 1;
+        } else if (pid == g_proxy_pid) {
+            g_proxy_focused = 0;
+        }
+    }
+
+    if (text_control) {
         g_focused_rect = info.field;
         g_focused_pid = atspi_accessible_get_process_id(obj, NULL);
         g_focused_valid = (info.field.w > 0 && info.field.h > 0);
+        g_focused_proxy = g_proxy_focused && g_proxy_pid == g_focused_pid;
 
         int tap_fresh = g_tap_touch_pending && (now_ms() - g_tap_touch_ms) < 1500.0;
         int tap_inside = tap_fresh && g_tap_touch_x >= info.field.x && g_tap_touch_x < info.field.x + info.field.w &&
                          g_tap_touch_y >= info.field.y && g_tap_touch_y < info.field.y + info.field.h;
+        unsigned int touchId = g_tap_touch_id;
 
-        if (!tap_inside) {
-            ATSPI_TRACE("vncAtSpi: focus gain not from a tap inside the field (fresh=%d) tap=(%d,%d) field=%dx%d+%d+%d "
-                        "- ignoring\n",
+        /* An input proxy that takes focus right after a tap in its app that
+         * found no field: the app focused it for that tap. */
+        const double since = now_ms() - last_miss.at;
+        int late = !tap_inside && g_focused_proxy && last_miss.valid && last_miss.pid == g_focused_pid &&
+                   since <= LATE_FOCUS_MS;
+
+        if (!tap_inside && !late) {
+            ATSPI_TRACE("vncAtSpi: focus gain not from a tap inside the field (fresh=%d proxy=%d) tap=(%d,%d) "
+                        "field=%dx%d+%d+%d - ignoring\n",
                 tap_fresh,
+                g_focused_proxy,
                 g_tap_touch_x,
                 g_tap_touch_y,
                 info.field.w,
@@ -993,10 +1150,23 @@ static void on_focus_event(AtspiEvent *event, void *data) {
         }
 
         info.focused = 1;
+        if (late) {
+            touchId = last_miss.touchId;
+            ATSPI_TRACE("vncAtSpi: input proxy %dx%d+%d+%d focused %.0f ms after touch %u that found no field\n",
+                info.field.w,
+                info.field.h,
+                info.field.x,
+                info.field.y,
+                since,
+                touchId);
+            info.field = last_miss.rect;
+            memset(&last_miss, 0, sizeof(last_miss));
+        }
+        widen_input_proxy(&info, g_focused_pid, g_focused_proxy);
         scan_containing_window(obj);
 
         info.tapped = 1;
-        info.touchId = g_tap_touch_id;
+        info.touchId = touchId;
         g_tap_touch_pending = 0;
     }
 
