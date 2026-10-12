@@ -109,11 +109,18 @@ static double now_ms(void) {
     return (double) ts.tv_sec * 1000.0 + (double) ts.tv_nsec / 1e6;
 }
 
+/* When a "text input" state last went to the client (now_ms), from any path:
+ * a tap verdict or a focus report. The input-hint log compares against it,
+ * since a focus report alone opens the keyboard on Android. */
+static double last_text_report_ms;
+
 static void report_state_full(const TapFocusInfo *info, int force) {
     if (!force && memcmp(info, &last_reported, sizeof(*info)) == 0)
         return;
     const double t0 = now_ms();
     last_reported = *info;
+    if (info->focused)
+        last_text_report_ms = t0;
 
     pthread_mutex_lock(&state_mutex);
     if (pending_count == PENDING_MAX) {
@@ -682,6 +689,149 @@ static AtspiAccessible *find_window_at_point(int x, int y) {
     return best;
 }
 
+/* Input hints from the browser (the Kasm Mobile Emulation extension, through
+ * kasm-viewer-host): after each tap the page reports whether the tap put focus
+ * or the caret into an editable element. The host keeps the latest one as JSON
+ * in the root window property _KASM_INPUT_HINT. _KASM_INPUT_HINT_MODE says what
+ * to do with it: "off", "shadow" (log it beside our verdict) or "on" (the
+ * default: a hint that finds a text field the tap verdict missed answers the
+ * tap again, with the tapped widget as the field). A hint only adds a
+ * keyboard, and an app without the extension sends none, so "on" changes
+ * nothing outside the browser. The mode is read on every tap, so xprop
+ * switches it in a running session. */
+#define HINT_POLL_MS 50
+#define HINT_WAIT_MS 700
+#define HINT_MATCH_MS 400.0
+
+enum { HINT_OFF, HINT_SHADOW, HINT_ON };
+
+static double wall_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (double) ts.tv_sec * 1000.0 + (double) ts.tv_nsec / 1e6;
+}
+
+/* The root window's STRING property name, or NULL. Free with XFree. */
+static char *root_string(const char *name) {
+    if (!hit_dpy)
+        return NULL;
+    Atom atom = XInternAtom(hit_dpy, name, True);
+    if (atom == None)
+        return NULL;
+    Atom type;
+    int format;
+    unsigned long n, after;
+    unsigned char *data = NULL;
+    if (XGetWindowProperty(hit_dpy, DefaultRootWindow(hit_dpy), atom, 0, 4096, False, AnyPropertyType, &type,
+            &format, &n, &after, &data) != Success || !data)
+        return NULL;
+    if (format != 8) {
+        XFree(data);
+        return NULL;
+    }
+    return (char *) data;
+}
+
+static int hint_mode(void) {
+    char *v = root_string("_KASM_INPUT_HINT_MODE");
+    int mode = HINT_ON;
+    if (v) {
+        if (strcmp(v, "off") == 0)
+            mode = HINT_OFF;
+        else if (strcmp(v, "shadow") == 0)
+            mode = HINT_SHADOW;
+        XFree(v);
+    }
+    return mode;
+}
+
+static double json_number(const char *json, const char *key) {
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\":", key);
+    const char *p = strstr(json, pat);
+    return p ? strtod(p + strlen(pat), NULL) : -1;
+}
+
+typedef struct {
+    int x, y;
+    unsigned int touchId;
+    double at;      /* wall clock of the tap verdict */
+    double at_mono; /* now_ms of the tap verdict */
+    double waited;  /* ms polled so far */
+    int focused;    /* the tap verdict */
+    int mode;
+    TapFocusInfo field; /* the tapped widget's extents */
+} HintCheck;
+
+static gboolean check_hint(gpointer data) {
+    HintCheck *hc = data;
+    hc->waited += HINT_POLL_MS;
+    char *hint = root_string("_KASM_INPUT_HINT");
+    double up = hint ? json_number(hint, "tUp") : -1;
+    if (!hint || up < 0 || up < hc->at - HINT_MATCH_MS || up > hc->at + HINT_MATCH_MS) {
+        if (hint)
+            XFree(hint);
+        if (hc->waited < HINT_WAIT_MS)
+            return G_SOURCE_CONTINUE;
+        fprintf(stderr, "vncAtSpi: input hint: none for tap (%d,%d) touch %u\n", hc->x, hc->y, hc->touchId);
+        free(hc);
+        return G_SOURCE_REMOVE;
+    }
+    /* The hint's own "editable" comes before those of the elements it describes. */
+    const char *e = strstr(hint, "\"editable\":");
+    int editable = e && strncmp(e + 11, "true", 4) == 0;
+    /* What the client was told since the tap: its verdict, or a later text
+     * report (a focus report). */
+    int sent = hc->focused || last_text_report_ms >= hc->at_mono;
+    fprintf(stderr,
+        "vncAtSpi: input hint: tap (%d,%d) touch %u after %.0f ms: editable=%d, tap verdict=%d, text sent=%d%s %s\n",
+        hc->x,
+        hc->y,
+        hc->touchId,
+        hc->waited,
+        editable,
+        hc->focused,
+        sent,
+        editable != sent ? " (DISAGREE)" : "",
+        hint);
+    if (hc->mode == HINT_ON && editable && !hc->focused && hc->field.field.w > 0 && hc->field.field.h > 0) {
+        TapFocusInfo info = {0};
+        info.tapped = 1;
+        info.touchId = hc->touchId;
+        info.focused = 1;
+        info.field = hc->field.field;
+        fprintf(stderr,
+            "vncAtSpi:   tap verdict: TEXT INPUT -> show keyboard (input hint) field=%dx%d+%d+%d\n",
+            info.field.w,
+            info.field.h,
+            info.field.x,
+            info.field.y);
+        report_state_full(&info, 1);
+    }
+    XFree(hint);
+    free(hc);
+    return G_SOURCE_REMOVE;
+}
+
+static void watch_hint(int x, int y, unsigned int touchId, int focused, AtspiAccessible *target) {
+    int mode = hint_mode();
+    if (mode == HINT_OFF)
+        return;
+    HintCheck *hc = calloc(1, sizeof(*hc));
+    if (!hc)
+        return;
+    hc->x = x;
+    hc->y = y;
+    hc->touchId = touchId;
+    hc->at = wall_ms();
+    hc->at_mono = now_ms();
+    hc->focused = focused;
+    hc->mode = mode;
+    if (target)
+        get_rects(target, &hc->field);
+    g_timeout_add(HINT_POLL_MS, check_hint, hc);
+}
+
 static int google_editor_window(AtspiAccessible *win) {
     gchar *name = atspi_accessible_get_name(win, NULL);
     int match = name && (strstr(name, "Google Docs") || strstr(name, "Google Sheets") || strstr(name, "Google Slides"));
@@ -758,6 +908,8 @@ static void hit_test_tap_impl(int x, int y, unsigned int touchId) {
             info.field.x,
             info.field.y);
         ATSPI_TRACE("\n"););
+
+    watch_hint(x, y, touchId, info.focused, target != win ? target : NULL);
 
     g_object_unref(target);
     g_object_unref(win);
