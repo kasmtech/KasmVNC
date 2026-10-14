@@ -705,7 +705,6 @@ namespace rfb {
       userEntry.append("\", \"user_agent\":\"");
       userEntry.append(userAgent);
       userEntry.append(touch ? "\", \"touch\":true" : "\", \"touch\":false");
-      // Only what the client sent: an older client sends neither.
       if (!device.empty()) {
         userEntry.append(", \"device\":\"");
         userEntry.append(device);

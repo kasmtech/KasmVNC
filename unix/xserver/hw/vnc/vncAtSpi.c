@@ -109,9 +109,7 @@ static double now_ms(void) {
     return (double) ts.tv_sec * 1000.0 + (double) ts.tv_nsec / 1e6;
 }
 
-/* When a "text input" state last went to the client (now_ms), from any path:
- * a tap verdict or a focus report. The input-hint log compares against it,
- * since a focus report alone opens the keyboard on Android. */
+/* When a "text input" state last went to the client (now_ms) */
 static double last_text_report_ms;
 
 static void report_state_full(const TapFocusInfo *info, int force) {
@@ -214,16 +212,10 @@ static enum TextControlType is_text_control(AtspiAccessible *acc) {
     return TEXT_CONTROL_TYPE_NONE;
 }
 
-/* Chrome on X11 with a device scale factor (Xft/DPI) reports its own interface -
- * frames, toolbar, address bar, popups - to AT-SPI in unscaled points, but web
- * content in pixels, and its GetAccessibleAtPoint takes pixels. At scale 2.31 the
- * address bar of a 1206-pixel-wide window is reported as 223x24+122+51 inside a
- * 522x927 frame. ui_scale is the ratio for the window of the latest tap, from its
- * X window's size over its frame's extents (find_window_at_point); 1 when they
- * agree, as for GTK apps. Touched only on the AT-SPI thread. */
+/* With a device scale factor, Chrome reports its own UI to AT-SPI in unscaled
+ * points but web content in pixels. Ratio for the window of the latest tap. */
 static double ui_scale = 1.0;
 
-/* TRUE when acc is web content: it has a document ancestor below its frame. */
 static int in_web_document(AtspiAccessible *acc) {
     AtspiAccessible *a = g_object_ref(acc);
     int found = 0;
@@ -555,9 +547,7 @@ static double rect_iou(const HitRect *a, const HitRect *b) {
 /* TRUE when the window's extents contain (x, y); *out gets the rect.
  * Degenerate rects are skipped - xfwm4 always exposes a 5x5 decoy window
  * parked at (-1000,-1000) that even carries the ACTIVE state.
- * xrect, when given, is the X window under the point, of the same process:
- * if the extents are that window's size divided by one factor (Chrome's
- * interface in points, see ui_scale), they're scaled by it and *k gets it. */
+ * xrect: the X window under the point; extents in points are scaled to it (*k). */
 static int window_rect_at_point(AtspiAccessible *win, int x, int y, const HitRect *xrect, HitRect *out, double *k) {
     AtspiComponent *comp = atspi_accessible_get_component_iface(win);
     if (!comp)
@@ -689,16 +679,10 @@ static AtspiAccessible *find_window_at_point(int x, int y) {
     return best;
 }
 
-/* Input hints from the browser (the Kasm Mobile Emulation extension, through
- * kasm-viewer-host): after each tap the page reports whether the tap put focus
- * or the caret into an editable element. The host keeps the latest one as JSON
- * in the root window property _KASM_INPUT_HINT. _KASM_INPUT_HINT_MODE says what
- * to do with it: "off", "shadow" (log it beside our verdict) or "on" (the
- * default: a hint that finds a text field the tap verdict missed answers the
- * tap again, with the tapped widget as the field). A hint only adds a
- * keyboard, and an app without the extension sends none, so "on" changes
- * nothing outside the browser. The mode is read on every tap, so xprop
- * switches it in a running session. */
+/* Browser input hints: _KASM_INPUT_HINT (JSON, set by kasm-viewer-host) says
+ * whether a tap focused an editable element. _KASM_INPUT_HINT_MODE: "off",
+ * "shadow" (log only) or "on" (default: a hint can add a keyboard the tap
+ * verdict missed). */
 #define HINT_POLL_MS 50
 #define HINT_WAIT_MS 700
 #define HINT_MATCH_MS 400.0
@@ -711,7 +695,7 @@ static double wall_ms(void) {
     return (double) ts.tv_sec * 1000.0 + (double) ts.tv_nsec / 1e6;
 }
 
-/* The root window's STRING property name, or NULL. Free with XFree. */
+/* Free with XFree */
 static char *root_string(const char *name) {
     if (!hit_dpy)
         return NULL;
@@ -777,11 +761,9 @@ static gboolean check_hint(gpointer data) {
         free(hc);
         return G_SOURCE_REMOVE;
     }
-    /* The hint's own "editable" comes before those of the elements it describes. */
+    /* The hint's own "editable" comes first */
     const char *e = strstr(hint, "\"editable\":");
     int editable = e && strncmp(e + 11, "true", 4) == 0;
-    /* What the client was told since the tap: its verdict, or a later text
-     * report (a focus report). */
     int sent = hc->focused || last_text_report_ms >= hc->at_mono;
     fprintf(stderr,
         "vncAtSpi: input hint: tap (%d,%d) touch %u after %.0f ms: editable=%d, tap verdict=%d, text sent=%d%s %s\n",
@@ -832,32 +814,11 @@ static void watch_hint(int x, int y, unsigned int touchId, int focused, AtspiAcc
     g_timeout_add(HINT_POLL_MS, check_hint, hc);
 }
 
-/* Canvas editors (Google Docs, Sheets and Slides among them) draw their text
- * on a drawing surface and type into a hidden contenteditable (an input
- * proxy) that they focus, and move to the caret, when the surface is tapped.
- * A tap lands on the surface, so its verdict is "not a text input"; the focus
- * comes after it, outside the tap; and a later verdict that does find the
- * proxy gives its rect, which no finger hits. So, for any app:
- * - a tap on a surface while the app's latest focus is an input proxy is a
- *   text tap, with the surface as the field;
- * - an input proxy that takes focus within LATE_FOCUS_MS of a tap in the same
- *   app that found no field answers that tap again (an ordinary field still
- *   needs the tap inside it);
- * - a text verdict whose field is an input proxy gets the last surface tapped
- *   in that app as its field.
- *
- * Measured on k2 with real Google Docs (2026-10-06): the page is an SVG tile
- * Chrome exposes as an image (1888x2628) inside a section, not a canvas, and
- * the proxy is "Document content", a 1445x51 entry inside a 3 px high iframe
- * parked 22924 px above the page. A Docs-shaped test page focuses a 2x51 one.
- * So a surface is a canvas, or an image or section at least
- * EDITOR_SURFACE_MIN_PX on both sides (a toolbar icon is smaller), and a proxy
- * is a field at most INPUT_PROXY_MAX_PX in one direction, or one wholly above
- * or left of the screen inside a parent that small (a real field scrolled out
- * of view sits in a full-size document). On a freshly loaded page the first
- * tap hit the web document (Chrome had not built the page into its tree yet),
- * so that counts as a tap that found no field too. Touched only on the AT-SPI
- * thread. */
+/* Canvas editors (Google Docs and others) draw text on a surface (a canvas, or
+ * a large image or section) and type into a hidden input proxy (a field at most
+ * INPUT_PROXY_MAX_PX across, or parked off screen in a parent that small) that
+ * they focus after the tap. Treat a tap on the surface as a text tap when the
+ * app's focus is a proxy, or when a proxy takes focus within LATE_FOCUS_MS. */
 #define INPUT_PROXY_MAX_PX 4
 #define EDITOR_SURFACE_MIN_PX 100
 #define LATE_FOCUS_MS 1000.0
@@ -870,15 +831,10 @@ typedef struct {
     TextFieldRect rect;
 } TappedWidget;
 
-/* The last tap that found no text field but hit a widget inside a window. */
 static TappedWidget last_miss;
-/* The last editor surface tapped. */
 static TappedWidget last_surface;
-/* The app whose latest focus gain was an input proxy (kept across the focus
- * loss a tap on the surface can cause; cleared by its next other focus). */
 static unsigned int g_proxy_pid = 0;
 static int g_proxy_focused = 0;
-/* g_focused_rect is an input proxy. */
 static int g_focused_proxy = 0;
 
 static int rect_valid(const TextFieldRect *r) {
@@ -896,7 +852,6 @@ static int is_editor_surface(AtspiRole role, const TextFieldRect *r) {
            r->h >= EDITOR_SURFACE_MIN_PX;
 }
 
-/* r is acc's field rect. */
 static int is_input_proxy(AtspiAccessible *acc, const TextFieldRect *r) {
     if (!rect_valid(r))
         return 0;
@@ -938,8 +893,6 @@ static void remember(TappedWidget *w, unsigned int pid, unsigned int touchId, co
     w->rect = *r;
 }
 
-/* A text verdict whose field is an input proxy: the field is the last
- * surface tapped in that app. */
 static void widen_input_proxy(TapFocusInfo *info, unsigned int pid, int proxy) {
     if (!info->focused || !proxy || !last_surface.valid || last_surface.pid != pid)
         return;
@@ -1128,8 +1081,6 @@ static void on_focus_event(AtspiEvent *event, void *data) {
                          g_tap_touch_y >= info.field.y && g_tap_touch_y < info.field.y + info.field.h;
         unsigned int touchId = g_tap_touch_id;
 
-        /* An input proxy that takes focus right after a tap in its app that
-         * found no field: the app focused it for that tap. */
         const double since = now_ms() - last_miss.at;
         int late = !tap_inside && g_focused_proxy && last_miss.valid && last_miss.pid == g_focused_pid &&
                    since <= LATE_FOCUS_MS;

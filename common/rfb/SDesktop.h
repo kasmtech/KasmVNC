@@ -94,8 +94,7 @@ namespace rfb {
 
     virtual void clearLocalClipboards() {}
 
-    // viewersChanged() is called with the sessions JSON (as served by
-    // get_sessions) whenever a viewer joins, leaves or reports touch support.
+    // Called with the get_sessions JSON when the viewers change
     virtual void viewersChanged(const char* __unused_attr json) {}
 
     virtual void receivedUnixRelayData(const char name[], const unsigned char *buf,

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# SendCutText: with -SendCutText 0, text copied in the session must not reach
-# a connected viewer. With -SendCutText 1 it must (a control, so the check
-# can't pass by seeing nothing at all).
+# With -SendCutText 0 the session clipboard must not reach a viewer;
+# with 1 it must (the control).
 #
 # Usage: tests/xvnc/send-cut-text.sh [XVNC]   (default: Xvnc on PATH)
 # Needs python3 and xclip. Starts Xvnc on display :77, port 6977.

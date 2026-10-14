@@ -989,11 +989,8 @@ static uint8_t path_is_under(const char *path, const char *dir) {
 }
 
 /*
- * Resolve a request path under the web root to the real path to serve.
- * A link in the web root may point outside it: that is how ~/Downloads is
- * published, as www/Downloads/Downloads. Beneath such a link the path must
- * stay inside the linked directory, so a link made in ~/Downloads can't
- * serve files from elsewhere. Returns 0 if the path is missing or leaves.
+ * Resolve a path under the web root. A link in the root may point outside it
+ * (~/Downloads), but paths beneath it must stay inside the linked directory.
  */
 static uint8_t resolve_served_path(const char *reqpath, char resolved[PATH_MAX]) {
     char root[PATH_MAX], jail[PATH_MAX], prefix[PATH_MAX];
@@ -2051,9 +2048,7 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
         }
     }
 
-    // Viewer User-Agent, so the session can tell a phone or tablet viewer
-    // apart. Printable ASCII only, without quotes or backslashes: it is
-    // embedded verbatim in the sessions JSON.
+    // Printable ASCII without quotes or backslashes: embedded verbatim in JSON
     ws_ctx->useragent[0] = '\0';
     const char *ua = strcasestr(handshake, "\r\nUser-Agent: ");
     if (ua) {

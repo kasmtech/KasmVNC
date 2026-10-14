@@ -235,11 +235,8 @@ namespace rfb {
     // Returns connection time
     time_t getConnectionTime() const { return connectionTime; }
 
-    // Viewer's browser User-Agent (websocket clients only; empty otherwise)
     const std::string& getViewerUserAgent() const { return viewerUserAgent; }
     bool viewerSupportsTouch() const { return cp.supportsTouchEvents; }
-    // The viewer's device as its client reports it: "desktop", "phone",
-    // "tablet", or empty when the client doesn't say (older clients).
     const char* viewerDevice() const {
       switch (cp.deviceClass) {
       case ConnParams::deviceDesktop: return "desktop";

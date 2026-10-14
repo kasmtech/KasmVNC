@@ -117,8 +117,7 @@ def main():
         sys.exit(2)
 
     print("connected", flush=True)
-    # Server frames are unmasked, so a clipboard message's text appears as is
-    # in the raw stream.
+    # Server frames are unmasked
     seen = ws.pending + ws.data
     end = time.time() + seconds
     ws.sock.settimeout(0.5)

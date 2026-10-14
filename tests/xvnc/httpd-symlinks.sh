@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# Web server symlinks: a link placed in the -httpd directory may point outside
-# it (that is how ~/Downloads is published, as www/Downloads/Downloads). Under
-# such a link, files and directories must stay inside the linked directory: a
-# symlink the session user makes in ~/Downloads to a file elsewhere must not
-# be served.
+# A link in the -httpd directory may point outside it (~/Downloads), but a
+# symlink inside the linked directory must not serve files from elsewhere.
 #
 # Usage: tests/xvnc/httpd-symlinks.sh [XVNC]   (default: Xvnc on PATH)
 # Needs curl. Starts Xvnc on display :78, port 6978.

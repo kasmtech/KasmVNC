@@ -151,7 +151,6 @@ namespace network {
     std::mutex sessionInfoMutex;
     std::string sessionsInfo;
 
-    // User-Agent per websocket proxy socket, from handshake to accept
     std::mutex viewerUserAgentMutex;
     std::map<std::string, std::string> viewerUserAgents;
 

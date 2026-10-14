@@ -45,9 +45,7 @@ unsigned long vncGetServerGeneration(void)
   return serverGeneration;
 }
 
-// Publish the connected viewers (get_sessions JSON) on the root window, so
-// processes in the session can see who is watching and from what device:
-//   xprop -root _KASMVNC_VIEWERS
+// The connected viewers (get_sessions JSON), as root window property _KASMVNC_VIEWERS
 void vncSetViewersProperty(const char *json)
 {
   const char name[] = "_KASMVNC_VIEWERS";

@@ -112,7 +112,7 @@ typedef struct {
     void (*getSessionsCb)(void *messager, char **buf);
 
     void (*get_system_stats_cb)(void *messager, const char **ptr, uint32_t *len);
-    // peer = proxy socket name (as WebSocket::getPeerAddress() sees it); ua NULL = forget
+    // ua NULL forgets the peer
     void (*viewerUserAgentCb)(void *messager, const char *peer, const char *ua);
 } settings_t;
 
