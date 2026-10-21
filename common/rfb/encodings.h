@@ -96,6 +96,8 @@ namespace rfb {
   constexpr int pseudoEncodingDeviceTablet = -1880;
   constexpr int pseudoEncodingDevicePixelRatio100 = -1879;
   constexpr int pseudoEncodingDevicePixelRatio499 = -1480;
+  constexpr int pseudoEncodingThemeLight = -1479;
+  constexpr int pseudoEncodingThemeDark = -1478;
 
     constexpr int pseudoEncodingHardwareProfile0 = -1170;
     constexpr int pseudoEncodingHardwareProfile4 = -1166;

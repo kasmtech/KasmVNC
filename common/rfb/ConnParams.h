@@ -126,6 +126,9 @@ namespace rfb {
     DeviceClass deviceClass{deviceUnknown};
     int devicePixelRatio{0};  // hundredths; 0 = not sent
 
+    enum Theme { themeUnknown, themeLight, themeDark };
+    Theme theme{themeUnknown};
+
     bool supportsUdp;
 
     int compressLevel;

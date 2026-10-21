@@ -840,7 +840,8 @@ std::vector<SessionInfo> VNCServerST::getSessionUsers() {
     }
     users.push_back(SessionInfo(client->getUsername(), client->getConnectionTime(),
                                 client->getViewerUserAgent(), client->viewerSupportsTouch(),
-                                client->viewerDevice(), client->viewerDevicePixelRatio()));
+                                client->viewerDevice(), client->viewerDevicePixelRatio(),
+                                client->viewerTheme()));
   }
   return users;
 }

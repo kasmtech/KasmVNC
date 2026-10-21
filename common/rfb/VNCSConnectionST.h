@@ -246,6 +246,13 @@ namespace rfb {
       }
     }
     int viewerDevicePixelRatio() const { return cp.devicePixelRatio; }
+    const char* viewerTheme() const {
+      switch (cp.theme) {
+      case ConnParams::themeLight: return "light";
+      case ConnParams::themeDark: return "dark";
+      default: return "";
+      }
+    }
 
     // Returns access rights
     AccessRights getAccessRights() const { return accessRights; }

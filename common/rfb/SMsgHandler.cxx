@@ -49,6 +49,7 @@ void SMsgHandler::setEncodings(int nEncodings, const rdr::S32* encodings)
   const bool firstTouchEvents = !cp.supportsTouchEvents;
   const ConnParams::DeviceClass oldDeviceClass = cp.deviceClass;
   const int oldDevicePixelRatio = cp.devicePixelRatio;
+  const ConnParams::Theme oldTheme = cp.theme;
 
   cp.setEncodings(nEncodings, encodings);
 
@@ -66,7 +67,8 @@ void SMsgHandler::setEncodings(int nEncodings, const rdr::S32* encodings)
     supportsDirectMouse();
   if (cp.supportsTouchEvents && firstTouchEvents)
       supportsTouchEvents();
-  if (cp.deviceClass != oldDeviceClass || cp.devicePixelRatio != oldDevicePixelRatio)
+  if (cp.deviceClass != oldDeviceClass || cp.devicePixelRatio != oldDevicePixelRatio ||
+      cp.theme != oldTheme)
     deviceInfoChanged();
 }
 

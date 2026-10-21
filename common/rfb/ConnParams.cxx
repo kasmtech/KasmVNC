@@ -156,6 +156,7 @@ void ConnParams::setEncodings(int nEncodings, const rdr::S32* encodings)
   supportsTouchEvents = false;
   deviceClass = deviceUnknown;
   devicePixelRatio = 0;
+  theme = themeUnknown;
   compressLevel = -1;
   qualityLevel = -1;
   fineQualityLevel = -1;
@@ -245,6 +246,12 @@ void ConnParams::setEncodings(int nEncodings, const rdr::S32* encodings)
       break;
     case pseudoEncodingDeviceTablet:
       deviceClass = deviceTablet;
+      break;
+    case pseudoEncodingThemeLight:
+      theme = themeLight;
+      break;
+    case pseudoEncodingThemeDark:
+      theme = themeDark;
       break;
     case pseudoEncodingFence:
       supportsFence = true;

@@ -686,7 +686,7 @@ namespace rfb {
   {
     std::string usersList = "[";
     bool firstUser = true;
-    for (const auto&[userName, connectionTime, userAgent, touch, device, dpr] : users)
+    for (const auto&[userName, connectionTime, userAgent, touch, device, dpr, theme] : users)
     {
       std::string username =userName;
       time_t connTime = connectionTime;
@@ -714,6 +714,11 @@ namespace rfb {
         char dprStr[16];
         snprintf(dprStr, sizeof(dprStr), ", \"dpr\":%d.%02d", dpr / 100, dpr % 100);
         userEntry.append(dprStr);
+      }
+      if (!theme.empty()) {
+        userEntry.append(", \"theme\":\"");
+        userEntry.append(theme);
+        userEntry.append("\"");
       }
       userEntry.append("}");
 
