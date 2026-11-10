@@ -1966,7 +1966,10 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
         const uint8_t basic = nauth && header_len > 6 && !strncasecmp(hdr, "Basic", 5) &&
                               (hdr[5] == ' ' || hdr[5] == '\t');
         if (!nauth || (nauth == 1 && !basic)) {
-            bl_addFailure(ip);
+            // No credentials isn't a failed login: browsers only send them after
+            // being challenged, so every page load starts like this.
+            if (nauth)
+                bl_addFailure(ip);
             wserr("Authentication attempt failed, BasicAuth required, but client didn't send any\n");
             sprintf(response, "HTTP/1.1 401 Unauthorized\r\n"
                               "WWW-Authenticate: Basic realm=\"Websockify\"\r\n"
@@ -2050,6 +2053,7 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
             return NULL;
         }
         handler_emsg("BasicAuth matched\n");
+        bl_clearFailures(ip);
     }
 
     //handler_msg("handshake: %s\n", handshake);
