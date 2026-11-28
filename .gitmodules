@@ -1,10 +1,12 @@
 [submodule "kasmweb"]
 	path = kasmweb
 	url = https://github.com/kasmtech/noVNC.git
-	branch = master
+	branch = release/1.5.0
 [submodule "kasmvnc-functional-tests"]
 	path = kasmvnc-functional-tests
 	url = git@gitlab.com:kasm-technologies/internal/kasmvnc-functional-tests.git
+	branch = release/1.6.0
 [submodule "kasmvnc-unit-tests"]
 	path = kasmvnc-unit-tests
 	url = git@gitlab.com:kasm-technologies/internal/kasmvnc-unit-tests.git
+	branch = release/1.6.0
