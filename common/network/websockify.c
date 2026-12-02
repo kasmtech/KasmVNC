@@ -143,13 +143,8 @@ static void do_proxy(ws_ctx_t *ws_ctx, int target) {
                 break;
             }
             cout_start = 0;
-            if (ws_ctx->hybi) {
-                cout_end = encode_hybi(ws_ctx->cin_buf, bytes,
-                                   ws_ctx->cout_buf, BUFSIZE, ws_ctx->opcode);
-            } else {
-                handler_emsg("hixie not supported\n");
-                break;
-            }
+            cout_end = encode_hybi(ws_ctx->cin_buf, bytes, ws_ctx->cout_buf, BUFSIZE, ws_ctx->opcode);
+
             /*
             printf("encoded: ");
             for (i=0; i< cout_end; i++) {
@@ -179,15 +174,7 @@ static void do_proxy(ws_ctx_t *ws_ctx, int target) {
             }
             printf("\n");
             */
-            if (ws_ctx->hybi) {
-                len = decode_hybi(ws_ctx->tin_buf,
-                                  tin_end,
-                                  ws_ctx->tout_buf, BUFSIZE-1,
-                                  &opcode, &left);
-            } else {
-                handler_emsg("hixie not supported\n");
-                break;
-            }
+            len = decode_hybi(ws_ctx->tin_buf, tin_end, ws_ctx->tout_buf, BUFSIZE-1, &opcode, &left);
 
             if (opcode == 8) {
                 handler_msg("client sent orderly close frame\n");
