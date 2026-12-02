@@ -32,7 +32,6 @@
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <openssl/bio.h> /* base64 encode/decode */
-#include <openssl/md5.h> /* md5 hash */
 #include <openssl/sha.h> /* sha1 hash */
 #include "websocket.h"
 #include "jsonescape.h"
@@ -419,62 +418,6 @@ int ws_b64_pton(const char * const src, unsigned char * dst, size_t dstlen) {
 }
 
 /* ------------------------------------------------------- */
-
-
-int encode_hixie(u_char const *src, size_t srclength,
-                 char *target, size_t targsize) {
-    int sz = 0, len = 0;
-    target[sz++] = '\x00';
-    len = ws_b64_ntop(src, srclength, target+sz, targsize-sz);
-    if (len < 0) {
-        return len;
-    }
-    sz += len;
-    target[sz++] = '\xff';
-    return sz;
-}
-
-int decode_hixie(char *src, size_t srclength,
-                 u_char *target, size_t targsize,
-                 unsigned int *opcode, unsigned int *left) {
-    char *start, *end, cntstr[4];
-    int len, framecount = 0, retlen = 0;
-    if ((src[0] != '\x00') || (src[srclength-1] != '\xff')) {
-        handler_emsg("WebSocket framing error\n");
-        return -1;
-    }
-    *left = srclength;
-
-    if (srclength == 2 &&
-        (src[0] == '\xff') &&
-        (src[1] == '\x00')) {
-        // client sent orderly close frame
-        *opcode = 0x8; // Close frame
-        return 0;
-    }
-    *opcode = 0x1; // Text frame
-
-    start = src+1; // Skip '\x00' start
-    do {
-        /* We may have more than one frame */
-        end = (char *)memchr(start, '\xff', srclength);
-        *end = '\x00';
-        len = ws_b64_pton(start, target+retlen, targsize-retlen);
-        if (len < 0) {
-            return len;
-        }
-        retlen += len;
-        start = end + 2; // Skip '\xff' end and '\x00' start
-        framecount++;
-    } while (end < (src+srclength-1));
-    if (framecount > 1) {
-        snprintf(cntstr, 3, "%d", framecount);
-        traffic(cntstr);
-    }
-    *left = 0;
-    return retlen;
-}
-
 int encode_hybi(u_char const *src, size_t srclength,
                 char *target, size_t targsize, unsigned int opcode)
 {
@@ -666,8 +609,6 @@ int parse_handshake(ws_ctx_t *ws_ctx, char *handshake) {
 
 
     headers->key1[0] = '\0';
-    headers->key2[0] = '\0';
-    headers->key3[0] = '\0';
 
     if (strlen(handshake) < 92
         || bcmp(handshake, "GET ", 4) != 0
@@ -726,7 +667,6 @@ int parse_handshake(ws_ctx_t *ws_ctx, char *handshake) {
 
         strncpy(headers->version, start, end-start);
         headers->version[end-start] = '\0';
-        ws_ctx->hixie = 0;
         ws_ctx->hybi = strtol(headers->version, NULL, 10);
 
         start = strcasestr(handshake, "\r\nSec-WebSocket-Key: ");
@@ -768,87 +708,12 @@ int parse_handshake(ws_ctx_t *ws_ctx, char *handshake) {
         strncpy(headers->protocols, start, end-start);
         headers->protocols[end-start] = '\0';
     } else {
-        // Hixie 75 or 76
-        ws_ctx->hybi = 0;
-
-        start = strstr(handshake, "\r\n\r\n");
-
-        CHECK_PTR(start, "headers too large");
-
-        start += 4;
-        if (strlen(start) == 8) {
-            ws_ctx->hixie = 76;
-            strncpy(headers->key3, start, 8);
-            headers->key3[8] = '\0';
-
-            start = strcasestr(handshake, "\r\nSec-WebSocket-Key1: ");
-
-            CHECK_PTR(start, "missing Sec-WebSocket-Key1 header");
-
-            start += 22;
-            end = strstr(start, "\r\n");
-
-            CHECK_PTR(end, "missing or malformed Sec-WebSocket-Key1 header");
-            CHECK_HEADER_PART(headers->key1, "request Sec-WebSocket-Key1 exceeds allowed length");
-
-            strncpy(headers->key1, start, end-start);
-            headers->key1[end-start] = '\0';
-
-            start = strcasestr(handshake, "\r\nSec-WebSocket-Key2: ");
-
-            CHECK_PTR(start, "missing Sec-WebSocket-Key2 header");
-
-            start += 22;
-            end = strstr(start, "\r\n");
-
-            CHECK_PTR(end, "missing or malformed Sec-WebSocket-Key2 header");
-            CHECK_HEADER_PART(headers->key2, "request Sec-WebSocket-Key2 exceeds allowed length");
-
-            strncpy(headers->key2, start, end-start);
-            headers->key2[end-start] = '\0';
-        } else {
-            ws_ctx->hixie = 75;
-        }
+        err("Unsupported WebSocket protocol");
     }
 
 #undef CHECK_HEADER_PART
 #undef CHECK_PTR
 #undef err
-
-    return 1;
-}
-
-int parse_hixie76_key(char * key) {
-    unsigned long i, spaces = 0, num = 0;
-    for (i=0; i < strlen(key); i++) {
-        if (key[i] == ' ') {
-            spaces += 1;
-        }
-        if ((key[i] >= 48) && (key[i] <= 57)) {
-            num = num * 10 + (key[i] - 48);
-        }
-    }
-    return num / spaces;
-}
-
-int gen_md5(headers_t *headers, char *target) {
-    unsigned long key1 = parse_hixie76_key(headers->key1);
-    unsigned long key2 = parse_hixie76_key(headers->key2);
-    char *key3 = headers->key3;
-
-    MD5_CTX c;
-    char in[HIXIE_MD5_DIGEST_LENGTH] = {
-        key1 >> 24, key1 >> 16, key1 >> 8, key1,
-        key2 >> 24, key2 >> 16, key2 >> 8, key2,
-        key3[0], key3[1], key3[2], key3[3],
-        key3[4], key3[5], key3[6], key3[7]
-    };
-
-    MD5_Init(&c);
-    MD5_Update(&c, (void *)in, sizeof in);
-    MD5_Final((void *)target, &c);
-
-    target[HIXIE_MD5_DIGEST_LENGTH] = '\0';
 
     return 1;
 }
@@ -2149,17 +2014,7 @@ done:
         gen_sha1(headers, sha1);
         snprintf(response, sizeof(response), SERVER_HANDSHAKE_HYBI, sha1, response_protocol);
     } else {
-        if (ws_ctx->hixie == 76) {
-            handler_msg("using protocol Hixie 76\n");
-            gen_md5(headers, trailer);
-            pre = "Sec-";
-        } else {
-            handler_msg("using protocol Hixie 75\n");
-            trailer[0] = '\0';
-            pre = "";
-        }
-        snprintf(response, sizeof(response), SERVER_HANDSHAKE_HIXIE, pre, headers->origin,
-                 pre, scheme, headers->host, headers->path, pre, "base64", trailer);
+        //
     }
 
     //handler_msg("response: %s\n", response);
