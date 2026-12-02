@@ -30,12 +30,13 @@
 #include <grp.h>
 #include <wordexp.h>
 #include <openssl/err.h>
-#include <openssl/ssl.h>
 #include <openssl/bio.h> /* base64 encode/decode */
 #include <openssl/sha.h> /* sha1 hash */
 #include "websocket.h"
 #include "jsonescape.h"
 #include <network/Blacklist.h>
+#include "datelog.h"
+#include "GetAPIEnums.h"
 
 /*
  * Global state
@@ -57,12 +58,12 @@ void traffic(const char * token) {
     }*/
 }
 
-void error(char *msg)
+void error(const char *msg)
 {
     perror(msg);
 }
 
-void fatal(char *msg)
+void fatal(const char *msg)
 {
     perror(msg);
     exit(1);
@@ -667,7 +668,12 @@ int parse_handshake(ws_ctx_t *ws_ctx, char *handshake) {
 
         strncpy(headers->version, start, end-start);
         headers->version[end-start] = '\0';
-        ws_ctx->hybi = strtol(headers->version, NULL, 10);
+
+        if (strcmp(headers->version, "13") != 0) {
+            err("Unsupported WebSocket protocol version");
+
+            return 0;
+        }
 
         start = strcasestr(handshake, "\r\nSec-WebSocket-Key: ");
 
@@ -709,6 +715,8 @@ int parse_handshake(ws_ctx_t *ws_ctx, char *handshake) {
         headers->protocols[end-start] = '\0';
     } else {
         err("Unsupported WebSocket protocol");
+
+        return 0;
     }
 
 #undef CHECK_HEADER_PART
@@ -1769,28 +1777,31 @@ timeout:
 }
 
 ws_ctx_t *do_handshake(int sock, char * const ip) {
-    char handshake[16 * 1024], response[4096], sha1[29], trailer[17];
-    char *scheme, *pre;
+    char handshake[16 * 1024], response[4096], sha1[29];
     headers_t *headers;
-    int len, i, offset;
+    ssize_t i, offset;
     ws_ctx_t * ws_ctx;
     char *response_protocol;
 
     // Peek, but don't read the data
-    len = recv(sock, handshake, 1024, MSG_PEEK);
-    handshake[len] = 0;
-    if (len == 0) {
+    ssize_t len = recv(sock, handshake, 1024, MSG_PEEK);
+    if (len <= 0) {
         handler_msg("ignoring empty handshake\n");
         return NULL;
-    } else if ((bcmp(handshake, "\x16", 1) == 0) ||
-               (bcmp(handshake, "\x80", 1) == 0)) {
+    }
+
+    handshake[len] = 0;
+
+    // wss
+    if (bcmp(handshake, "\x16", 1) == 0 || bcmp(handshake, "\x80", 1) == 0) {
         // SSL
         if (!settings.cert) {
             handler_msg("SSL connection but no cert specified\n");
             return NULL;
-        } else if (access(settings.cert, R_OK) != 0) {
-            handler_msg("SSL connection but '%s' not found\n",
-                        settings.cert);
+        }
+
+        if (access(settings.cert, R_OK) != 0) {
+            handler_msg("SSL connection but '%s' not found\n", settings.cert);
             return NULL;
         }
         ws_ctx = alloc_ws_ctx();
@@ -1799,39 +1810,43 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
             free_ws_ctx(ws_ctx);
             return NULL;
         }
-        scheme = "wss";
         handler_msg("using SSL socket\n");
     } else if (settings.ssl_only) {
         handler_msg("non-SSL connection disallowed\n");
         return NULL;
-    } else {
+    } else { // ws
         ws_ctx = alloc_ws_ctx();
         ws_socket(ws_ctx, sock);
-        scheme = "ws";
         handler_msg("using plain (not SSL) socket\n");
     }
     offset = 0;
     for (i = 0; i < 10; i++) {
         /* (offset + 1): reserve one byte for the trailing '\0' */
         if (0 > (len = ws_recv(ws_ctx, handshake + offset, sizeof(handshake) - (offset + 1)))) {
-            handler_emsg("Read error during handshake: %m\n");
+            handler_emsg("Read error during handshake: %zd %m\n", offset);
             free_ws_ctx(ws_ctx);
             return NULL;
-        } else if (0 == len) {
+        }
+
+        if (0 == len) {
             handler_emsg("Client closed during handshake\n");
             free_ws_ctx(ws_ctx);
             return NULL;
         }
+
         offset += len;
         handshake[offset] = 0;
-        if (strstr(handshake, "\r\n\r\n")) {
+        if (strstr(handshake, "\r\n\r\n"))
             break;
-        } else if (sizeof(handshake) <= (size_t)(offset + 1)) {
+
+        if (sizeof(handshake) <= (size_t)offset + 1) {
             handler_emsg("Oversized handshake\n");
             send400(ws_ctx, "-", ip, ", too large");
             free_ws_ctx(ws_ctx);
             return NULL;
-        } else if (9 == i) {
+        }
+
+        if (9 == i) {
             handler_emsg("Incomplete handshake\n");
             free_ws_ctx(ws_ctx);
             return NULL;
@@ -1927,11 +1942,10 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
                     wserr("Error: BasicAuth configured to read password from file %s, but the file doesn't exist or has no valid users\n",
                             settings.passwdfile);
                 } else {
-                    unsigned i;
                     memcpy(inuser, response, resppw - response - 1);
                     inuser[resppw - response - 1] = '\0';
 
-                    for (i = 0; i < set->num; i++) {
+                    for (unsigned i = 0; i < set->num; i++) {
                         if (!strcmp(set->entries[i].user, inuser)) {
                             if (kasmpasswd_verify(resppw, set->entries[i].password)) {
                                 auth_ok = 1;
@@ -2009,13 +2023,9 @@ done:
         ws_ctx->opcode = OPCODE_BINARY;
     }
 
-    if (ws_ctx->hybi > 0) {
-        handler_msg("using protocol HyBi/IETF 6455 %d\n", ws_ctx->hybi);
-        gen_sha1(headers, sha1);
-        snprintf(response, sizeof(response), SERVER_HANDSHAKE_HYBI, sha1, response_protocol);
-    } else {
-        //
-    }
+    handler_msg("using protocol HyBi/IETF 6455\n");
+    gen_sha1(headers, sha1);
+    snprintf(response, sizeof(response), SERVER_HANDSHAKE_HYBI, sha1, response_protocol);
 
     //handler_msg("response: %s\n", response);
     ws_send(ws_ctx, response, strlen(response));

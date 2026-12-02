@@ -1,7 +1,5 @@
 #include <openssl/ssl.h>
 #include <stdint.h>
-#include "GetAPIEnums.h"
-#include "datelog.h"
 #include "kasmpasswd.h"
 
 #define BUFSIZE 65536
@@ -37,7 +35,6 @@ typedef struct {
     int        sockfd;
     SSL_CTX   *ssl_ctx;
     SSL       *ssl;
-    int        hybi;
     int        opcode;
     headers_t *headers;
     char      *cin_buf;
