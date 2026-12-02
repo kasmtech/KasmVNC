@@ -147,8 +147,8 @@ static void do_proxy(ws_ctx_t *ws_ctx, int target) {
                 cout_end = encode_hybi(ws_ctx->cin_buf, bytes,
                                    ws_ctx->cout_buf, BUFSIZE, ws_ctx->opcode);
             } else {
-                cout_end = encode_hixie(ws_ctx->cin_buf, bytes,
-                                    ws_ctx->cout_buf, BUFSIZE);
+                handler_emsg("hixie not supported\n");
+                break;
             }
             /*
             printf("encoded: ");
@@ -185,10 +185,8 @@ static void do_proxy(ws_ctx_t *ws_ctx, int target) {
                                   ws_ctx->tout_buf, BUFSIZE-1,
                                   &opcode, &left);
             } else {
-                len = decode_hixie(ws_ctx->tin_buf,
-                                   tin_end,
-                                   ws_ctx->tout_buf, BUFSIZE-1,
-                                   &opcode, &left);
+                handler_emsg("hixie not supported\n");
+                break;
             }
 
             if (opcode == 8) {
