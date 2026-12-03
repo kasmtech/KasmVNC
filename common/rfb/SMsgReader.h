@@ -32,7 +32,7 @@ namespace rfb {
   class SMsgReader {
   public:
     SMsgReader(SMsgHandler* handler, rdr::InStream* is);
-    virtual ~SMsgReader();
+    virtual ~SMsgReader() = default;
 
     void readClientInit();
 
@@ -58,7 +58,7 @@ namespace rfb {
     void readExtendedClipboard(rdr::S32 len);
     void readRequestStats();
     void readFrameStats();
-    void readBinaryClipboard();
+    void readBinaryClipboard() const;
     void readKeepAlive();
 
     void readQEMUMessage();

@@ -41,10 +41,6 @@ SMsgReader::SMsgReader(SMsgHandler* handler_, rdr::InStream* is_)
 {
 }
 
-SMsgReader::~SMsgReader()
-{
-}
-
 void SMsgReader::readClientInit()
 {
   bool shared = is->readU8();
@@ -262,10 +258,12 @@ void SMsgReader::readClientCutText()
   vlog.error("Client sent old cuttext msg, ignoring");
 }
 
-void SMsgReader::readBinaryClipboard()
+void SMsgReader::readBinaryClipboard() const
 {
   const rdr::U8 num = is->readU8();
   rdr::U8 i, valid = 0;
+  rdr::U32 total_occupied_memory = 0;
+
   char tmpmimes[num][32];
 
   handler->clearBinaryClipboard();
@@ -283,14 +281,19 @@ void SMsgReader::readBinaryClipboard()
     tmpmimes[valid][31] = '\0';
 
     const rdr::U32 len = is->readU32();
-    CharArray ca(len);
-    is->readBytes(ca.buf, len);
+    if ((len > MAX_BINARY_CLIPBOARD_SIZE || total_occupied_memory + len > MAX_BINARY_CLIPBOARD_SIZE) ||
+        (Server::DLP_ClipAcceptMax && (len > static_cast<unsigned>(Server::DLP_ClipAcceptMax) ||
+        total_occupied_memory + len > static_cast<unsigned>(Server::DLP_ClipAcceptMax)))) {
+        vlog.info("DLP: refused to receive binary clipboard, too large");
 
-    if (rfb::Server::DLP_ClipAcceptMax && len > (unsigned) rfb::Server::DLP_ClipAcceptMax) {
-      vlog.info("DLP: refused to receive binary clipboard, too large");
-      continue;
+        is->skip(len);
+        continue;
     }
 
+    total_occupied_memory += len;
+
+    const CharArray ca(len);
+    is->readBytes(ca.buf, len);
     vlog.debug("Received binary clipboard, type %s, %u bytes", mime, len);
 
     handler->addBinaryClipboard(mime, (rdr::U8 *) ca.buf, len, 0);
