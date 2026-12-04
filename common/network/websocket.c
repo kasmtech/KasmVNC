@@ -586,10 +586,20 @@ int decode_hybi(unsigned char *src, size_t srclength,
     return target_offset;
 }
 
-
+static void trim_header(const char **start, const char **end) {
+    while (*start < *end) {
+        const unsigned char right = (unsigned char) *(*end - 1);
+        if (isspace((unsigned char) **start))
+            ++*start;
+        else if (isspace(right))
+            --*end;
+        else
+            break;
+    }
+}
 
 int parse_handshake(ws_ctx_t *ws_ctx, char *handshake) {
-    char *start, *end;
+    const char *start, *end;
     headers_t *headers = ws_ctx->headers;
     const uint8_t extralogs = !!strstr(handshake, "/websockify");
 
@@ -666,15 +676,7 @@ int parse_handshake(ws_ctx_t *ws_ctx, char *handshake) {
         CHECK_PTR(end, "missing or malformed Sec-WebSocket-Version header");
         CHECK_HEADER_PART(headers->version, "Sec-WebSocket-Version exceeds allowed length");
 
-        while (start < end) {
-            const unsigned char right = (unsigned char) *(end - 1);
-            if (isspace((unsigned char) *start))
-                ++start;
-            else if (isspace(right))
-                --end;
-            else
-                break;
-        }
+        trim_header(&start, &end);
 
         const ssize_t len = end - start;
 
@@ -802,6 +804,35 @@ static uint8_t isValidIp(const char *str, const unsigned len) {
     }
 
     return 1;
+}
+
+static unsigned find_header(const char *req, const char *name, const char **val, size_t *len) {
+    const ssize_t name_len = (ssize_t) strlen(name);
+    const char *header_end = strstr(req, "\r\n\r\n");
+    const char *line = strstr(req, "\r\n");
+    unsigned count = 0;
+
+    if (!header_end || !line)
+        return 0;
+
+    while (line < header_end) {
+        line += 2;
+        const char *eol = strstr(line, "\r\n");
+
+        if (eol - line > name_len && line[name_len] == ':' && !strncasecmp(line, name, name_len)) {
+            const char *start = line + name_len + 1, *end = eol;
+
+            trim_header(&start, &end);
+            if (!count) {
+                *val = start;
+                *len = end - start;
+            }
+            count++;
+        }
+        line = eol;
+    }
+
+    return count;
 }
 
 static void dirlisting(ws_ctx_t *ws_ctx, const char fullpath[], const char path[],
@@ -1867,18 +1898,21 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
     }
 
     // Proxied?
-    char origip[64];
-    memcpy(origip, ip, 64);
-    const char *fwd = strcasestr(handshake, "X-Forwarded-For: ");
-    if (fwd) {
-        fwd += 17;
-        const char *end = strchr(fwd, '\r');
-        const char *comma = memchr(fwd, ',', end - fwd);
+    char origin_ip[64];
+    const ssize_t origin_ip_len = sizeof(origin_ip);
+    memcpy(origin_ip, ip, origin_ip_len);
+    const char *fwd;
+    size_t fwd_len;
+    if (find_header(handshake, "X-Forwarded-For", &fwd, &fwd_len)) {
+        const char *end = fwd + fwd_len;
+        const char *comma = memchr(fwd, ',', fwd_len);
         if (comma)
             end = comma;
 
+        trim_header(&fwd, &end);
+
         // Sanity checks, in case it's malicious input
-        if (!isValidIp(fwd, end - fwd) || (end - fwd) >= 64) {
+        if (end == fwd || end - fwd >= origin_ip_len || !isValidIp(fwd, end - fwd)) {
             wserr("An invalid X-Forwarded-For was passed, maybe an attack\n");
         } else {
             memcpy(ip, fwd, end - fwd);
@@ -1904,7 +1938,7 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
         sprintf(response, "HTTP/1.1 401 Forbidden\r\n"
                           "\r\n");
         ws_send(ws_ctx, response, strlen(response));
-        weblog(401, wsthread_handler_id, 0, origip, ip, "-", 1, url, strlen(response));
+        weblog(401, wsthread_handler_id, 0, origin_ip, ip, "-", 1, url, strlen(response));
         free_ws_ctx(ws_ctx);
         return NULL;
     }
@@ -1912,8 +1946,13 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
     unsigned char owner = 0;
     char inuser[USERNAME_LEN] = "-";
     if (!settings.disablebasicauth) {
-        const char *hdr = strcasestr(handshake, "Authorization: Basic ");
-        if (!hdr) {
+        const char *hdr = NULL;
+        size_t header_len = 0;
+        const unsigned nauth = find_header(handshake, "Authorization", &hdr, &header_len);
+
+        const uint8_t basic = nauth && header_len > 6 && !strncasecmp(hdr, "Basic", 5) &&
+                              (hdr[5] == ' ' || hdr[5] == '\t');
+        if (!nauth || (nauth == 1 && !basic)) {
             bl_addFailure(ip);
             wserr("Authentication attempt failed, BasicAuth required, but client didn't send any\n");
             sprintf(response, "HTTP/1.1 401 Unauthorized\r\n"
@@ -1921,21 +1960,30 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
                               "%s"
                               "\r\n", extra_headers ? extra_headers : "");
             ws_send(ws_ctx, response, strlen(response));
-            weblog(401, wsthread_handler_id, 0, origip, ip, "-", 1, url, strlen(response));
+            weblog(401, wsthread_handler_id, 0, origin_ip, ip, "-", 1, url, strlen(response));
             free_ws_ctx(ws_ctx);
             return NULL;
         }
 
-        hdr += sizeof("Authorization: Basic ") - 1;
-        const char *end = strchr(hdr, '\r');
-        if (!end || end - hdr > 256) {
-            wserr("Authentication attempt failed, client sent invalid BasicAuth\n");
+        if (nauth > 1) {
+            wserr("Authentication attempt failed, client sent multiple Authorization headers\n");
             bl_addFailure(ip);
-            send403(ws_ctx, origip, ip);
+            send403(ws_ctx, origin_ip, ip);
             free_ws_ctx(ws_ctx);
             return NULL;
         }
-        len = end - hdr;
+
+        const char *hdr_end = hdr + header_len;
+        hdr += 5;
+        trim_header(&hdr, &hdr_end);
+        len = hdr_end - hdr;
+        if (len > 256) {
+            wserr("Authentication attempt failed, client sent invalid BasicAuth\n");
+            bl_addFailure(ip);
+            send403(ws_ctx, origin_ip, ip);
+            free_ws_ctx(ws_ctx);
+            return NULL;
+        }
         char tmp[257];
         memcpy(tmp, hdr, len);
         tmp[len] = '\0';
@@ -1984,7 +2032,7 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
                               "%s"
                               "\r\n", extra_headers ? extra_headers : "");
             ws_send(ws_ctx, response, strlen(response));
-            weblog(401, wsthread_handler_id, 0, origip, ip, inuser, 1, url, strlen(response));
+            weblog(401, wsthread_handler_id, 0, origin_ip, ip, inuser, 1, url, strlen(response));
             free_ws_ctx(ws_ctx);
             return NULL;
         }
@@ -1999,7 +2047,7 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
             handler_emsg("HTTP request under /api/\n");
 
             if (owner) {
-                if (ownerapi(ws_ctx, handshake, inuser, ip, origip))
+                if (ownerapi(ws_ctx, handshake, inuser, ip, origin_ip))
                     goto done;
             } else {
                 sprintf(response, "HTTP/1.1 401 Unauthorized\r\n"
@@ -2010,13 +2058,13 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
                         "\r\n"
                         "401 Unauthorized", extra_headers ? extra_headers : "");
                 ws_send(ws_ctx, response, strlen(response));
-                weblog(401, wsthread_handler_id, 0, origip, ip, inuser, 1, url, strlen(response));
+                weblog(401, wsthread_handler_id, 0, origin_ip, ip, inuser, 1, url, strlen(response));
                 goto done;
             }
         }
 
         if (settings.httpdir && settings.httpdir[0])
-            servefile(ws_ctx, handshake, inuser, ip, origip);
+            servefile(ws_ctx, handshake, inuser, ip, origin_ip);
 
 done:
         free_ws_ctx(ws_ctx);
