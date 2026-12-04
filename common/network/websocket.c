@@ -657,10 +657,10 @@ int parse_handshake(ws_ctx_t *ws_ctx, char *handshake) {
     strncpy(headers->origin, start, end-start);
     headers->origin[end-start] = '\0';
 
-    start = strcasestr(handshake, "\r\nSec-WebSocket-Version: ");
+    start = strcasestr(handshake, "\r\nSec-WebSocket-Version:");
     if (start) {
         // HyBi/RFC 6455
-        start += 25;
+        start += 24;
         end = strstr(start, "\r\n");
 
         CHECK_PTR(end, "missing or malformed Sec-WebSocket-Version header");
