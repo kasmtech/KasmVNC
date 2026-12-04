@@ -1,0 +1,25 @@
+# SHA-256 of the upstream xorg-server tarballs builder/build.sh may build: every
+# XORG_VER in builder/dockerfile.* and build.sh.
+# build.sh aborts for a version not listed here and for any archive, downloaded or
+# cached, whose digest differs. sha256sum(1) format; "#" starts a comment.
+#
+# To add a version, download xorg-server-<ver>.tar.gz and its .sig from
+# https://xorg.freedesktop.org/archive/individual/xserver/, then
+#   1. gpg --verify the .sig (a since-expired signing key is fine if it was valid
+#      on the signature date);
+#   2. compare sha256sum with the "[ANNOUNCE] xorg-server <ver>" mail on
+#      xorg-announce or the Debian/Ubuntu xorg-server_<ver>.orig.tar.gz;
+#   3. add the line.
+# Never copy a digest from a single download of the tarball itself.
+3c0e4a354a6b1d5d357b121357946ee8ffdb2f52158b2e63e105be9cef013168  xorg-server-1.19.6.tar.gz
+d9e4fbefe1a31a4999c9a5f1c81a8e34e1d1b9056f3ac225f299f515eab2bcb8  xorg-server-1.20.3.tar.gz
+1e1f9245301cb3b7e89cb3ac7ae9ac513e362963fae92d2153762e3a95758f0b  xorg-server-1.20.8.tar.gz
+02f2198608b6191b7f8c65158bd4613734ec1c5c3d6784c5177f41b5cd2d30a3  xorg-server-1.20.10.tar.gz
+4e9341c96f5ed0f6b9491ed732c501303479d3fe21da280c768a1822d7e5d352  xorg-server-1.20.11.tar.gz
+54b199c9280ff8bf0f73a54a759645bd0eeeda7255d1c99310d5b7595f3ac066  xorg-server-1.20.14.tar.gz
+c52403a66935092da86a18052ffdcb93a2762a146901f63c1261744a708b12e2  xorg-server-21.1.3.tar.gz
+1a9005f47c7ea83645a977581324439628a32c4426303e5a4b9c2d6615becfbf  xorg-server-21.1.7.tar.gz
+db6cb65c3460dd8346ff1fce99002e24897a5c1f18f8a2acd0fd65bfaa4d0d56  xorg-server-21.1.10.tar.gz
+f76a5878b0e6d16415cf0cd24ffc21090845fef3bc4ada45e57ea86b6c8fb75b  xorg-server-21.1.12.tar.gz
+b79dbaf668c67da25c4eb5b395eec60f2593240519aefdd3e8645023ef46226f  xorg-server-21.1.14.tar.gz
+f62354a5996b021615702fb6d67dd0e870e2cddba0261a833efb60f5b7d6d413  xorg-server-21.1.15.tar.gz

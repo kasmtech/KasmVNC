@@ -2,6 +2,8 @@
 
 set -e
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 detect_quilt() {
   if which quilt 1>/dev/null; then
     QUILT_PRESENT=1
@@ -47,9 +49,19 @@ fi
 
 TARBALL="xorg-server-${XORG_VER}.tar.gz"
 
-if [ ! -f "$TARBALL" ]; then
-  wget --no-check-certificate https://www.x.org/archive/individual/xserver/"$TARBALL"
-fi
+# Authenticate the X server source before anything extracts or builds it: HTTPS only,
+# SHA-256 pinned in builder/xorg-server.sha256. An unpinned version, a mismatching
+# download and a mismatching cached /tmp file all abort the build.
+xorg_sha256=$(awk -v f="$TARBALL" '$1 !~ /^#/ && $2 == f {print $1}' "$SCRIPT_DIR/xorg-server.sha256")
+[[ $xorg_sha256 =~ ^[0-9a-f]{64}$ ]] || { echo "build.sh: no single SHA-256 pinned for $TARBALL in builder/xorg-server.sha256" >&2; exit 1; }
+# Mirrors need only be reachable, not trusted: the pin decides what is accepted. Their
+# coverage is partial (a 404 moves on to the next URL), so x.org is the only source for
+# some versions.
+"$SCRIPT_DIR/scripts/portable-dependencies/fetch-archive" "/tmp/$TARBALL" "$xorg_sha256" \
+  "https://xorg.freedesktop.org/archive/individual/xserver/$TARBALL" \
+  "https://www.x.org/archive/individual/xserver/$TARBALL" \
+  "https://ftp.mirrorservice.org/sites/ftp.x.org/pub/individual/xserver/$TARBALL" \
+  "https://archive.ubuntu.com/ubuntu/pool/main/x/xorg-server/xorg-server_${XORG_VER}.orig.tar.gz"
 
 #git clone https://kasmweb@bitbucket.org/kasmtech/kasmvnc.git
 #cd kasmvnc
