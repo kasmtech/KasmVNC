@@ -184,7 +184,7 @@ cd $DST_MAN && ln -s vncpasswd.1 kasmvncpasswd.1;
   legacy_cert_file=/usr/share/pki/trust/anchors/kasmvnc.pem
   new_cert_file=/etc/pki/tls/private/kasmvnc.pem
   # Set by remove_legacy_trust_anchor: none, package (deleted), moved (copied to
-  # admin_cert_file), link (pointed to admin_cert_file), or kept (not copied).
+  # admin_cert_file), link (pointed to admin_cert_file), or kept (still in place).
   legacy_outcome=none
   admin_cert_file=
 
@@ -199,10 +199,19 @@ cd $DST_MAN && ln -s vncpasswd.1 kasmvncpasswd.1;
     logger -t kasmvncserver -p user.notice -- "$*" >/dev/null 2>&1 || :
   }
 
-  # Every release generated its certificate with this subject.
+  # Every release generated a self-signed certificate with this subject.
   is_package_certificate() {
-    [ "$(openssl x509 -in "$1" -noout -subject -nameopt compat 2>/dev/null)" = \
-      "subject=/C=US/ST=VA/L=None/O=None/OU=DoFu/CN=kasm/emailAddress=none@none.none" ]
+    local name=/C=US/ST=VA/L=None/O=None/OU=DoFu/CN=kasm/emailAddress=none@none.none
+    [ "$(openssl x509 -in "$1" -noout -subject -nameopt compat 2>/dev/null)" = "subject=$name" ] &&
+      [ "$(openssl x509 -in "$1" -noout -issuer -nameopt compat 2>/dev/null)" = "issuer=$name" ]
+  }
+
+  # rm -f still fails on an immutable file or a read-only mount.
+  remove_legacy_entry() {
+    rm -f "$legacy_cert_file" && return 0
+    legacy_outcome=kept
+    kasmvnc_warn "could not remove $legacy_cert_file, so it is still in the system trust store; remove it and run update-ca-certificates"
+    return 1
   }
 
   remove_legacy_trust_anchor() {
@@ -210,13 +219,13 @@ cd $DST_MAN && ln -s vncpasswd.1 kasmvncpasswd.1;
     [ -e "$legacy_cert_file" ] || [ -L "$legacy_cert_file" ] || return 0
     if [ -L "$legacy_cert_file" ]; then
       # An admin's link: take it out of the trust store, leave its target alone.
-      legacy_outcome=link
       admin_cert_file=$(readlink -f "$legacy_cert_file" || readlink "$legacy_cert_file")
-      rm -f "$legacy_cert_file"
+      remove_legacy_entry || return 0
+      legacy_outcome=link
       kasmvnc_warn "removed the symlink $legacy_cert_file (to $admin_cert_file) from the system trust store; $admin_cert_file is unchanged"
     elif is_package_certificate "$legacy_cert_file"; then
+      remove_legacy_entry || return 0
       legacy_outcome=package
-      rm -f "$legacy_cert_file"
     else
       # An admin's own certificate and key: keep a root-only copy, don't delete it.
       [ -d /etc/pki/tls ] || install -d -m 755 /etc/pki/tls
@@ -229,7 +238,7 @@ cd $DST_MAN && ln -s vncpasswd.1 kasmvncpasswd.1;
         kasmvnc_warn "could not copy $legacy_cert_file, so it is still in the system trust store; move it out of ${legacy_cert_file%/*} and run update-ca-certificates"
         return 0
       fi
-      rm -f "$legacy_cert_file"
+      remove_legacy_entry || { rm -f "$backup"; return 0; }
       legacy_outcome=moved
       admin_cert_file=$backup
       kasmvnc_warn "$legacy_cert_file was not the certificate this package generated; moved it out of the system trust store to $backup (readable by root only)"
@@ -255,7 +264,7 @@ cd $DST_MAN && ln -s vncpasswd.1 kasmvncpasswd.1;
     fi
     grep -v '^[[:space:]]*#' "$config" | grep -qF "$legacy_cert_file" || return 0
     case $legacy_outcome in
-      # Still in place, so the config still works; the failed copy is already reported.
+      # Still in place, so the config still works; the failure is already reported.
       kept) ;;
       moved) kasmvnc_warn "$config still names $legacy_cert_file, which was moved to $admin_cert_file (root only); point pem_certificate and pem_key at your certificate, or at $new_cert_file for the one this package generates" ;;
       link) kasmvnc_warn "$config still names $legacy_cert_file, a symlink that has been removed; point pem_certificate and pem_key at its target, $admin_cert_file" ;;
