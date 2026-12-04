@@ -647,8 +647,20 @@ int parse_handshake(ws_ctx_t *ws_ctx, char *handshake) {
         CHECK_PTR(end, "missing or malformed Sec-WebSocket-Version header");
         CHECK_HEADER_PART(headers->version, "Sec-WebSocket-Version exceeds allowed length");
 
-        strncpy(headers->version, start, end-start);
-        headers->version[end-start] = '\0';
+        while (start < end) {
+            const unsigned char right = (unsigned char) *(end - 1);
+            if (isspace((unsigned char) *start))
+                ++start;
+            else if (isspace(right))
+                --end;
+            else
+                break;
+        }
+
+        const ssize_t len = end - start;
+
+        strncpy(headers->version, start, len);
+        headers->version[len] = '\0';
 
         if (strcmp(headers->version, "13") != 0) {
             err("Unsupported WebSocket protocol version");
