@@ -79,7 +79,7 @@ namespace benchmarking {
         MockSConnection() {
             setStreams(nullptr, &out);
 
-            setWriter(new rfb::SMsgWriter(&cp, &out, &udps));
+            setWriter(new rfb::SMsgWriter(&cp, &out));
         }
 
         ~MockSConnection() override = default;
@@ -114,10 +114,6 @@ namespace benchmarking {
             return true;
         }
 
-        void udpUpgrade(const char *resp) override {}
-
-        void udpDowngrade(const bool) override {}
-
         void subscribeUnixRelay(const char *name) override {}
 
         void unixRelay(const char *name, const rdr::U8 *buf, const unsigned len) override {}
@@ -143,13 +139,9 @@ namespace benchmarking {
         [[nodiscard]] auto bytes() {
             return out.length();
         }
-        [[nodiscard]] auto udp_bytes() {
-            return udps.length();
-        }
 
     protected:
         MockStream out{};
-        MockStream udps{};
 
         EncCache cache{};
         EncodeManager manager{this, &cache, FFmpeg::get(), video_encoders::EncoderProbe::get(FFmpeg::get(), {}, nullptr)};
@@ -186,16 +178,10 @@ namespace benchmarking {
             EncodeManager::codecstats_t jpeg_stats;
             EncodeManager::codecstats_t webp_stats;
             uint64_t bytes;
-            uint64_t udp_bytes;
         };
 
         [[nodiscard]] stats_t getStats() {
-            return {
-                sc.getJpegStats(),
-                sc.getWebPStats(),
-                sc.bytes(),
-                sc.udp_bytes()
-            };
+            return {sc.getJpegStats(), sc.getWebPStats(), sc.bytes()};
         }
 
         void setDesktopSize(int w, int h) override {
@@ -207,7 +193,7 @@ namespace benchmarking {
             screen_layout.add_screen(rfb::Screen(0, 0, 0, w, h, 0));
         }
 
-        void setNewFrame(const AVFrame *frame) override {
+        void setNewFrame(const FFmpeg::RGBFrame *frame) override {
             auto *pb = getFramebuffer();
             const int width = pb->width();
             const int height = pb->height();
@@ -219,8 +205,8 @@ namespace benchmarking {
             const rfb::PixelFormat &pf = pb->getPF();
 
             // Source data and stride from FFmpeg
-            const auto *srcData = frame->data[0];
-            const int srcStride = frame->linesize[0] / 3; // Convert bytes to pixels
+            const auto *srcData = frame->data;
+            const int srcStride = frame->stride / 3; // Convert bytes to pixels
 
             // Convert from the RGB format to the PixelBuffer's format
             pf.bufferFromRGB(buffer, srcData, width, srcStride, height);

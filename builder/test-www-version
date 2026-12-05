@@ -3,22 +3,35 @@
 # docker run --rm --network none -v "$PWD:/repo:ro" node:22-alpine sh /repo/builder/test-www-version
 set -eu
 
-mkdir -p /src/www /build /tmp/bin
+mkdir -p /src/www/node_modules/vite /build
 cp /repo/builder/build-www-inside-docker /src/build-www
-cat > /tmp/bin/npm <<'EOF'
-#!/bin/sh
-mkdir -p dist
-cp package.json dist/package.json
-EOF
-chmod +x /tmp/bin/npm
-export PATH="/tmp/bin:$PATH"
+cp /repo/builder/www-supply-chain.mjs /src/www/.kasm-supply-chain.mjs
 cd /src/www
+printf '{"type":"module","exports":"./index.js"}\n' > node_modules/vite/package.json
+cat > node_modules/vite/index.js <<'EOF'
+import fs from 'node:fs';
+
+export async function build({ plugins }) {
+  const packagePath = new URL('../../package.json', import.meta.url);
+  const source = plugins.map(plugin => plugin.load?.(packagePath.pathname)).find(Boolean)
+    ?? fs.readFileSync(packagePath, 'utf8');
+  fs.mkdirSync('dist', { recursive: true });
+  fs.writeFileSync('dist/index.html', JSON.parse(source).version);
+}
+EOF
+mkdir -p app/locale docs core/decoders/qoi
+touch AUTHORS LICENSE.txt core/decoders/qoi/qoi_viewer_bg.wasm
+printf '{"packages":{}}\n' > package-lock.json
+printf 'test-revision\n' > /src/www-source-revision
+tar -czf /src/www-source.tar.gz package-lock.json
+printf '{"name":"@kasmtech/novnc","version":"1.3.0"}\n' > package.json
 
 for version in 1.5.2 1.6.0~beta; do
   printf '#define XVNCVERSION "KasmVNC %s"\n' "$version" > /src/xvnc.c
-  printf '{"name":"@kasmtech/novnc","version":"1.3.0"}\n' > package.json
   sh /src/build-www
-  node -e 'require("assert").strictEqual(require("/build/package.json").version, process.argv[1])' "$version"
+  test "$(cat /build/index.html)" = "$version"
+  cmp package.json /build/package.json
+  node -e 'require("node:assert/strict").equal(require("/supply-chain/manifest.json").version, "1.3.0")'
 done
 
 printf 'no version definition\n' > /src/xvnc.c
