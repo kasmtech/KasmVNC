@@ -2,10 +2,10 @@
 """Reject staged trees with entries that are unsafe to sign into an APK.
 
 Allowed: root-owned directories (0755), regular files (0644 or 0755), and
-relative symlinks that never climb above the tree root. Such a link resolves the
-same way in the signing container as on the installed host, so it cannot reach
-anything outside the tree while signing. Once installed, its target may be any
-host path, and it need not exist.
+relative symlinks that never climb above the tree root. That keeps every link
+inside the staged tree while signing, so none can reach the signing container's
+own files. After installation the host's filesystem decides where a link ends
+up: its target may be any host path, and need not be in the package.
 """
 import os
 import stat

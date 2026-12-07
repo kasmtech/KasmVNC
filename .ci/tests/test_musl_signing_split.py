@@ -67,7 +67,8 @@ class ExportArtifacts(unittest.TestCase):
 
     def export(self, tmp, staged):
         out = Path(tmp) / 'artifacts'
-        done = subprocess.run(['bash', str(EXPORT), BASENAME, str(staged), str(out)],
+        # Run it directly, as sign does, so a lost executable bit fails these tests.
+        done = subprocess.run([str(EXPORT), BASENAME, str(staged), str(out)],
                               capture_output=True, text=True)
         return done, out
 
@@ -105,6 +106,19 @@ class ExportArtifacts(unittest.TestCase):
             with self.subTest(description), tempfile.TemporaryDirectory() as tmp:
                 done, out = self.export(tmp, self.staged(tmp, [name]))
                 self.assertEqual(done.returncode, 1)
+                self.assertIn('Unexpected staged artifact', done.stderr)
+                self.assertFalse(out.exists())
+
+    def test_rejects_one_name_made_of_two_allowed_names(self):
+        # A name containing a space must not match across two entries of the allowed list.
+        names = {
+            'two sidecars': ' '.join(f'{BASENAME}.{suffix}' for suffix in SIDECARS[:2]),
+            'the two reports': ' '.join(REPORTS),
+        }
+        for description, name in names.items():
+            with self.subTest(description), tempfile.TemporaryDirectory() as tmp:
+                done, out = self.export(tmp, self.staged(tmp, [name]))
+                self.assertEqual(done.returncode, 1, done.stderr)
                 self.assertIn('Unexpected staged artifact', done.stderr)
                 self.assertFalse(out.exists())
 

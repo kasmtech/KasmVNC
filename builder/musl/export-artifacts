@@ -11,15 +11,22 @@ set -euo pipefail
 basename=$1 staged=$2 export_dir=$3
 [[ $basename =~ ^[a-zA-Z0-9_.+-]+$ ]] || { echo "Unsafe artifact basename: $basename" >&2; exit 2; }
 [[ -d $staged && ! -L $staged ]] || { echo "Staged artifacts is not a directory: $staged" >&2; exit 1; }
-# The sidecars sign checksums, and the GitLab reports scan writes beside them.
-allowed=' gl-dependency-scanning-report.json gl-sbom.cdx.json'
+# The sidecars sign checksums, and the GitLab reports scan writes beside them. A staged
+# name must equal one entry whole; a name with a space could match across two entries
+# of a space-separated string.
+allowed=(gl-dependency-scanning-report.json gl-sbom.cdx.json)
 for suffix in debug.tar.gz debug.json provenance.json elf-audit.json cdx.json sources.json sources.tar.gz \
   vulnerabilities.json vex-applied.json grype.raw.json assessments.json openvex.json vulnerability-summary.json; do
-  allowed+=" $basename.$suffix"
+  allowed+=("$basename.$suffix")
 done
+is_allowed() {
+  local entry
+  for entry in "${allowed[@]}"; do [[ $1 == "$entry" ]] && return 0; done
+  return 1
+}
 files=()
 for artifact in "$staged"/*; do
-  [[ -f $artifact && ! -L $artifact && "$allowed " == *" ${artifact##*/} "* ]] ||
+  [[ -f $artifact && ! -L $artifact ]] && is_allowed "${artifact##*/}" ||
     { echo "Unexpected staged artifact: $artifact" >&2; exit 1; }
   files+=("$artifact")
 done
