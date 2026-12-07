@@ -172,6 +172,21 @@ class GeneratedCertificates(unittest.TestCase):
                 _, key_dir = self.generate(path, stubs={'openssl': 'exit 1'})
                 self.assertEqual(list(key_dir.iterdir()), [])
 
+    def test_failed_cleanup_never_leaves_an_unfinished_certificate(self):
+        # As in a directory that allows creating files but not deleting them: the request config stays.
+        refuse = ('for arg; do\n'
+                  '  if [ -f "$arg" ] && grep -q "x509_extensions = ext" "$arg"; then\n'
+                  '    echo "rm: cannot remove $arg: Operation not permitted" >&2; exit 1\n'
+                  '  fi\n'
+                  'done\n'
+                  'PATH=${PATH#*:}\nexec rm "$@"')
+        for path in GENERATORS:
+            with self.subTest(generator=str(path.relative_to(ROOT))):
+                _, key_dir = self.generate(path, stubs={'rm': refuse})
+                cert = key_dir / 'kasmvnc.pem'
+                # No certificate, so a later install generates one, or a finished one: openssl writes it 0600.
+                self.assertTrue(not cert.exists() or cert.stat().st_mode & 0o777 == 0o640)
+
 
 class LegacyCertificateMigration(unittest.TestCase):
     """Runs each spec's %post and the portable helper against a temporary root."""
