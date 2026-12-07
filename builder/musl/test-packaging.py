@@ -216,6 +216,23 @@ class StagedTreeTests(unittest.TestCase):
             (root / 'usr/bin/via').symlink_to('../lib/up/bin/Xkasmvnc')
         self.check(chain)
 
+    def test_accepts_relative_targets_that_are_not_in_the_tree(self):
+        # Installed at /, these name host paths. Only a `..` above the tree root is refused.
+        self.check(lambda root: (root / 'usr/bin/tmp').symlink_to('../../tmp/x'))
+        self.check(lambda root: (root / 'usr/bin/dangling').symlink_to('../lib/missing'))
+
+    def test_symlink_chain_limit_is_the_kernels(self):
+        # Linux fails a lookup with ELOOP once it has followed more than 40 links, the first included.
+        def chain(links):
+            def build(root):
+                for number in range(1, links):
+                    (root / f'usr/lib/l{number}').symlink_to(f'l{number + 1}')
+                (root / f'usr/lib/l{links}').symlink_to('notes')
+            return build
+        self.check(chain(40))
+        with self.assertRaisesRegex(RuntimeError, 'Unsafe staged entry'):
+            self.check(chain(41))
+
     def test_rejects_unsafe_entries(self):
         def escape_through_symlink(root):
             (root / 'usr/lib/top').symlink_to('../..')

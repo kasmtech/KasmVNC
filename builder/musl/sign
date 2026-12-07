@@ -17,11 +17,7 @@ root=/staging/root
 debugroot=/staging/debug
 # The build container wrote /staging while running third-party build scripts.
 python3 builder/musl/check-staged-tree.py "$root" "$debugroot"
-for artifact in /staging/artifacts/*; do
-  [[ -f $artifact && ! -L $artifact ]] || { echo "Unexpected staged artifact: $artifact" >&2; exit 1; }
-done
-mkdir -p /artifacts
-cp /staging/artifacts/* /artifacts/
+builder/musl/export-artifacts "$basename" /staging/artifacts /artifacts
 work=$(mktemp -d /tmp/kasm-musl-package.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 # The orchestrator supplies a read-only runtime volume, never key-valued env.

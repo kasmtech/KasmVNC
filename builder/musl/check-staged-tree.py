@@ -2,7 +2,10 @@
 """Reject staged trees with entries that are unsafe to sign into an APK.
 
 Allowed: root-owned directories (0755), regular files (0644 or 0755), and
-relative symlinks that resolve inside the tree once it is installed at /.
+relative symlinks that never climb above the tree root. Such a link resolves the
+same way in the signing container as on the installed host, so it cannot reach
+anything outside the tree while signing. Once installed, its target may be any
+host path, and it need not exist.
 """
 import os
 import stat
@@ -14,13 +17,14 @@ MAX_SYMLINKS = 40  # Linux's limit for one lookup
 def resolves_inside(root, link):
     """Follow link as the kernel would, but reject any `..` above the tree root.
 
-    On the installed host `..` stops at /, so a target that climbs out and comes
-    back in through the tree's own name (`../../../root/x`) passes a realpath
-    check during staging yet points outside the package once installed.
+    On the installed host `..` stops at /, but in the signing container it climbs
+    out of the tree. A target that climbs out and comes back in through the tree's
+    own name (`../../../root/x`) therefore resolves to different files in the two
+    places, and passes a realpath check during staging.
     """
     parts = os.path.relpath(link, root).split(os.sep)[:-1]
     pending = os.readlink(link).split('/')
-    followed = 0
+    followed = 1  # the link itself counts toward the limit
     while pending:
         name = pending.pop(0)
         if name in ('', '.'):

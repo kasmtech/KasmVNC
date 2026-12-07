@@ -144,7 +144,11 @@ a staging volume. A second container then packages and signs them. Its image
 (`signing/Dockerfile`) contains only Alpine packages and repository scripts. It
 runs without a network and mounts the staging volume read-only. `sign` rejects
 any staged entry other than root-owned directories (0755), regular files (0644
-or 0755) and relative symlinks that stay inside the tree once installed at `/`,
+or 0755) and relative symlinks that never climb above the tree root. Such a
+link resolves the same way in the signing container and on the installed host,
+so it cannot reach outside the tree while signing; once installed, its target
+may be any host path and need not exist. `export-artifacts` copies only the
+sidecar files the build is known to write, from a real directory, and `sign`
 then runs `abuild` and `apk verify`.
 
 APK signing keys are materialized in a mode-0700 temporary directory (private
