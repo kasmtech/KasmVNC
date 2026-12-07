@@ -1,9 +1,11 @@
 """Packaged self-signed certificates are end-entity, and the openSUSE key stays out of the trust store.
 
-req -x509 defaults to the v3_ca extensions (basicConstraints CA:TRUE). -addext cannot override
-them on OpenSSL 1.1.1: it appends a second, conflicting basicConstraints, so -extensions v3_req
-is used. On openSUSE a certificate in a trust-anchor directory becomes a system-wide CA, and
-/etc/ssl/private is 0700, which would lock the kasmvnc-cert group out of the key.
+req -x509 defaults to the extensions the host's openssl.cnf names, which the stock files set to
+v3_ca (basicConstraints CA:TRUE). -addext cannot override them on OpenSSL 1.1.1: it appends a
+second, conflicting basicConstraints. A host's v3_req section may be missing or differ, so each
+generator passes its own request config with -config. On openSUSE a certificate in a
+trust-anchor directory becomes a system-wide CA, and /etc/ssl/private is 0700, which would lock
+the kasmvnc-cert group out of the key.
 
 Upgrades take the old openSUSE file out of the trust store: the package's own certificate (its
 subject, self-signed) is deleted and a config line naming it is repointed; anything else is kept
@@ -26,6 +28,11 @@ GENERATORS = [*OPENSUSE_SPECS, *(ROOT / 'fedora').glob('*.spec'), *(ROOT / 'orac
 LEGACY_CERT = 'usr/share/pki/trust/anchors/kasmvnc.pem'
 NEW_CERT = 'etc/pki/tls/private/kasmvnc.pem'
 PACKAGE_SUBJECT = '/C=US/ST=VA/L=None/O=None/OU=DoFu/CN=kasm/emailAddress=none@none.none'
+INITIALIZE_TLS = ROOT / 'builder/portable/initialize-tls'
+ALPINE_POST_INSTALL = ROOT / 'alpine/kasmvncserver/kasmvncserver.post-install'
+RPM_SPECS = [*OPENSUSE_SPECS, *(ROOT / 'fedora').glob('*.spec'), *(ROOT / 'oracle').glob('*.spec')]
+REQUEST_CONFIG = ('[req]\ndistinguished_name = dn\nx509_extensions = ext\n[dn]\n[ext]\n'
+                  'basicConstraints = CA:FALSE\n')
 SHARED_FUNCTIONS = ['kasmvnc_warn', 'kasmvnc_note', 'is_package_certificate', 'remove_legacy_entry',
                     'remove_legacy_trust_anchor', 'migrate_legacy_config']
 # Stand-ins for commands that would change the host or need the kasmvnc-cert group. Test
@@ -70,8 +77,16 @@ class Certificates(unittest.TestCase):
         commands = [(p, c) for p in GENERATORS for c in certificate_commands(p)]
         self.assertGreaterEqual(len(commands), 7)
         for path, command in commands:
-            self.assertIn('-extensions v3_req', command, str(path.relative_to(ROOT)))
-            self.assertNotIn('-addext', command, str(path.relative_to(ROOT)))
+            name = str(path.relative_to(ROOT))
+            self.assertIn('-config "$request_config"', command, name)
+            self.assertNotIn('-extensions', command, name)
+            self.assertNotIn('-addext', command, name)
+
+    def test_request_config_is_the_same_in_every_generator(self):
+        for path in GENERATORS:
+            with self.subTest(generator=str(path.relative_to(ROOT))):
+                written = re.findall(r"printf '([^']*)' > \"\$request_config\"", path.read_text())
+                self.assertEqual([text.replace('\\n', '\n') for text in written], [REQUEST_CONFIG])
 
     def test_opensuse_key_and_certificate_stay_out_of_trust_anchor_directories(self):
         self.assertEqual([p.name for p in OPENSUSE_SPECS], ['kasmvncserver.spec', 'kasmvncserver16.spec'])
@@ -84,6 +99,78 @@ class Certificates(unittest.TestCase):
                     # Whole words only: the cleanup of the old location is named legacy_cert_file.
                     placing = re.search(r'(?<!\w)(pem_certificate|pem_key|-keyout|-out|KEY_DIR|cert_dir|cert_file)(?!\w)', line)
                     self.assertIsNone(placing, '%s: %s' % (path.name, line.strip()))
+
+
+class GeneratedCertificates(unittest.TestCase):
+    """Runs each generator's own code with the real openssl under a temporary root."""
+
+    # What a host's openssl.cnf may hold: no v3_req section, or one that makes a CA.
+    HOST_CONFIGS = {
+        'no v3_req': '[req]\ndistinguished_name = dn\n[dn]\n',
+        'CA v3_req': '[req]\ndistinguished_name = dn\nx509_extensions = v3_req\n[dn]\n'
+                     '[v3_req]\nbasicConstraints = CA:TRUE\nkeyUsage = keyCertSign\n',
+    }
+    # Stand-ins for commands that would change the host or need the kasmvnc-cert group.
+    STUBS = {'getent': 'exit 0', 'groupadd': 'exit 0', 'addgroup': 'exit 0', 'chgrp': 'exit 0'}
+
+    @staticmethod
+    def script(path):
+        """(shell, text) for a generator. A spec's make_self_signed_certificate runs alone."""
+        if path == INITIALIZE_TLS:
+            return 'sh', path.read_text()
+        if path == ALPINE_POST_INSTALL:
+            return 'bash', path.read_text()
+        function = shell_function(post_scriptlet(path), 'make_self_signed_certificate')
+        return 'bash', ('kasmvnc_group=kasmvnc-cert\nkasmvnc_warn() { echo "$*" >&2; }\n'
+                        '%smake_self_signed_certificate\n' % function)
+
+    def generate(self, path, host_config=None, stubs=None):
+        """Returns (completed process, key directory). host_config is the text of OPENSSL_CONF's file."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root, bin_dir = Path(tmp.name, 'root'), Path(tmp.name, 'bin')
+        bin_dir.mkdir()
+        for name, body in {**self.STUBS, **(stubs or {})}.items():
+            (bin_dir / name).write_text('#!/bin/sh\n%s\n' % body)
+            (bin_dir / name).chmod(0o755)
+        for directory in ('etc/pki/tls/private', 'etc/ssl/private'):
+            (root / directory).mkdir(parents=True)
+        env = {**os.environ, 'PATH': '%s:%s' % (bin_dir, os.environ['PATH'])}
+        if host_config is not None:
+            host_conf = Path(tmp.name, 'host-openssl.cnf')
+            host_conf.write_text(host_config)
+            env['OPENSSL_CONF'] = str(host_conf)
+        shell, text = self.script(path)
+        result = subprocess.run([shell, '-c', text.replace('/etc/', '%s/etc/' % root)],
+                                capture_output=True, text=True, env=env)
+        return result, root / ('etc/ssl/private' if path == ALPINE_POST_INSTALL else 'etc/pki/tls/private')
+
+    @staticmethod
+    def openssl(*args):
+        return subprocess.run(['openssl', *args], capture_output=True, text=True)
+
+    def test_certificate_is_end_entity_whatever_the_host_config(self):
+        for path in GENERATORS:
+            subject = '/CN=KasmVNC' if path == INITIALIZE_TLS else PACKAGE_SUBJECT
+            for label, host_config in self.HOST_CONFIGS.items():
+                with self.subTest(generator=str(path.relative_to(ROOT)), host_config=label):
+                    result, key_dir = self.generate(path, host_config)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    # Only the certificate is left, not the request config.
+                    self.assertEqual([entry.name for entry in key_dir.iterdir()], ['kasmvnc.pem'])
+                    cert = str(key_dir / 'kasmvnc.pem')
+                    text = self.openssl('x509', '-in', cert, '-noout', '-text').stdout
+                    self.assertEqual(re.findall(r'Basic Constraints:.*\n\s*(CA:\w+)', text), ['CA:FALSE'])
+                    # is_package_certificate matches this subject.
+                    shown = self.openssl('x509', '-in', cert, '-noout', '-subject', '-nameopt', 'compat')
+                    self.assertEqual(shown.stdout.strip(), 'subject=' + subject)
+                    self.assertEqual(self.openssl('pkey', '-in', cert, '-noout').returncode, 0)
+
+    def test_failed_generation_leaves_nothing_behind(self):
+        for path in GENERATORS:
+            with self.subTest(generator=str(path.relative_to(ROOT))):
+                _, key_dir = self.generate(path, stubs={'openssl': 'exit 1'})
+                self.assertEqual(list(key_dir.iterdir()), [])
 
 
 class LegacyCertificateMigration(unittest.TestCase):
@@ -208,9 +295,12 @@ class LegacyCertificateMigration(unittest.TestCase):
     def test_administrator_certificate_that_cannot_be_copied_stays(self):
         for name, script, _ in self.SCRIPTS:
             with self.subTest(script=name):
+                # Only the copy fails; the new certificate's own mktemp goes through.
+                failing_copy = ('case "$*" in *kasmvnc-legacy-*) exit 1 ;; esac\n'
+                                'PATH=${PATH#*:}\nexec mktemp "$@"')
                 root, stderr, log = self.run_script(
                     script, subject='/CN=vnc.example.com', config=self.EDITED,
-                    stubs={'mktemp': 'exit 1'}, legacy_kept=True)
+                    stubs={'mktemp': failing_copy}, legacy_kept=True)
                 self.assertEqual((root / LEGACY_CERT).read_text(), legacy_pem('/CN=vnc.example.com'))
                 config = (root / 'etc/kasmvnc/kasmvnc.yaml').read_text()
                 self.assertEqual(config, self.EDITED.format(cert=root / LEGACY_CERT))
@@ -284,9 +374,10 @@ class LegacyCertificateMigration(unittest.TestCase):
     def test_spec_scriptlets_contain_no_rpm_macros(self):
         # This harness reads %post as plain text, but rpm expands it: %S becomes %SOURCE on
         # rpm 4.14 and is an error on 4.20. Only stat's %A is known to pass through.
-        for spec in OPENSUSE_SPECS:
-            with self.subTest(spec=spec.name):
-                self.assertEqual(re.findall(r'%[\w{(%]', post_scriptlet(spec)), ['%A'])
+        for spec in RPM_SPECS:
+            with self.subTest(spec=str(spec.relative_to(ROOT))):
+                self.assertEqual(re.findall(r'%[\w{(%]', post_scriptlet(spec)),
+                                 ['%A'] if spec in OPENSUSE_SPECS else [])
 
     def test_specs_and_portable_helper_share_the_migration(self):
         helper = MIGRATE_HELPER.read_text()
