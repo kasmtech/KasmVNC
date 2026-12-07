@@ -26,7 +26,7 @@ make_self_signed_certificate() {
   chgrp "$kasmvnc_group" "$cert_file"
   chmod 640 "$cert_file"
   # Cleanup comes last and cannot fail the hook: a later run skips an existing PEM.
-  rm -f "$request_config" || echo "kasmvncserver: could not remove $request_config" >&2
+  rm -f "$request_config" || echo "kasmvncserver: could not remove $request_config" >&2 || true
   trap - EXIT
 }
 
