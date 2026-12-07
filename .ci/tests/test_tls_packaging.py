@@ -124,7 +124,7 @@ class GeneratedCertificates(unittest.TestCase):
         return 'bash', ('kasmvnc_group=kasmvnc-cert\nkasmvnc_warn() { echo "$*" >&2; }\n'
                         '%smake_self_signed_certificate\n' % function)
 
-    def generate(self, path, host_config=None, stubs=None):
+    def generate(self, path, host_config=None, stubs=None, closed_stderr=False):
         """Returns (completed process, key directory). host_config is the text of OPENSSL_CONF's file."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -141,6 +141,8 @@ class GeneratedCertificates(unittest.TestCase):
             host_conf.write_text(host_config)
             env['OPENSSL_CONF'] = str(host_conf)
         shell, text = self.script(path)
+        if closed_stderr:
+            text = 'exec 2>&-\n' + text
         result = subprocess.run([shell, '-c', text.replace('/etc/', '%s/etc/' % root)],
                                 capture_output=True, text=True, env=env)
         return result, root / ('etc/ssl/private' if path == ALPINE_POST_INSTALL else 'etc/pki/tls/private')
@@ -172,20 +174,37 @@ class GeneratedCertificates(unittest.TestCase):
                 _, key_dir = self.generate(path, stubs={'openssl': 'exit 1'})
                 self.assertEqual(list(key_dir.iterdir()), [])
 
+    # As in a directory that allows creating files but not deleting them: the request config stays.
+    REFUSE_REQUEST_CONFIG_RM = ('for arg; do\n'
+                                '  if [ -f "$arg" ] && grep -q "x509_extensions = ext" "$arg"; then\n'
+                                '    echo "rm: cannot remove $arg: Operation not permitted" >&2; exit 1\n'
+                                '  fi\n'
+                                'done\n'
+                                'PATH=${PATH#*:}\nexec rm "$@"')
+
     def test_failed_cleanup_never_leaves_an_unfinished_certificate(self):
-        # As in a directory that allows creating files but not deleting them: the request config stays.
-        refuse = ('for arg; do\n'
-                  '  if [ -f "$arg" ] && grep -q "x509_extensions = ext" "$arg"; then\n'
-                  '    echo "rm: cannot remove $arg: Operation not permitted" >&2; exit 1\n'
-                  '  fi\n'
-                  'done\n'
-                  'PATH=${PATH#*:}\nexec rm "$@"')
         for path in GENERATORS:
             with self.subTest(generator=str(path.relative_to(ROOT))):
-                _, key_dir = self.generate(path, stubs={'rm': refuse})
+                result, key_dir = self.generate(path, stubs={'rm': self.REFUSE_REQUEST_CONFIG_RM})
                 cert = key_dir / 'kasmvnc.pem'
-                # No certificate, so a later install generates one, or a finished one: openssl writes it 0600.
-                self.assertTrue(not cert.exists() or cert.stat().st_mode & 0o777 == 0o640)
+                self.assertIn('Operation not permitted', result.stderr)  # the cleanup was attempted and refused
+                if path == INITIALIZE_TLS:
+                    # It publishes only at the end, so it stops with no certificate and a later run generates one.
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(cert.exists())
+                else:
+                    # The certificate is finished (openssl writes it 0600) and the failure does not fail the install.
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(cert.stat().st_mode & 0o777, 0o640)
+                if path == ALPINE_POST_INSTALL:
+                    self.assertIn('could not remove', result.stderr)
+
+    def test_alpine_hook_survives_an_unwritable_cleanup_warning(self):
+        # The warning for the refused removal goes to a closed stderr and fails too; the hook still succeeds.
+        result, key_dir = self.generate(ALPINE_POST_INSTALL, stubs={'rm': self.REFUSE_REQUEST_CONFIG_RM},
+                                        closed_stderr=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual((key_dir / 'kasmvnc.pem').stat().st_mode & 0o777, 0o640)
 
 
 class LegacyCertificateMigration(unittest.TestCase):
