@@ -146,7 +146,10 @@ docker run --rm -v ./:/src --entrypoint bash \
 
 What `builder/build.sh` does, in brief: runs CMake with `BUILD_VIEWER=OFF` and
 `ENABLE_GNUTLS=OFF`, builds the C++ side (C++20, OpenMP), then downloads an Xorg
-server tarball (`XORG_VER`, default 1.19.6), applies the matching
+server tarball (`XORG_VER`, default 1.19.6) over HTTPS and checks it against the
+SHA-256 pinned in `builder/xorg-server.sha256` (a version without a pin, or a
+mismatching download or cached `/tmp` file, aborts the build — add the pin
+following the instructions in that file), applies the matching
 `unix/xserver*.patch` + CVE patches, configures Xorg with most subsystems
 disabled, and builds Xvnc. The runnable server ends up at
 `/src/xorg.build/bin/Xvnc`.

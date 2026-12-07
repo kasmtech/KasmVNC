@@ -33,6 +33,7 @@ log="output/${profile}_${arch}/build.log"
 mkdir -p "$build_dir" "output/${profile}_${arch}"
 : > "$log"
 container=
+container_role=
 context_archive=
 assembled_context=
 gcc_image=
@@ -40,6 +41,7 @@ gcc_key=
 signing_directory=
 signing_volume=
 signing_helper=
+staging_volume=
 source builder/musl/signing-volume.sh
 finish() {
   local result=$?
@@ -48,7 +50,14 @@ finish() {
   [[ -z "$context_archive" ]] || rm -f "$context_archive"
   [[ -z "$assembled_context" ]] || rm -rf "$assembled_context"
   if [[ -n "$container" ]]; then
+    echo "Removing the $container_role container" >> "$log"
     docker rm -f "$container" >> "$log" 2>&1
+  fi
+  if [[ -n "$staging_volume" ]]; then
+    echo 'Removing the staging volume' >> "$log"
+    # It holds no key, so a failed removal warns rather than failing the build.
+    docker volume rm "$staging_volume" >> "$log" 2>&1 ||
+      echo "Warning: failed to remove staging volume $staging_volume; remove it with docker volume rm" >&2
   fi
   cleanup_signing_volume || result=1
   # EXIT runs for failed Docker builds and failed compilation as well as success.
@@ -123,7 +132,7 @@ inputs=("$context")
   exit 1
 }
 cache_repository=portable-deps
-packaging_dockerfile=builder/portable/Dockerfile
+build_dockerfile=builder/portable/Dockerfile
 entrypoint=/src/builder/portable/build-inside-docker
 extra_build_args=()
 if [[ -n ${CI_REGISTRY_IMAGE:-} ]]; then
@@ -159,7 +168,7 @@ if [[ "$libc" == musl ]]; then
   cp builder/musl/dependencies/Dockerfile "$assembled_context/Dockerfile"
   context=$assembled_context
   cache_repository=portable-musl-deps
-  packaging_dockerfile=builder/musl/Dockerfile
+  build_dockerfile=builder/musl/Dockerfile
   entrypoint=/src/builder/musl/build-inside-docker
 fi
 key=$(python3 builder/portable/dependency-cache.py key "$context" "$arch")
@@ -169,22 +178,45 @@ context_archive="$build_dir/dependency-context.tar"
 python3 builder/portable/dependency-cache.py archive "$context" "$context_archive"
 prepare_dependency_image
 printf '%s\n' "$resolved" > "$build_dir/dependency-image.txt"
-run_logged 'create packaging image' docker build -f "$packaging_dockerfile" --build-arg BUILD_JOBS="${BUILD_JOBS:-8}" --build-arg BUILDER_IMAGE="$image_base" --build-arg KASMVNC_FFMPEG_MODE="$ffmpeg_mode" -t "${image}-package" .
-signing_environment=()
+run_logged 'create build image' docker build -f "$build_dockerfile" --build-arg BUILD_JOBS="${BUILD_JOBS:-8}" --build-arg BUILDER_IMAGE="$image_base" --build-arg KASMVNC_FFMPEG_MODE="$ffmpeg_mode" -t "${image}-build" .
+staging_environment=()
+build_phase='compile and package native binaries'
 if [[ "$libc" == musl ]]; then
-  builder/musl/test-signing-volume "${image}-package"
-  prepare_signing_volume "${image}-package"
-  signing_environment=(--mount "type=volume,src=$signing_volume,dst=/run/kasm-signing,readonly"
-    -e KASMVNC_APK_KEYS_DIR=/run/kasm-signing)
+  run_logged 'create signing image' docker build -f builder/musl/signing/Dockerfile -t "${image}-signing" .
+  builder/musl/test-signing-volume "${image}-signing"
+  staging_volume=$(docker volume create)
+  staging_environment=(--mount "type=volume,src=$staging_volume,dst=/staging")
+  build_phase='compile and stage native binaries'
 fi
+container_role=build
 container=$(docker create --entrypoint "$entrypoint" \
-  "${signing_environment[@]}" -e KASMVNC_LIBC="$libc" -e KASMVNC_FFMPEG_MODE="$ffmpeg_mode" \
+  "${staging_environment[@]}" -e KASMVNC_LIBC="$libc" -e KASMVNC_FFMPEG_MODE="$ffmpeg_mode" \
   -e KASMVNC_DEPENDENCY_IMAGE="$resolved" -e KASMVNC_DEPENDENCY_KEY="$key" \
   -e KASMVNC_GCC_RUNTIME_IMAGE="$gcc_image" -e KASMVNC_GCC_RUNTIME_KEY="$gcc_key" \
   -e KASMVNC_COMMIT_ID="$revision" -e KASMVNC_PORTABLE_VERSION="$version" \
   -e KASMVNC_PORTABLE_BASENAME="$basename" -e BUILD_JOBS="${BUILD_JOBS:-8}" \
-  "${image}-package" 2>> "$log")
-run_logged 'compile and package native binaries' docker start -a "$container"
+  "${image}-build" 2>> "$log")
+run_logged "$build_phase" docker start -a "$container"
 result=$(docker inspect -f '{{.State.ExitCode}}' "$container" 2>> "$log")
 [[ "$result" == 0 ]] || exit "$result"
+if [[ "$libc" == musl ]]; then
+  # The key exists only after the build container has exited, and only the
+  # signing container mounts it.
+  echo 'Build container exited; removing it' >> "$log"
+  docker rm "$container" >> "$log" 2>&1
+  container=
+  echo 'Creating the signing key volume' >> "$log"
+  prepare_signing_volume "${image}-signing"
+  echo 'Signing key volume ready; starting the signing container' >> "$log"
+  container_role=signing
+  container=$(docker create --network none \
+    --mount "type=volume,src=$staging_volume,dst=/staging,readonly" \
+    --mount "type=volume,src=$signing_volume,dst=/run/kasm-signing,readonly" \
+    -e KASMVNC_APK_KEYS_DIR=/run/kasm-signing -e KASMVNC_FFMPEG_MODE="$ffmpeg_mode" \
+    -e KASMVNC_PORTABLE_VERSION="$version" -e KASMVNC_PORTABLE_BASENAME="$basename" \
+    "${image}-signing" 2>> "$log")
+  run_logged 'sign packages' docker start -a "$container"
+  result=$(docker inspect -f '{{.State.ExitCode}}' "$container" 2>> "$log")
+  [[ "$result" == 0 ]] || exit "$result"
+fi
 run_logged 'export verified packages' docker cp "$container:/artifacts/." "$build_dir/"

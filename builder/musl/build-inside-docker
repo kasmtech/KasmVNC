@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# This container runs third-party build scripts, so it must never see the signing key.
+[[ -z ${KASMVNC_APK_KEYS_DIR:-} && ! -e /run/kasm-signing ]] || {
+  echo 'The build container must not have the APK signing key' >&2; exit 1; }
 cd /src
 test -s builder/www/index.html
 export KASMVNC_LIBC=musl
@@ -12,4 +15,4 @@ builder/scripts/portable-driver-path \
     --verify unix/xserver/hw/vnc/Xvnc \
     --verify unix/xserver/glx/.libs/glxdricommon.o
 export KASMVNC_PORTABLE_REQUIRE_PROVENANCE=1
-builder/musl/package
+builder/musl/stage

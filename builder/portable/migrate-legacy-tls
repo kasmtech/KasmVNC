@@ -1,0 +1,104 @@
+#!/bin/sh
+# Run as root by the RPM's %post, before initialize-tls. A no-op unless the host
+# has the certificate file of an openSUSE package up to 1.5.2. Never fails the
+# install: problems are warnings, on stderr and in the journal.
+# The functions match the openSUSE specs' %post (.ci/tests/test_tls_packaging.py).
+
+# Through 1.5.2 the openSUSE key and CA:TRUE certificate went into this
+# trust-anchor directory: trusted host-wide and group-readable. Treat the
+# package's key as exposed: delete it, never reuse it, and drop the certificate
+# from the trust store.
+legacy_cert_file=/usr/share/pki/trust/anchors/kasmvnc.pem
+new_cert_file=/etc/pki/tls/private/kasmvnc.pem
+# Set by remove_legacy_trust_anchor: none, package (deleted), moved (copied to
+# admin_cert_file), link (pointed to admin_cert_file), or kept (still in place).
+legacy_outcome=none
+admin_cert_file=
+
+# Package-manager output is easily lost (unattended updates); keep a journal copy.
+kasmvnc_warn() {
+  echo "kasmvncserver: WARNING: $*" >&2
+  logger -t kasmvncserver -p user.warning -- "WARNING: $*" >/dev/null 2>&1 || :
+}
+
+kasmvnc_note() {
+  echo "kasmvncserver: $*" >&2
+  logger -t kasmvncserver -p user.notice -- "$*" >/dev/null 2>&1 || :
+}
+
+# Every release generated a self-signed certificate with this subject.
+is_package_certificate() {
+  local name=/C=US/ST=VA/L=None/O=None/OU=DoFu/CN=kasm/emailAddress=none@none.none
+  [ "$(openssl x509 -in "$1" -noout -subject -nameopt compat 2>/dev/null)" = "subject=$name" ] &&
+    [ "$(openssl x509 -in "$1" -noout -issuer -nameopt compat 2>/dev/null)" = "issuer=$name" ]
+}
+
+# rm -f still fails on an immutable file or a read-only mount.
+remove_legacy_entry() {
+  rm -f "$legacy_cert_file" && return 0
+  legacy_outcome=kept
+  kasmvnc_warn "could not remove $legacy_cert_file, so it is still in the system trust store; remove it and run update-ca-certificates"
+  return 1
+}
+
+remove_legacy_trust_anchor() {
+  local backup
+  [ -e "$legacy_cert_file" ] || [ -L "$legacy_cert_file" ] || return 0
+  if [ -L "$legacy_cert_file" ]; then
+    # An admin's link: take it out of the trust store, leave its target alone.
+    admin_cert_file=$(readlink -f "$legacy_cert_file" || readlink "$legacy_cert_file")
+    remove_legacy_entry || return 0
+    legacy_outcome=link
+    kasmvnc_warn "removed the symlink $legacy_cert_file (to $admin_cert_file) from the system trust store; $admin_cert_file is unchanged"
+  elif is_package_certificate "$legacy_cert_file"; then
+    remove_legacy_entry || return 0
+    legacy_outcome=package
+  else
+    # An admin's own certificate and key: keep a root-only copy, don't delete it.
+    [ -d /etc/pki/tls ] || install -d -m 755 /etc/pki/tls
+    [ -d "${new_cert_file%/*}" ] || install -d -m 755 "${new_cert_file%/*}"
+    # mktemp creates it 0600. (No date in the name: rpm expands % in spec scriptlets.)
+    if ! backup=$(mktemp "${new_cert_file%/*}/kasmvnc-legacy-XXXXXX") ||
+      ! cat "$legacy_cert_file" > "$backup"; then
+      rm -f "$backup"
+      legacy_outcome=kept
+      kasmvnc_warn "could not copy $legacy_cert_file, so it is still in the system trust store; move it out of ${legacy_cert_file%/*} and run update-ca-certificates"
+      return 0
+    fi
+    remove_legacy_entry || { rm -f "$backup"; return 0; }
+    legacy_outcome=moved
+    admin_cert_file=$backup
+    kasmvnc_warn "$legacy_cert_file was not the certificate this package generated; moved it out of the system trust store to $backup (readable by root only)"
+  fi
+  if ! update-ca-certificates >/dev/null 2>&1; then
+    kasmvnc_warn "removed $legacy_cert_file, but update-ca-certificates failed; run it to drop the old KasmVNC certificate from the system trust store"
+  fi
+}
+
+# The shipped defaults named the legacy file, so an admin who uncommented them
+# has exactly that value. Repoint it only when the legacy file was the package's
+# own certificate, whose replacement is equivalent. Anything else (an admin's
+# certificate, a quoted value, a symlinked config) is reported, not edited.
+migrate_legacy_config() {
+  local config=/etc/kasmvnc/kasmvnc.yaml
+  local legacy_value line
+  [ -f "$config" ] || return 0
+  legacy_value=$(echo "$legacy_cert_file" | sed 's/[][\\.*^$+?(){}|,]/\\&/g')
+  line="^([[:space:]]*pem_(certificate|key):[[:space:]]+)$legacy_value([[:space:]]+#.*|[[:space:]]*)\$"
+  if [ "$legacy_outcome" = package ] && [ ! -L "$config" ] && grep -qE "$line" "$config" &&
+    sed -i -E "s,$line,\\1$new_cert_file\\3," "$config"; then
+    kasmvnc_note "updated pem_certificate/pem_key in $config from $legacy_cert_file to $new_cert_file"
+  fi
+  grep -v '^[[:space:]]*#' "$config" | grep -qF "$legacy_cert_file" || return 0
+  case $legacy_outcome in
+    # Still in place, so the config still works; the failure is already reported.
+    kept) ;;
+    moved) kasmvnc_warn "$config still names $legacy_cert_file, which was moved to $admin_cert_file (root only); point pem_certificate and pem_key at your certificate, or at $new_cert_file for the one this package generates" ;;
+    link) kasmvnc_warn "$config still names $legacy_cert_file, a symlink that has been removed; point pem_certificate and pem_key at its target, $admin_cert_file" ;;
+    *) kasmvnc_warn "$config still names $legacy_cert_file, which has been removed; point pem_certificate and pem_key at $new_cert_file" ;;
+  esac
+}
+
+remove_legacy_trust_anchor
+migrate_legacy_config
+exit 0

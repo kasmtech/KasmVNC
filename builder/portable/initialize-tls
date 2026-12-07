@@ -12,8 +12,9 @@ if [ ! -e "$cert" ] && [ ! -L "$cert" ]; then
     tmp=$(mktemp "$cert.XXXXXX")
     trap 'rm -f "$tmp"' EXIT
     trap 'exit 1' HUP INT TERM
+    # v3_req: CA:FALSE (the default is CA:TRUE; -addext duplicates it on OpenSSL 1.1.1)
     openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
-        -keyout "$tmp" -out "$tmp" -subj /CN=KasmVNC
+        -keyout "$tmp" -out "$tmp" -subj /CN=KasmVNC -extensions v3_req
     openssl x509 -in "$tmp" -noout
     openssl pkey -in "$tmp" -noout
     chgrp kasmvnc-cert "$tmp"

@@ -201,10 +201,12 @@ cd $DST_MAN && ln -s vncpasswd.1 kasmvncpasswd.1;
     local cert_file=/etc/pki/tls/private/kasmvnc.pem
     [ -f "$cert_file" ] && return 0
 
+    # v3_req: CA:FALSE (the default is CA:TRUE; -addext duplicates it on OpenSSL 1.1.1)
     openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
       -keyout "$cert_file" \
       -out "$cert_file" -subj \
-      "/C=US/ST=VA/L=None/O=None/OU=DoFu/CN=kasm/emailAddress=none@none.none"
+      "/C=US/ST=VA/L=None/O=None/OU=DoFu/CN=kasm/emailAddress=none@none.none" \
+      -extensions v3_req
     chgrp "$kasmvnc_group" "$cert_file"
     chmod 640 "$cert_file"
   }

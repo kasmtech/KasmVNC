@@ -32,7 +32,8 @@ cp -a builder/www "$root/usr/share/kasmvnc/"
 test -s "$root/usr/share/kasmvnc/www/index.html"
 install -m644 unix/kasmvnc_defaults.yaml "$root/usr/share/kasmvnc/"
 sed -e 's/^\([^#]\)/# \1/' unix/kasmvnc_defaults.yaml > "$root/etc/kasmvnc/kasmvnc.yaml"
-install -m755 builder/startup/deb/select-de.sh builder/portable/initialize-tls "$root/usr/lib/kasmvncserver/"
+install -m755 builder/startup/deb/select-de.sh builder/portable/initialize-tls \
+  builder/portable/migrate-legacy-tls "$root/usr/lib/kasmvncserver/"
 install -m644 unix/kasmvncserver@.service "$root/usr/lib/systemd/user/"
 install -m644 LICENSE.TXT "$doc/"
 # Keep the project README and portable install instructions separately.
@@ -71,7 +72,7 @@ builder/portable/scan "/artifacts/$basename" "$doc"
 find "$root" -type d -exec chmod 755 {} +
 find "$root" -type f -exec chmod 644 {} +
 chmod 755 "$root/usr/bin/"* "$root/usr/lib/kasmvncserver/select-de.sh" \
-  "$root/usr/lib/kasmvncserver/initialize-tls"
+  "$root/usr/lib/kasmvncserver/initialize-tls" "$root/usr/lib/kasmvncserver/migrate-legacy-tls"
 
 # DEB retains its existing alternatives and ssl-cert integration.
 debroot=$work/deb
@@ -138,6 +139,7 @@ Requires glibc 2.28 or newer, the GCC 8 C++ runtime ABI and host OpenSSL 3.
 mkdir -p %{buildroot}
 cp -a $root/. %{buildroot}/
 %post
+/usr/lib/kasmvncserver/migrate-legacy-tls
 /usr/lib/kasmvncserver/initialize-tls
 %preun -f rpm-preun
 %files

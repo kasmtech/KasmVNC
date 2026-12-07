@@ -51,7 +51,7 @@ through the existing S3 pipeline. Build logs are retained in
 `output/portable_musl_<arch>/build.log`, including failures.
 
 CI supplies `KASMVNC_ALPINE_PRIVATE_KEY` and `KASMVNC_ALPINE_PUBLIC_KEY` to
-the disposable packaging container. Keys are never Docker build arguments,
+the disposable signing container. Keys are never Docker build arguments,
 cached image contents or source-bundle inputs. The public key accompanies the
 artifacts. A local development-only key can be requested explicitly with
 `KASMVNC_APK_ALLOW_TEST_KEY=1`; CI refuses that mode.
@@ -135,10 +135,22 @@ and runtime qualification guarantee, not a claim that ELF metadata alone proves
 an arbitrary binary's minimum musl version. Do not audit newer-built binaries in
 a baseline container as a substitute for rebuilding and runtime testing them.
 
+### Build and signing containers
+
+The build container compiles the source, including third-party source, and never
+has the signing key. `build-inside-docker` refuses to start if the key is present.
+`stage` writes the runtime and debug trees, SBOM, provenance and scan reports to
+a staging volume. A second container then packages and signs them. Its image
+(`signing/Dockerfile`) contains only Alpine packages and repository scripts. It
+runs without a network and mounts the staging volume read-only. `sign` rejects
+any staged entry other than root-owned directories (0755), regular files (0644
+or 0755) and relative symlinks that stay inside the tree once installed at `/`,
+then runs `abuild` and `apk verify`.
+
 APK signing keys are materialized in a mode-0700 temporary directory (private
-key mode 0600), then copied into a disposable Docker volume. Only that volume's
-path is passed to the packaging container, mounted read-only. This supports
-remote Docker/Docker-in-Docker without storing key contents in `Config.Env`.
+key mode 0600), then copied into a disposable Docker volume after the build
+container exits. Only the signing container mounts that volume, read-only. This
+supports remote Docker/Docker-in-Docker without storing key contents in `Config.Env`.
 The orchestrator removes the temporary files, helper container and signing
 volume on completion or failure. Docker administrators remain trusted.
 Local build hosts need Python 3 and OpenSSL to validate the key pair.

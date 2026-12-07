@@ -21,6 +21,7 @@ def load(name, path):
 sources = load('sources', HERE / 'dependencies/cache-apk-sources.py')
 keys = load('keys', HERE / 'signing-keys.py')
 audit = load('audit', HERE / 'audit.py')
+staged = load('staged', HERE / 'check-staged-tree.py')
 
 # Actual --dyn-syms --wide output from the native Alpine 3.21 ARM64 Xvnc.
 ARM_GCC_ALIASES = (
@@ -188,6 +189,65 @@ class PackagingTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError): audit.audit(root, wrong)
                 subprocess.run(['gcc','-static',str(source),'-o',str(root/'one')],check=True)
                 with self.assertRaises(RuntimeError): audit.audit(root, arch)
+
+@unittest.skipUnless(os.geteuid() == 0, 'staged trees are root-owned')
+class StagedTreeTests(unittest.TestCase):
+    def check(self, change=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'root'
+            (root / 'usr/bin').mkdir(parents=True)
+            (root / 'usr/lib').mkdir()
+            (root / 'usr/bin/Xkasmvnc').write_bytes(b'\x7fELF')
+            (root / 'usr/lib/notes').write_text('text\n')
+            (root / 'usr/bin/Xvnc').symlink_to('Xkasmvnc')
+            for path in [root, *root.rglob('*')]:
+                if not path.is_symlink():
+                    path.chmod(0o755 if path.is_dir() or path.name == 'Xkasmvnc' else 0o644)
+            if change:
+                change(root)
+            staged.check(str(root))
+
+    def test_accepts_normalized_tree(self):
+        self.check()
+
+    def test_accepts_symlink_through_symlink_inside_tree(self):
+        def chain(root):
+            (root / 'usr/lib/up').symlink_to('..')
+            (root / 'usr/bin/via').symlink_to('../lib/up/bin/Xkasmvnc')
+        self.check(chain)
+
+    def test_rejects_unsafe_entries(self):
+        def escape_through_symlink(root):
+            (root / 'usr/lib/top').symlink_to('../..')
+            (root / 'usr/up').symlink_to('lib/top/..')
+        def symlink_loop(root):
+            (root / 'usr/lib/a').symlink_to('b')
+            (root / 'usr/lib/b').symlink_to('a')
+        changes = {
+            'absolute symlink': lambda root: (root / 'usr/bin/passwd').symlink_to('/etc/passwd'),
+            'symlink leaving the tree': lambda root: (root / 'usr/bin/up').symlink_to('../../..'),
+            'symlink leaving through another symlink': escape_through_symlink,
+            # The staged tree is named root; installed at /, this resolves to /root/usr/lib/notes.
+            'symlink re-entering through the tree name': lambda root: (
+                root / 'usr/bin/x').symlink_to('../../../root/usr/lib/notes'),
+            'symlink loop': symlink_loop,
+            'setuid file': lambda root: (root / 'usr/bin/Xkasmvnc').chmod(0o4755),
+            'group-writable file': lambda root: (root / 'usr/lib/notes').chmod(0o664),
+            'world-writable directory': lambda root: (root / 'usr/lib').chmod(0o777),
+            'non-root owner': lambda root: os.chown(root / 'usr/lib/notes', 1000, 1000),
+            'named pipe': lambda root: os.mkfifo(root / 'usr/lib/pipe'),
+        }
+        for description, change in changes.items():
+            with self.subTest(description=description):
+                with self.assertRaisesRegex(RuntimeError, 'Unsafe staged entry'):
+                    self.check(change)
+
+    def test_rejects_symlinked_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'real').mkdir(mode=0o755)
+            (Path(tmp) / 'root').symlink_to('real')
+            with self.assertRaisesRegex(RuntimeError, 'not a directory'):
+                staged.check(str(Path(tmp) / 'root'))
 
 if __name__ == '__main__':
     unittest.main()
