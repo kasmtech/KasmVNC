@@ -20,5 +20,6 @@ WORKDIR /src/www
 USER $OUTPUT_OWNER_UID
 
 RUN npm install
+COPY --chown=$OUTPUT_OWNER_UID unix/xserver/hw/vnc/xvnc.c /src/xvnc.c
 
 ENTRYPOINT [ "/src/build-www-inside-docker" ]
