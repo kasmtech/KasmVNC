@@ -31,13 +31,13 @@
 #include <grp.h>
 #include <wordexp.h>
 #include <openssl/err.h>
-#include <openssl/ssl.h>
 #include <openssl/bio.h> /* base64 encode/decode */
-#include <openssl/md5.h> /* md5 hash */
 #include <openssl/sha.h> /* sha1 hash */
 #include "websocket.h"
 #include "jsonescape.h"
 #include <network/Blacklist.h>
+#include "datelog.h"
+#include "GetAPIEnums.h"
 
 /*
  * Global state
@@ -59,12 +59,12 @@ void traffic(const char * token) {
     }*/
 }
 
-void error(char *msg)
+void error(const char *msg)
 {
     perror(msg);
 }
 
-void fatal(char *msg)
+void fatal(const char *msg)
 {
     perror(msg);
     exit(1);
@@ -400,62 +400,6 @@ int ws_b64_pton(const char * const src, unsigned char * dst, size_t dstlen) {
 }
 
 /* ------------------------------------------------------- */
-
-
-int encode_hixie(u_char const *src, size_t srclength,
-                 char *target, size_t targsize) {
-    int sz = 0, len = 0;
-    target[sz++] = '\x00';
-    len = ws_b64_ntop(src, srclength, target+sz, targsize-sz);
-    if (len < 0) {
-        return len;
-    }
-    sz += len;
-    target[sz++] = '\xff';
-    return sz;
-}
-
-int decode_hixie(char *src, size_t srclength,
-                 u_char *target, size_t targsize,
-                 unsigned int *opcode, unsigned int *left) {
-    char *start, *end, cntstr[4];
-    int len, framecount = 0, retlen = 0;
-    if ((src[0] != '\x00') || (src[srclength-1] != '\xff')) {
-        handler_emsg("WebSocket framing error\n");
-        return -1;
-    }
-    *left = srclength;
-
-    if (srclength == 2 &&
-        (src[0] == '\xff') &&
-        (src[1] == '\x00')) {
-        // client sent orderly close frame
-        *opcode = 0x8; // Close frame
-        return 0;
-    }
-    *opcode = 0x1; // Text frame
-
-    start = src+1; // Skip '\x00' start
-    do {
-        /* We may have more than one frame */
-        end = (char *)memchr(start, '\xff', srclength);
-        *end = '\x00';
-        len = ws_b64_pton(start, target+retlen, targsize-retlen);
-        if (len < 0) {
-            return len;
-        }
-        retlen += len;
-        start = end + 2; // Skip '\xff' end and '\x00' start
-        framecount++;
-    } while (end < (src+srclength-1));
-    if (framecount > 1) {
-        snprintf(cntstr, 3, "%d", framecount);
-        traffic(cntstr);
-    }
-    *left = 0;
-    return retlen;
-}
-
 int encode_hybi(u_char const *src, size_t srclength,
                 char *target, size_t targsize, unsigned int opcode)
 {
@@ -647,8 +591,6 @@ int parse_handshake(ws_ctx_t *ws_ctx, char *handshake) {
 
 
     headers->key1[0] = '\0';
-    headers->key2[0] = '\0';
-    headers->key3[0] = '\0';
 
     if (strlen(handshake) < 92
         || bcmp(handshake, "GET ", 4) != 0
@@ -696,19 +638,35 @@ int parse_handshake(ws_ctx_t *ws_ctx, char *handshake) {
     strncpy(headers->origin, start, end-start);
     headers->origin[end-start] = '\0';
 
-    start = strcasestr(handshake, "\r\nSec-WebSocket-Version: ");
+    start = strcasestr(handshake, "\r\nSec-WebSocket-Version:");
     if (start) {
         // HyBi/RFC 6455
-        start += 25;
+        start += 24;
         end = strstr(start, "\r\n");
 
         CHECK_PTR(end, "missing or malformed Sec-WebSocket-Version header");
         CHECK_HEADER_PART(headers->version, "Sec-WebSocket-Version exceeds allowed length");
 
-        strncpy(headers->version, start, end-start);
-        headers->version[end-start] = '\0';
-        ws_ctx->hixie = 0;
-        ws_ctx->hybi = strtol(headers->version, NULL, 10);
+        while (start < end) {
+            const unsigned char right = (unsigned char) *(end - 1);
+            if (isspace((unsigned char) *start))
+                ++start;
+            else if (isspace(right))
+                --end;
+            else
+                break;
+        }
+
+        const ssize_t len = end - start;
+
+        strncpy(headers->version, start, len);
+        headers->version[len] = '\0';
+
+        if (strcmp(headers->version, "13") != 0) {
+            err("Unsupported WebSocket protocol version");
+
+            return 0;
+        }
 
         start = strcasestr(handshake, "\r\nSec-WebSocket-Key: ");
 
@@ -749,87 +707,14 @@ int parse_handshake(ws_ctx_t *ws_ctx, char *handshake) {
         strncpy(headers->protocols, start, end-start);
         headers->protocols[end-start] = '\0';
     } else {
-        // Hixie 75 or 76
-        ws_ctx->hybi = 0;
+        err("Unsupported WebSocket protocol");
 
-        start = strstr(handshake, "\r\n\r\n");
-
-        CHECK_PTR(start, "headers too large");
-
-        start += 4;
-        if (strlen(start) == 8) {
-            ws_ctx->hixie = 76;
-            strncpy(headers->key3, start, 8);
-            headers->key3[8] = '\0';
-
-            start = strcasestr(handshake, "\r\nSec-WebSocket-Key1: ");
-
-            CHECK_PTR(start, "missing Sec-WebSocket-Key1 header");
-
-            start += 22;
-            end = strstr(start, "\r\n");
-
-            CHECK_PTR(end, "missing or malformed Sec-WebSocket-Key1 header");
-            CHECK_HEADER_PART(headers->key1, "request Sec-WebSocket-Key1 exceeds allowed length");
-
-            strncpy(headers->key1, start, end-start);
-            headers->key1[end-start] = '\0';
-
-            start = strcasestr(handshake, "\r\nSec-WebSocket-Key2: ");
-
-            CHECK_PTR(start, "missing Sec-WebSocket-Key2 header");
-
-            start += 22;
-            end = strstr(start, "\r\n");
-
-            CHECK_PTR(end, "missing or malformed Sec-WebSocket-Key2 header");
-            CHECK_HEADER_PART(headers->key2, "request Sec-WebSocket-Key2 exceeds allowed length");
-
-            strncpy(headers->key2, start, end-start);
-            headers->key2[end-start] = '\0';
-        } else {
-            ws_ctx->hixie = 75;
-        }
+        return 0;
     }
 
 #undef CHECK_HEADER_PART
 #undef CHECK_PTR
 #undef err
-
-    return 1;
-}
-
-int parse_hixie76_key(char * key) {
-    unsigned long i, spaces = 0, num = 0;
-    for (i=0; i < strlen(key); i++) {
-        if (key[i] == ' ') {
-            spaces += 1;
-        }
-        if ((key[i] >= 48) && (key[i] <= 57)) {
-            num = num * 10 + (key[i] - 48);
-        }
-    }
-    return num / spaces;
-}
-
-int gen_md5(headers_t *headers, char *target) {
-    unsigned long key1 = parse_hixie76_key(headers->key1);
-    unsigned long key2 = parse_hixie76_key(headers->key2);
-    char *key3 = headers->key3;
-
-    MD5_CTX c;
-    char in[HIXIE_MD5_DIGEST_LENGTH] = {
-        key1 >> 24, key1 >> 16, key1 >> 8, key1,
-        key2 >> 24, key2 >> 16, key2 >> 8, key2,
-        key3[0], key3[1], key3[2], key3[3],
-        key3[4], key3[5], key3[6], key3[7]
-    };
-
-    MD5_Init(&c);
-    MD5_Update(&c, (void *)in, sizeof in);
-    MD5_Final((void *)target, &c);
-
-    target[HIXIE_MD5_DIGEST_LENGTH] = '\0';
 
     return 1;
 }
@@ -1871,67 +1756,74 @@ timeout:
 }
 
 ws_ctx_t *do_handshake(int sock, char * const ip) {
-    char handshake[16 * 1024], response[4096], sha1[29], trailer[17];
-    char *scheme, *pre;
+    char handshake[16 * 1024], response[4096], sha1[29];
     headers_t *headers;
-    int len, i, offset;
+    ssize_t i, offset;
     ws_ctx_t * ws_ctx;
     char *response_protocol;
 
     // Peek, but don't read the data
-    len = recv(sock, handshake, 1024, MSG_PEEK);
-    handshake[len] = 0;
-    if (len == 0) {
+    ssize_t len = recv(sock, handshake, 1024, MSG_PEEK);
+    if (len <= 0) {
         handler_msg("ignoring empty handshake\n");
         return NULL;
-    } else if ((bcmp(handshake, "\x16", 1) == 0) ||
-               (bcmp(handshake, "\x80", 1) == 0)) {
+    }
+
+    handshake[len] = 0;
+
+    // wss
+    if (bcmp(handshake, "\x16", 1) == 0 || bcmp(handshake, "\x80", 1) == 0) {
         // SSL
         if (!settings.cert) {
             handler_msg("SSL connection but no cert specified\n");
             return NULL;
-        } else if (access(settings.cert, R_OK) != 0) {
-            handler_msg("SSL connection but '%s' not found\n",
-                        settings.cert);
+        }
+
+        if (access(settings.cert, R_OK) != 0) {
+            handler_msg("SSL connection but '%s' not found\n", settings.cert);
             return NULL;
         }
         ws_ctx = alloc_ws_ctx();
         ws_socket_ssl(ws_ctx, sock, settings.cert, settings.key);
         if (! ws_ctx) { return NULL; }
-        scheme = "wss";
         handler_msg("using SSL socket\n");
     } else if (settings.ssl_only) {
         handler_msg("non-SSL connection disallowed\n");
         return NULL;
-    } else {
+    } else { // ws
         ws_ctx = alloc_ws_ctx();
         ws_socket(ws_ctx, sock);
         if (! ws_ctx) { return NULL; }
-        scheme = "ws";
         handler_msg("using plain (not SSL) socket\n");
     }
     offset = 0;
     for (i = 0; i < 10; i++) {
         /* (offset + 1): reserve one byte for the trailing '\0' */
         if (0 > (len = ws_recv(ws_ctx, handshake + offset, sizeof(handshake) - (offset + 1)))) {
-            handler_emsg("Read error during handshake: %m\n");
+            handler_emsg("Read error during handshake: %zd %m\n", offset);
             free_ws_ctx(ws_ctx);
             return NULL;
-        } else if (0 == len) {
+        }
+
+        if (0 == len) {
             handler_emsg("Client closed during handshake\n");
             free_ws_ctx(ws_ctx);
             return NULL;
         }
+
         offset += len;
         handshake[offset] = 0;
-        if (strstr(handshake, "\r\n\r\n")) {
+        if (strstr(handshake, "\r\n\r\n"))
             break;
-        } else if (sizeof(handshake) <= (size_t)(offset + 1)) {
+
+        if (sizeof(handshake) <= (size_t)offset + 1) {
             handler_emsg("Oversized handshake\n");
             send400(ws_ctx, "-", ip, ", too large");
             free_ws_ctx(ws_ctx);
             return NULL;
-        } else if (9 == i) {
+        }
+
+        if (9 == i) {
             handler_emsg("Incomplete handshake\n");
             free_ws_ctx(ws_ctx);
             return NULL;
@@ -2028,12 +1920,11 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
                     wserr("Error: BasicAuth configured to read password from file %s, but the file doesn't exist or has no valid users\n",
                             settings.passwdfile);
                 } else {
-                    unsigned i;
                     unsigned char found = 0;
                     memcpy(inuser, response, resppw - response - 1);
                     inuser[resppw - response - 1] = '\0';
 
-                    for (i = 0; i < set->num; i++) {
+                    for (unsigned i = 0; i < set->num; i++) {
                         if (!strcmp(set->entries[i].user, inuser)) {
                             found = 1;
                             strcpy(ws_ctx->user, inuser);
@@ -2128,23 +2019,9 @@ done:
         ws_ctx->opcode = OPCODE_BINARY;
     }
 
-    if (ws_ctx->hybi > 0) {
-        handler_msg("using protocol HyBi/IETF 6455 %d\n", ws_ctx->hybi);
-        gen_sha1(headers, sha1);
-        snprintf(response, sizeof(response), SERVER_HANDSHAKE_HYBI, sha1, response_protocol);
-    } else {
-        if (ws_ctx->hixie == 76) {
-            handler_msg("using protocol Hixie 76\n");
-            gen_md5(headers, trailer);
-            pre = "Sec-";
-        } else {
-            handler_msg("using protocol Hixie 75\n");
-            trailer[0] = '\0';
-            pre = "";
-        }
-        snprintf(response, sizeof(response), SERVER_HANDSHAKE_HIXIE, pre, headers->origin,
-                 pre, scheme, headers->host, headers->path, pre, "base64", trailer);
-    }
+    handler_msg("using protocol HyBi/IETF 6455\n");
+    gen_sha1(headers, sha1);
+    snprintf(response, sizeof(response), SERVER_HANDSHAKE_HYBI, sha1, response_protocol);
 
     //handler_msg("response: %s\n", response);
     ws_send(ws_ctx, response, strlen(response));
