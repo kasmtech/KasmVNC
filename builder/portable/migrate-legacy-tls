@@ -82,10 +82,11 @@ remove_legacy_trust_anchor() {
 # a config that sets pem_certificate or pem_key to anything but the legacy file,
 # its replacement or no value (empty or ~): repointing half a pair would leave a
 # certificate with a key that is not its own. Only the first YAML document counts,
-# as for the launcher (unix/KasmVNC/Config.pm); later ones are neither read nor edited.
+# as for the launchers (unix/KasmVNC/Config.pm, unix/vncserver-native/config.cxx);
+# later ones are neither read nor edited.
 migrate_legacy_config() {
   local config=/etc/kasmvnc/kasmvnc.yaml
-  local legacy_value new_value line new_line empty_line last mismatched=0
+  local legacy_value new_value line new_line empty_line bom last continued mismatched=0
   [ -f "$config" ] || return 0
   legacy_value=$(echo "$legacy_cert_file" | sed 's/[][\\.*^$+?(){}|,]/\\&/g')
   new_value=$(echo "$new_cert_file" | sed 's/[][\\.*^$+?(){}|,]/\\&/g')
@@ -93,14 +94,21 @@ migrate_legacy_config() {
   new_line="^([[:space:]]*pem_(certificate|key):[[:space:]]+)$new_value([[:space:]]+#.*|[[:space:]]*)\$"
   empty_line="^[[:space:]]*pem_(certificate|key):([[:space:]]+~)?[[:space:]]*(#.*)?\$"
   # The last line of the first document: the line before the first --- or ... that follows
-  # content. Blank lines, comments and directive lines (starting with a percent sign) are not content.
-  last=$(awk '/^[[:space:]]*$/ || /^[[:space:]]*#/ || /^%/ { next }
+  # content. Blank lines, comments and directive lines (starting with a percent sign) are not
+  # content, and a leading UTF-8 byte-order mark is ignored, as the launchers do.
+  bom=$(printf '\357\273\277')
+  last=$(sed "1s/^$bom//" "$config" | awk '/^[[:space:]]*$/ || /^[[:space:]]*#/ || /^%/ { next }
     /^(---|\.\.\.)$/ || /^(---|\.\.\.)[[:space:]]/ { if (content) { print NR - 1; done = 1; exit } next }
     { content = 1 }
-    END { if (!done) print NR }' "$config")
+    END { if (!done) print NR }')
   [ -n "$last" ] || last=$(grep -c '' "$config")
+  # An empty pem_certificate or pem_key line is not empty when the next content line is indented
+  # deeper, or is a list item at the same indent: the value (or a nested node) sits there.
+  continued=$(head -n "$last" "$config" | awk '/^[[:space:]]*$/ || /^[[:space:]]*#/ { next }
+    pending { match($0, /^[[:space:]]*/); if (RLENGTH > indent || (RLENGTH == indent && ($0 ~ /^[[:space:]]*-$/ || $0 ~ /^[[:space:]]*-[[:space:]]/))) { print "yes"; exit } pending = 0 }
+    /^[[:space:]]*pem_(certificate|key):([[:space:]]+~)?[[:space:]]*(#.*)?$/ { match($0, /^[[:space:]]*/); indent = RLENGTH; pending = 1 }')
   if [ "$legacy_outcome" = package ] && [ ! -L "$config" ] && head -n "$last" "$config" | grep -qE "$line"; then
-    if head -n "$last" "$config" | grep -E '^[[:space:]]*pem_(certificate|key):' |
+    if [ -n "$continued" ] || head -n "$last" "$config" | grep -E '^[[:space:]]*pem_(certificate|key):' |
       grep -qvE -e "$line" -e "$new_line" -e "$empty_line"; then
       mismatched=1
     elif sed -i -E "1,${last}s,$line,\\1$new_cert_file\\3," "$config"; then

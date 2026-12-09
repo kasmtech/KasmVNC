@@ -233,7 +233,7 @@ class LegacyCertificateMigration(unittest.TestCase):
             (root / directory).chmod(0o755)
         if subject:
             (root / LEGACY_CERT).write_text(legacy_pem(subject, issuer))
-        (root / 'etc/kasmvnc/kasmvnc.yaml').write_text(config.format(cert=root / LEGACY_CERT))
+        (root / 'etc/kasmvnc/kasmvnc.yaml').write_text(config.format(cert=root / LEGACY_CERT), encoding='utf-8')
         if prepare:
             prepare(root)
         script = script.replace('/etc/', '%s/etc/' % root).replace('/usr/share/pki/', '%s/usr/share/pki/' % root)
@@ -315,6 +315,11 @@ class LegacyCertificateMigration(unittest.TestCase):
         configs = [
             'network:\n  ssl:\n    pem_certificate: {cert}\n    pem_key:\n',
             'network:\n  ssl:\n    pem_key: ~  # the certificate file holds the key\n    pem_certificate: {cert}\n',
+            # Nothing deeper follows the empty key, whatever comes next.
+            'network:\n  ssl:\n    pem_key:\n    pem_certificate: {cert}\n  require_ssl: true\n',
+            'network:\n  ssl:\n    pem_certificate: {cert}\n    pem_key:\n\n# end of ssl\nother:\n  setting: 1\n',
+            # A sibling that only starts with a dash is a key, not a list item.
+            'network:\n  ssl:\n    pem_certificate: {cert}\n    pem_key:\n    -dash-name: 1\n',
         ]
         for name, script, _ in self.SCRIPTS:
             for config in configs:
@@ -336,12 +341,17 @@ class LegacyCertificateMigration(unittest.TestCase):
             # YAML::Tiny accepts a directive before the first marker, so it is not content.
             ('directive before the first marker', '%YAML 1.1\n---\n' + pair, '---\n' + other_key),
             ('comment on the first marker', '--- # site config\n' + pair, '---\n' + other_key),
+            # Both launchers accept a UTF-8 byte-order mark before the first line.
+            ('byte-order mark before a comment', '﻿# site config\n---\n' + pair, '---\n' + other_key),
+            ('byte-order mark before a directive', '﻿%YAML 1.1\n---\n' + pair, '---\n' + other_key),
+            ('byte-order mark and CRLF line endings',
+             '﻿# site config\r\n---\r\n' + pair.replace('\n', '\r\n'), '---\r\n' + other_key.replace('\n', '\r\n')),
         ]
         for name, script, _ in self.SCRIPTS:
             for case, first, later in cases:
                 with self.subTest(script=name, case=case):
                     root, stderr, _ = self.run_script(script, config=first + later)
-                    self.assertEqual((root / 'etc/kasmvnc/kasmvnc.yaml').read_text(),
+                    self.assertEqual((root / 'etc/kasmvnc/kasmvnc.yaml').read_bytes().decode('utf-8'),
                                      first.format(cert=root / NEW_CERT) + later.format(cert=root / LEGACY_CERT))
                     self.assertIn('updated pem_certificate/pem_key', stderr)
                     self.assertNotIn('WARNING', stderr)
@@ -354,6 +364,17 @@ class LegacyCertificateMigration(unittest.TestCase):
             ('quoted certificate', 'network:\n  ssl:\n    pem_certificate: "{cert}"\n    pem_key: {cert}\n'),
             # YAML::Tiny reads null as the string "null", not as no value.
             ('null string key', 'network:\n  ssl:\n    pem_certificate: {cert}\n    pem_key: null\n'),
+            # libyaml (the native launcher) reads a value on the next, deeper line; the key is not empty.
+            ('key value on the next line',
+             'network:\n  ssl:\n    pem_certificate: {cert}\n    pem_key:\n      /etc/ssl/site.key\n'),
+            ('key value after a comment line',
+             'network:\n  ssl:\n    pem_certificate: {cert}\n    pem_key:  # site key\n      # below\n      /etc/ssl/site.key\n'),
+            ('certificate value on the next line',
+             'network:\n  ssl:\n    pem_certificate:\n      /etc/ssl/site.crt\n    pem_key: {cert}\n'),
+            # A list under a key may sit at the key's own indent.
+            ('list item at the same indent',
+             'network:\n  ssl:\n    pem_certificate: {cert}\n    pem_key:\n    - /etc/ssl/site.key\n'),
+            ('bare dash at the same indent', 'network:\n  ssl:\n    pem_certificate: {cert}\n    pem_key:\n    -\n'),
             ('split pair, then a document with a legacy pair',
              'network:\n  ssl:\n    pem_certificate: /etc/ssl/site.crt\n    pem_key: {cert}\n'
              '---\nnetwork:\n  ssl:\n    pem_certificate: {cert}\n    pem_key: {cert}\n'),
