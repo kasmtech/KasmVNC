@@ -144,7 +144,7 @@ selects how the server provides the desktop:
 | Value             | Meaning |
 |-------------------|---------|
 | `console`         | Default. Shares the physical console session: the real monitor and the desktop of whoever is logged in locally. |
-| `virtual_display` | A virtual display driver for headless use and any size. Not implemented yet. |
+| `virtual_display` | A virtual display driver for headless use and any size. Not implemented yet; see [the driver research](docs/virtual-display/README.md). |
 | `multi_session`   | RDS-style per-user sessions. Not implemented yet. |
 
 The two future values pass validation but stop the server at startup with a
