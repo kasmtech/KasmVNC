@@ -8,7 +8,8 @@ trust-anchor directory becomes a system-wide CA, and /etc/ssl/private is 0700, w
 the kasmvnc-cert group out of the key.
 
 Upgrades take the old openSUSE file out of the trust store: the package's own certificate (its
-subject, self-signed) is deleted and a config line naming it is repointed; anything else is kept
+subject, self-signed) is deleted and the config lines naming it are repointed, unless another
+pem_certificate or pem_key value would be left paired with the new key; anything else is kept
 as a root-only copy and reported, as is a file that cannot be removed. The specs' %post and the
 portable RPM's migrate-legacy-tls share that code.
 """
@@ -288,6 +289,46 @@ class LegacyCertificateMigration(unittest.TestCase):
                 self.assertIn('updated pem_certificate/pem_key', stderr)
                 self.assertIn('-p user.notice', log)
                 self.assertNotIn('WARNING', stderr)
+
+    def test_config_naming_only_part_of_the_pair_is_repointed(self):
+        # The other half comes from the shipped defaults (or already names the replacement).
+        def certificate_already_repointed(root):
+            (root / 'etc/kasmvnc/kasmvnc.yaml').write_text(
+                'network:\n  ssl:\n    pem_certificate: %s\n    pem_key: %s\n' % (root / NEW_CERT, root / LEGACY_CERT))
+
+        cases = [
+            ('only pem_key', {'config': 'network:\n  ssl:\n    pem_key: {cert}\n'}),
+            ('certificate already repointed', {'prepare': certificate_already_repointed}),
+        ]
+        for name, script, _ in self.SCRIPTS:
+            for case, options in cases:
+                with self.subTest(script=name, case=case):
+                    root, stderr, _ = self.run_script(script, **options)
+                    config = (root / 'etc/kasmvnc/kasmvnc.yaml').read_text()
+                    self.assertNotIn(str(root / LEGACY_CERT), config)
+                    self.assertIn(str(root / NEW_CERT), config)
+                    self.assertIn('updated pem_certificate/pem_key', stderr)
+                    self.assertNotIn('WARNING', stderr)
+
+    def test_config_pairing_the_package_key_with_another_value_is_left_alone(self):
+        # Repointing one half would pair an administrator's certificate with a key it was not issued for.
+        cases = [
+            ('another certificate', 'network:\n  ssl:\n    pem_certificate: /etc/ssl/site.crt\n    pem_key: {cert}\n'),
+            ('another key', 'network:\n  ssl:\n    pem_certificate: {cert}\n    pem_key: /etc/ssl/site.key\n'),
+            ('quoted certificate', 'network:\n  ssl:\n    pem_certificate: "{cert}"\n    pem_key: {cert}\n'),
+        ]
+        for name, script, _ in self.SCRIPTS:
+            for case, config in cases:
+                with self.subTest(script=name, case=case):
+                    root, stderr, log = self.run_script(script, config=config)
+                    self.assertEqual((root / 'etc/kasmvnc/kasmvnc.yaml').read_text(),
+                                     config.format(cert=root / LEGACY_CERT))
+                    self.assertIn('so nothing was repointed; set both to a matching pair: %s ' % (root / NEW_CERT),
+                                  stderr)
+                    self.assertIn('-p user.warning -- WARNING: ', log)
+                    self.assertNotIn('updated pem_certificate', stderr)
+                    # One warning, not this one and the generic "point both at" advice as well.
+                    self.assertNotIn('which has been removed; point pem_certificate', stderr)
 
     def test_config_that_cannot_be_safely_edited_is_reported(self):
         def symlinked_config(root):

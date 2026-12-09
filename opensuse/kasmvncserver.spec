@@ -306,18 +306,30 @@ stop_vncserver_systemd_services_for_all_logged_in_users
   # The shipped defaults named the legacy file, so an admin who uncommented them
   # has exactly that value. Repoint it only when the legacy file was the package's
   # own certificate, whose replacement is equivalent. Anything else (an admin's
-  # certificate, a quoted value, a symlinked config) is reported, not edited.
+  # certificate, a quoted value, a symlinked config) is reported, not edited. So is
+  # a config that sets pem_certificate or pem_key to anything but the legacy file or
+  # its replacement: repointing half a pair would leave a certificate with a key
+  # that is not its own.
   migrate_legacy_config() {
     local config=/etc/kasmvnc/kasmvnc.yaml
-    local legacy_value line
+    local legacy_value new_value line new_line mismatched=0
     [ -f "$config" ] || return 0
     legacy_value=$(echo "$legacy_cert_file" | sed 's/[][\\.*^$+?(){}|,]/\\&/g')
+    new_value=$(echo "$new_cert_file" | sed 's/[][\\.*^$+?(){}|,]/\\&/g')
     line="^([[:space:]]*pem_(certificate|key):[[:space:]]+)$legacy_value([[:space:]]+#.*|[[:space:]]*)\$"
-    if [ "$legacy_outcome" = package ] && [ ! -L "$config" ] && grep -qE "$line" "$config" &&
-      sed -i -E "s,$line,\\1$new_cert_file\\3," "$config"; then
-      kasmvnc_note "updated pem_certificate/pem_key in $config from $legacy_cert_file to $new_cert_file"
+    new_line="^([[:space:]]*pem_(certificate|key):[[:space:]]+)$new_value([[:space:]]+#.*|[[:space:]]*)\$"
+    if [ "$legacy_outcome" = package ] && [ ! -L "$config" ] && grep -qE "$line" "$config"; then
+      if grep -E '^[[:space:]]*pem_(certificate|key):' "$config" | grep -qvE -e "$line" -e "$new_line"; then
+        mismatched=1
+      elif sed -i -E "s,$line,\\1$new_cert_file\\3," "$config"; then
+        kasmvnc_note "updated pem_certificate/pem_key in $config from $legacy_cert_file to $new_cert_file"
+      fi
     fi
     grep -v '^[[:space:]]*#' "$config" | grep -qF "$legacy_cert_file" || return 0
+    if [ "$mismatched" = 1 ]; then
+      kasmvnc_warn "$config names $legacy_cert_file, which has been removed, next to a pem_certificate or pem_key that is not a plain reference to it, so nothing was repointed; set both to a matching pair: $new_cert_file for the one this package generates, or your own certificate and key"
+      return 0
+    fi
     case $legacy_outcome in
       # Still in place, so the config still works; the failure is already reported.
       kept) ;;
