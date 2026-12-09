@@ -310,12 +310,53 @@ class LegacyCertificateMigration(unittest.TestCase):
                     self.assertIn('updated pem_certificate/pem_key', stderr)
                     self.assertNotIn('WARNING', stderr)
 
+    def test_empty_key_setting_does_not_block_the_repoint(self):
+        # An empty value or ~ is undefined for the launcher (YAML::Tiny): it names no other file.
+        configs = [
+            'network:\n  ssl:\n    pem_certificate: {cert}\n    pem_key:\n',
+            'network:\n  ssl:\n    pem_key: ~  # the certificate file holds the key\n    pem_certificate: {cert}\n',
+        ]
+        for name, script, _ in self.SCRIPTS:
+            for config in configs:
+                with self.subTest(script=name, config=config):
+                    root, stderr, _ = self.run_script(script, config=config)
+                    self.assertEqual((root / 'etc/kasmvnc/kasmvnc.yaml').read_text(),
+                                     config.format(cert=root / NEW_CERT))
+                    self.assertIn('updated pem_certificate/pem_key', stderr)
+                    self.assertNotIn('WARNING', stderr)
+
+    def test_only_the_first_yaml_document_is_read_and_edited(self):
+        # The launcher loads only the first document (unix/KasmVNC/Config.pm).
+        pair = 'network:\n  ssl:\n    pem_certificate: {cert}\n    pem_key: {cert}\n'
+        other_key = 'network:\n  ssl:\n    pem_key: /etc/ssl/other.key\n'
+        cases = [
+            ('later document sets another key', pair, '---\n' + other_key),
+            ('later document names the legacy file', pair, '---\nnetwork:\n  ssl:\n    pem_certificate: {cert}\n'),
+            ('leading and closing document markers', '---\n' + pair, '...\n---\n' + other_key),
+            # YAML::Tiny accepts a directive before the first marker, so it is not content.
+            ('directive before the first marker', '%YAML 1.1\n---\n' + pair, '---\n' + other_key),
+            ('comment on the first marker', '--- # site config\n' + pair, '---\n' + other_key),
+        ]
+        for name, script, _ in self.SCRIPTS:
+            for case, first, later in cases:
+                with self.subTest(script=name, case=case):
+                    root, stderr, _ = self.run_script(script, config=first + later)
+                    self.assertEqual((root / 'etc/kasmvnc/kasmvnc.yaml').read_text(),
+                                     first.format(cert=root / NEW_CERT) + later.format(cert=root / LEGACY_CERT))
+                    self.assertIn('updated pem_certificate/pem_key', stderr)
+                    self.assertNotIn('WARNING', stderr)
+
     def test_config_pairing_the_package_key_with_another_value_is_left_alone(self):
         # Repointing one half would pair an administrator's certificate with a key it was not issued for.
         cases = [
             ('another certificate', 'network:\n  ssl:\n    pem_certificate: /etc/ssl/site.crt\n    pem_key: {cert}\n'),
             ('another key', 'network:\n  ssl:\n    pem_certificate: {cert}\n    pem_key: /etc/ssl/site.key\n'),
             ('quoted certificate', 'network:\n  ssl:\n    pem_certificate: "{cert}"\n    pem_key: {cert}\n'),
+            # YAML::Tiny reads null as the string "null", not as no value.
+            ('null string key', 'network:\n  ssl:\n    pem_certificate: {cert}\n    pem_key: null\n'),
+            ('split pair, then a document with a legacy pair',
+             'network:\n  ssl:\n    pem_certificate: /etc/ssl/site.crt\n    pem_key: {cert}\n'
+             '---\nnetwork:\n  ssl:\n    pem_certificate: {cert}\n    pem_key: {cert}\n'),
         ]
         for name, script, _ in self.SCRIPTS:
             for case, config in cases:
