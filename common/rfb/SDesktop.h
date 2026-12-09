@@ -94,6 +94,14 @@ namespace rfb {
 
     virtual void clearLocalClipboards() {}
 
+    // syncLockKeys() tells the server whether to insert fake CapsLock and
+    // NumLock presses to keep the desktop's lock state in step with clients
+    // that do not report their LED state (the browser client never does).
+    // A desktop that already injects the exact character the client sent,
+    // whatever its own lock state, returns false so that the host's lock
+    // keys and LEDs are left alone.
+    virtual bool syncLockKeys() const { return true; }
+
     virtual void receivedUnixRelayData(const char name[], const unsigned char *buf,
                                        const unsigned len) {}
 
