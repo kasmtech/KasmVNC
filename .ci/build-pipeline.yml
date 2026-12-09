@@ -353,9 +353,9 @@ windows_x64_upload:
     - when: on_success
 
 # Delete Windows vcpkg cache packages unused for VCPKG_CACHE_MAX_AGE_DAYS.
-# Runs on default-branch pipelines (including scheduled ones) once the
-# protected, masked VCPKG_CACHE_PRUNE_TOKEN variable exists: a project access
-# token with the api scope and a role allowed to delete packages.
+# Runs on default-branch pipelines (including scheduled ones) with CI_JOB_TOKEN,
+# which deletes with the role of the user who started the pipeline (one that
+# may delete packages, e.g. Maintainer); otherwise deletes are logged as failed.
 vcpkg_cache_prune:
   stage: build
   image: $DEBIAN_STABLE_IMAGE
@@ -373,7 +373,7 @@ vcpkg_cache_prune:
   retry: 0
   allow_failure: true
   rules:
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $VCPKG_CACHE_PRUNE_TOKEN'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
 .test_portable:
   stage: run_test

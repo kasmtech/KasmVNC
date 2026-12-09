@@ -15,9 +15,10 @@ dependency sets from abandoned branches and from older compilers or vcpkg
 baselines. GitLab has no production-ready age-based cleanup for these
 packages, so the vcpkg_cache_prune CI job runs this on the default branch.
 
-Environment: CI_API_V4_URL, CI_PROJECT_ID, and VCPKG_CACHE_PRUNE_TOKEN (a
-project access token allowed to delete packages; CI_JOB_TOKEN cannot be relied
-on for that).
+Environment: CI_API_V4_URL, CI_PROJECT_ID and CI_JOB_TOKEN. The job token can
+use the Packages API with the role of the user who started the pipeline; if
+that role may not delete packages, each delete fails (logged) and nothing
+else is affected.
 
 Exit codes: 0 done (individual delete failures are logged), 1 listing failed
 or configuration missing, 2 usage error.
@@ -74,7 +75,7 @@ class GitLab:
         url = self.base + path
         if query:
             url += '?' + urllib.parse.urlencode(query)
-        req = urllib.request.Request(url, method=method, headers={'PRIVATE-TOKEN': self.token})
+        req = urllib.request.Request(url, method=method, headers={'JOB-TOKEN': self.token})
         with urllib.request.urlopen(req, timeout=60) as resp:
             body = resp.read()
             return (json.loads(body) if body else None), resp.headers
@@ -130,12 +131,12 @@ def main(argv=None):
     if args.max_age_days < 1:
         parser.error('--max-age-days must be at least 1')
 
-    missing = [k for k in ('CI_API_V4_URL', 'CI_PROJECT_ID', 'VCPKG_CACHE_PRUNE_TOKEN') if not os.environ.get(k)]
+    missing = [k for k in ('CI_API_V4_URL', 'CI_PROJECT_ID', 'CI_JOB_TOKEN') if not os.environ.get(k)]
     if missing:
         log('error', 'missing environment: ' + ', '.join(missing))
         return 1
     client = GitLab(os.environ['CI_API_V4_URL'], os.environ['CI_PROJECT_ID'],
-                    os.environ['VCPKG_CACHE_PRUNE_TOKEN'])
+                    os.environ['CI_JOB_TOKEN'])
     now = dt.datetime.now(dt.timezone.utc)
     try:
         kept, deleted, failed = prune(client, now, dt.timedelta(days=args.max_age_days), args.dry_run)

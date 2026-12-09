@@ -41,7 +41,7 @@ class FakeGitLab(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        FakeGitLab.tokens.append(self.headers.get('PRIVATE-TOKEN'))
+        FakeGitLab.tokens.append(self.headers.get('JOB-TOKEN'))
         url = urllib.parse.urlsplit(self.path)
         q = dict(urllib.parse.parse_qsl(url.query))
         if url.path == '/api/v4/projects/7/packages':
@@ -58,7 +58,7 @@ class FakeGitLab(http.server.BaseHTTPRequestHandler):
         return self._send(200, self.packages[pid])
 
     def do_DELETE(self):
-        FakeGitLab.tokens.append(self.headers.get('PRIVATE-TOKEN'))
+        FakeGitLab.tokens.append(self.headers.get('JOB-TOKEN'))
         pid = int(urllib.parse.urlsplit(self.path).path.rsplit('/', 1)[1])
         if pid in self.forbidden:
             return self._send(403, {'message': '403 Forbidden'})
@@ -93,7 +93,7 @@ class PruneTests(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.env = {'CI_API_V4_URL': f'http://127.0.0.1:{server.server_port}/api/v4',
-                    'CI_PROJECT_ID': '7', 'VCPKG_CACHE_PRUNE_TOKEN': 'prune-token'}
+                    'CI_PROJECT_ID': '7', 'CI_JOB_TOKEN': 'prune-token'}
 
     def run_main(self, *argv, env=None):
         out = io.StringIO()
@@ -123,10 +123,10 @@ class PruneTests(unittest.TestCase):
         self.assertEqual(sorted(FakeGitLab.deleted), [3, 5])
 
     def test_missing_token_fails_without_requests(self):
-        env = {k: v for k, v in self.env.items() if k != 'VCPKG_CACHE_PRUNE_TOKEN'}
+        env = {k: v for k, v in self.env.items() if k != 'CI_JOB_TOKEN'}
         code, out = self.run_main(env=env)
         self.assertEqual(code, 1)
-        self.assertIn('missing environment: VCPKG_CACHE_PRUNE_TOKEN', out)
+        self.assertIn('missing environment: CI_JOB_TOKEN', out)
         self.assertEqual(FakeGitLab.tokens, [])
 
     def test_unreachable_api_fails(self):

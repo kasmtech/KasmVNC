@@ -79,10 +79,9 @@ class PipelinePolicy(unittest.TestCase):
         self.assertEqual(prune['needs'], [])
         self.assertTrue(prune['allow_failure'])
         self.assertEqual(prune['script'], ['python3 .ci/prune-vcpkg-cache.py'])
-        # Deleting needs a stronger token than CI_JOB_TOKEN, so only the
-        # default branch (where it can be a protected variable) runs it.
-        self.assertEqual(prune['rules'], [
-            {'if': '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $VCPKG_CACHE_PRUNE_TOKEN'}])
+        # Uses CI_JOB_TOKEN (no stored secret); one pruner, on the default branch.
+        self.assertEqual(prune['rules'], [{'if': '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'}])
+        self.assertIn("'JOB-TOKEN'", (ROOT / '.ci/prune-vcpkg-cache.py').read_text())
 
     def test_standard_requires_manual_action_and_is_nonblocking(self):
         ci = yaml.safe_load((ROOT / '.ci/build-pipeline.yml').read_text())

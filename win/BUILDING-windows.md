@@ -96,9 +96,9 @@ baseline or runner compiler) the job's timeout retries resume where the last
 attempt stopped. `vcpkg_cache_prune` (`.ci/prune-vcpkg-cache.py`) deletes cache
 packages that were neither created nor downloaded within
 `VCPKG_CACHE_MAX_AGE_DAYS` (30). It runs on default-branch pipelines, including
-scheduled ones, once a maintainer adds `VCPKG_CACHE_PRUNE_TOKEN` as a
-protected, masked CI/CD variable: a project access token with the `api` scope
-and a role that can delete packages.
+scheduled ones, with `CI_JOB_TOKEN`, which acts with the role of the user who
+started the pipeline. If that role cannot delete packages, the deletes are
+logged as failed and the job still passes.
 
 `windows_x64_upload` then publishes the zips to S3 from a Linux runner, named
 like the Linux branch packages:
