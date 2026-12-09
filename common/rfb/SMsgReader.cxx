@@ -285,7 +285,7 @@ void SMsgReader::readBinaryClipboard() const
   rdr::U8 i, valid = 0;
   rdr::U32 total_occupied_memory = 0;
 
-  char tmpmimes[num][32];
+  char tmpmimes[256][32]; // num is a U8
 
   handler->clearBinaryClipboard();
   for (i = 0; i < num; i++) {
@@ -294,7 +294,7 @@ void SMsgReader::readBinaryClipboard() const
       vlog.error("Mime too long (%u)", mimelen);
     }
 
-    char mime[mimelen + 1];
+    char mime[256]; // mimelen is a U8
     mime[mimelen] = '\0';
     is->readBytes(mime, mimelen);
 

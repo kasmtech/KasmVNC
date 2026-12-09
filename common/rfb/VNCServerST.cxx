@@ -73,7 +73,9 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <string_view>
+#ifndef _WIN32
 #include <sys/inotify.h>
+#endif
 #include <unistd.h>
 #include <wordexp.h>
 
@@ -89,7 +91,7 @@ EncCache VNCServerST::encCache;
 
 void SelfBench();
 
-void benchmark(std::string_view, std::string_view);
+void benchmark(std::string_view, const std::string_view); // must match benchmark.cxx exactly: MSVC mangles the const
 
 //
 // -=- VNCServerST Implementation
@@ -238,6 +240,24 @@ VNCServerST::VNCServerST(const char* name_, SDesktop* desktop_, const video_enco
   kasmpasswdpath[4095] = '\0';
   wordfree(&wexp);
 
+#ifdef _WIN32
+  if (kasmpasswdpath[0] && access(kasmpasswdpath, R_OK) == 0) {
+    // Watch the password file's directory for writes; the file's own write
+    // time tells whether it was the password file that changed.
+    const std::filesystem::path dir = std::filesystem::path(kasmpasswdpath).parent_path();
+    HANDLE h = FindFirstChangeNotificationW(dir.c_str(), FALSE,
+                                            FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME);
+    if (h == INVALID_HANDLE_VALUE)
+      slog.error("Failed to set watch on %s", kasmpasswdpath);
+    else
+      passwdChangeHandle = h;
+
+    WIN32_FILE_ATTRIBUTE_DATA attrs;
+    if (GetFileAttributesExA(kasmpasswdpath, GetFileExInfoStandard, &attrs))
+      passwdWriteTime = (static_cast<unsigned long long>(attrs.ftLastWriteTime.dwHighDateTime) << 32) |
+                        attrs.ftLastWriteTime.dwLowDateTime;
+  }
+#else
   if (kasmpasswdpath[0] && access(kasmpasswdpath, R_OK) == 0) {
     // Set up a watch on the password file
     inotify_fd = inotify_init();
@@ -250,6 +270,7 @@ VNCServerST::VNCServerST(const char* name_, SDesktop* desktop_, const video_enco
     if (inotify_add_watch(inotify_fd, kasmpasswdpath, IN_CLOSE_WRITE | IN_DELETE_SELF) < 0)
       slog.error("Failed to set watch");
   }
+#endif
 
   trackingClient[0] = 0;
 
@@ -293,6 +314,11 @@ VNCServerST::~VNCServerST()
   if (comparer)
     comparer->logStats();
   delete comparer;
+
+#ifdef _WIN32
+  if (passwdChangeHandle)
+    FindCloseChangeNotification(passwdChangeHandle);
+#endif
 
   delete cursor;
 }
@@ -1104,6 +1130,22 @@ void VNCServerST::writeUpdate()
   // Check if the password file was updated
   DEBUG_STOPWATCH(perm_check);
   bool permcheck = false;
+#ifdef _WIN32
+  if (passwdChangeHandle && WaitForSingleObject(passwdChangeHandle, 0) == WAIT_OBJECT_0) {
+    WIN32_FILE_ATTRIBUTE_DATA attrs;
+    unsigned long long wt = 0;
+    if (GetFileAttributesExA(kasmpasswdpath, GetFileExInfoStandard, &attrs))
+      wt = (static_cast<unsigned long long>(attrs.ftLastWriteTime.dwHighDateTime) << 32) |
+           attrs.ftLastWriteTime.dwLowDateTime;
+    // Deleted (wt == 0) or rewritten both count, like IN_DELETE_SELF/IN_CLOSE_WRITE
+    if (wt != passwdWriteTime) {
+      passwdWriteTime = wt;
+      permcheck = true;
+    }
+    FindNextChangeNotification(passwdChangeHandle);
+  }
+#endif
+#ifndef _WIN32
   if (inotify_fd >= 0) {
     char buf[256];
     int ret = read(inotify_fd, buf, 256);
@@ -1123,6 +1165,7 @@ void VNCServerST::writeUpdate()
       pos += sizeof(struct inotify_event) - ev->len;
     }
   }
+#endif
 
   DEBUG_STOPWATCH_PRINT_US(slog, perm_check);
   if (apimessager) {

@@ -4,7 +4,11 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#include <chrono>
+#else
 #include <statgrab.h>
+#endif
 #include <os/CgroupStats.h>
 
 struct mem_stats_t {
@@ -23,6 +27,19 @@ struct disk_stats_t {
     double iowait;
 };
 
+#ifdef _WIN32
+// Windows implementation lives in SystemStatsWin.cxx (no libstatgrab on Windows).
+class SystemStats {
+public:
+    SystemStats() = default;
+    SystemStats(const SystemStats &) = delete;
+    SystemStats &operator=(const SystemStats &) = delete;
+
+    mem_stats_t get_mem_stats();
+    std::vector<disk_stats_t> get_io_stats();
+    static double get_cpu_usage();
+};
+#else
 class SystemStats {
     sg_mem_stats *mem{};
     sg_cpu_percents *cpu{};
@@ -72,3 +89,4 @@ public:
         return 100. - cpu->idle;
     }
 };
+#endif // _WIN32

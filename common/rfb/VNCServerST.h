@@ -295,6 +295,11 @@ namespace rfb {
     Timer statsTimer;
 
     int inotify_fd{-1};
+#ifdef _WIN32
+    // Change notification on the password file's directory (no inotify)
+    void *passwdChangeHandle{nullptr};
+    unsigned long long passwdWriteTime{0};
+#endif
 
     network::GetAPIMessager *apimessager;
 

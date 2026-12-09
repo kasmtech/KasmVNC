@@ -40,6 +40,24 @@ class PipelinePolicy(unittest.TestCase):
         self.assertEqual(job['retry'], 0)
         self.assertEqual(job['variables']['GIT_SUBMODULE_STRATEGY'], 'none')
 
+    def test_windows_package_builds_on_hosted_windows_and_uploads_from_linux(self):
+        ci = yaml.safe_load((ROOT / '.ci/build-pipeline.yml').read_text())
+        build, upload = ci['windows_x64_build'], ci['windows_x64_upload']
+        self.assertEqual(build['tags'], ['saas-windows-medium-amd64'])
+        self.assertEqual(build['services'], [])
+        self.assertEqual(build['needs'], ['build_www'])
+        self.assertEqual(build['artifacts']['paths'], ['output/windows_x64/'])
+        self.assertTrue(any('.ci/windows-build.ps1' in line for line in build['script']))
+        self.assertTrue((ROOT / '.ci/windows-build.ps1').is_file())
+        # S3 credentials are only used on the project's own Linux runners.
+        self.assertEqual(upload['tags'], ['oci-fixed-amd'])
+        self.assertEqual(upload['needs'], [{'job': 'windows_x64_build', 'artifacts': True}])
+        self.assertEqual(upload['script'], ['upload_windows_package'])
+        stages = ci['stages']
+        self.assertLess(stages.index(upload['stage']), stages.index('upload_build_preview'))
+        # The index page lists the Windows package only if its paths are artifacts.
+        self.assertIn('output/uploaded_s3_paths/', upload['artifacts']['paths'])
+
     def test_standard_requires_manual_action_and_is_nonblocking(self):
         ci = yaml.safe_load((ROOT / '.ci/build-pipeline.yml').read_text())
         self.assertEqual(ci['functional_test_standard']['rules'], [

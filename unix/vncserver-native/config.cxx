@@ -7,6 +7,7 @@
 #include <arpa/inet.h>
 #include <cctype>
 #include <cstdlib>
+#include <chrono>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -586,6 +587,17 @@ namespace launcher {
         std::string zone = name;
         if (auto alias = timezoneLinks.find(zone); alias != timezoneLinks.end())
             zone = alias->second;
+#ifdef _WIN32
+        // No zoneinfo tree or POSIX TZ on Windows: use the C++20 time zone
+        // database (backed by the system ICU data).
+        try {
+            const std::chrono::time_zone *tz =
+                zone == "local" ? std::chrono::current_zone() : std::chrono::locate_zone(zone);
+            return static_cast<int>(tz->get_info(std::chrono::system_clock::now()).offset.count());
+        } catch (const std::exception &) {
+            throw std::runtime_error("Invalid timezone");
+        }
+#else
         if (zone != "local") {
             if (zone.empty() || zone.front() == '/' || zone.find("..") != std::string::npos ||
                 zone.starts_with("posix/") || zone.starts_with("right/"))
@@ -615,6 +627,7 @@ namespace launcher {
         if (!valid)
             throw std::runtime_error("Cannot resolve timezone");
         return static_cast<int>(result.tm_gmtoff);
+#endif
     }
     std::vector<Argument> arguments(const Config &c, Context &context, const std::set<std::string> &supplied) {
         std::vector<Argument> out;

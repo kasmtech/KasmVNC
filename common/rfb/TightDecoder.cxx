@@ -266,13 +266,14 @@ void TightDecoder::decodeRect(const Rect& r, const void* buffer,
       buflen -= 1;
 
       if (pf.is888()) {
-        rdr::U8 tightPalette[palSize * 3];
+        rdr::U8 tightPalette[256 * 3]; // palSize is at most 256
+        const size_t tightPaletteLen = palSize * 3;
 
-        assert(buflen >= sizeof(tightPalette));
+        assert(buflen >= tightPaletteLen);
 
-        memcpy(tightPalette, bufptr, sizeof(tightPalette));
-        bufptr += sizeof(tightPalette);
-        buflen -= sizeof(tightPalette);
+        memcpy(tightPalette, bufptr, tightPaletteLen);
+        bufptr += tightPaletteLen;
+        buflen -= tightPaletteLen;
 
         pf.bufferFromRGB(palette, tightPalette, palSize);
       } else {

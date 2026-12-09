@@ -41,6 +41,49 @@ upload_portable_packages
             self.assertEqual(actual, sorted(base+'.'+suffix for suffix in ['deb','rpm','tar.gz']))
             self.assertEqual(len(list((root/'output/uploaded_s3_paths').iterdir())), len(suffixes)+1)
 
+    def windows_upload(self, root, branch, release_version='1.5.3'):
+        return self.shell(f'''source "{ROOT}/.ci/helpers.sh"
+CI_COMMIT_SHA=abcdef123456; CI_COMMIT_REF_NAME={branch}
+prepare_to_run_scripts_and_s3_uploads() {{ :; }}
+detect_release_version() {{ RELEASE_VERSION={release_version}; }}
+upload_to_s3() {{ echo "UPLOAD:$2"; UPLOADED_FILE_S3_URL=unused; }}
+show_file_link_in_ci() {{ echo "STATUS:$1"; }}
+upload_windows_package
+''', root)
+
+    def make_windows_package(self, root):
+        packages = root/'output/windows_x64'; packages.mkdir(parents=True)
+        for name in ['kasmvncserver_windows_x64.zip', 'kasmvncserver_windows_x64.zip.sha256',
+                     'kasmvncserver_windows_x64.pdb.zip', 'kasmvncserver_windows_x64.pdb.zip.sha256']:
+            (packages/name).touch()
+
+    def test_windows_package_is_versioned_like_branch_builds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self.make_windows_package(root)
+            result = self.windows_upload(root, 'feature/FOUND-24_windows_support')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            base = 'kasmvncserver_windows_1.5.3_feature_FOUND-24_windows_support_abcdef_x64'
+            uploads = sorted(l[7:] for l in result.stdout.splitlines() if l.startswith('UPLOAD:'))
+            self.assertEqual(uploads, sorted(f'kasmvnc/test/{base}{s}'
+                for s in ['.zip', '.zip.sha256', '.pdb.zip', '.pdb.zip.sha256']))
+            statuses = [l[7:] for l in result.stdout.splitlines() if l.startswith('STATUS:')]
+            self.assertEqual(statuses, [base + '.zip'])
+            self.assertEqual(len(list((root/'output/uploaded_s3_paths').iterdir())), 4)
+
+    def test_windows_package_on_release_branch_has_plain_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self.make_windows_package(root)
+            result = self.windows_upload(root, 'release/1.5.3')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('UPLOAD:kasmvnc/test/kasmvncserver_windows_1.5.3_x64.zip', result.stdout.splitlines())
+
+    def test_windows_upload_fails_without_package(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.windows_upload(Path(tmp), 'feature/x')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('no Windows package', result.stderr)
+            self.assertNotIn('UPLOAD:', result.stdout)
+
     def test_functional_report_does_not_create_external_commit_status(self):
         with tempfile.TemporaryDirectory() as tmp:
             for code, state in [(0, 'passed'), (1, 'failed')]:

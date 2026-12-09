@@ -243,6 +243,40 @@ upload_portable_packages() {
   done
 }
 
+# The Windows job (hosted Windows runner) leaves an unversioned zip; name it
+# like the Linux packages and publish it through the same S3/index path.
+# Runs on a Linux runner so S3 credentials never reach the Windows VM.
+upload_windows_package() {
+  local package_dir="output/windows_x64"
+  local source_zip="$package_dir/kasmvncserver_windows_x64.zip"
+  local suffix name file
+
+  if [[ ! -f "$source_zip" || ! -f "$source_zip.sha256" ]]; then
+    echo >&2 "ERROR: no Windows package in $package_dir"
+    return 1
+  fi
+  prepare_to_run_scripts_and_s3_uploads
+  detect_release_branch
+  detect_release_version
+  if [[ -n "${RELEASE_BRANCH:-}" ]]; then
+    suffix="${RELEASE_VERSION}"
+  else
+    suffix="${RELEASE_VERSION}_$(echo "$CI_COMMIT_REF_NAME" | sed 's/\//_/g')_${CI_COMMIT_SHA:0:6}"
+  fi
+
+  for file in kasmvncserver_windows_x64.zip kasmvncserver_windows_x64.zip.sha256 \
+              kasmvncserver_windows_x64.pdb.zip kasmvncserver_windows_x64.pdb.zip.sha256; do
+    name="${file/kasmvncserver_windows_x64/kasmvncserver_windows_${suffix}_x64}"
+    cp "$package_dir/$file" "$package_dir/$name"
+    prepare_package_in_build_dir_s3_path "$package_dir/$name"
+    upload_to_s3 "$package_dir/$name" "$package_in_build_dir_s3_path" "$S3_BUCKET" || return 1
+    save_package_s3_path_for_index_html "$package_in_build_dir_s3_path"
+    if [[ "$file" == kasmvncserver_windows_x64.zip ]]; then
+      show_file_link_in_ci "$name" "$UPLOADED_FILE_S3_URL"
+    fi
+  done
+}
+
 detect_alpine_doc_package() {
   is_alpine_doc_package=
   if [[ $package =~ kasmvncserver-doc ]]; then

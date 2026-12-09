@@ -1,0 +1,16 @@
+# Windows overrides for kasmvnc_defaults.yaml. Installed next to
+# kasmvncserver.exe and read right after the shared defaults, before
+# %ProgramData%\KasmVNC\kasmvnc.yaml and %USERPROFILE%\.vnc\kasmvnc.yaml.
+#
+# The shared defaults point at the Debian snakeoil certificate. On Windows
+# kasmvncserver creates a self-signed certificate at this path on first run
+# if it does not exist; replace it with a real one for production.
+network:
+  ssl:
+    pem_certificate: ${LOCALAPPDATA}/KasmVNC/self.pem
+    pem_key: ${LOCALAPPDATA}/KasmVNC/self.pem
+
+server:
+  http:
+    # The web client is installed in a www folder next to kasmvncserver.exe.
+    httpd_directory: ${KASMVNC_INSTALL_DIR}/www

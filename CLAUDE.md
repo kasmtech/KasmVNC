@@ -37,7 +37,7 @@ TigerVNC variant.
 | `builder/` | Docker-based build & packaging for every supported distro. Canonical build path lives here. |
 | `tests/`, `spec/`, `kasmvnc-functional-tests/` | Three distinct test layers (see Testing). |
 | `debian/`, `fedora/`, `alpine/`, `opensuse/`, `oracle/` | Distro packaging metadata. |
-| `win/` | **Unsupported Windows build. Do not invest effort here.** |
+| `win/` | Windows server. `win/kasmvncserver/` is the supported `kasmvncserver.exe`; `win/rfb_win32`, `winvnc`, `vncconfig`, `wm_hooks` are TigerVNC-era legacy. See [Windows server](#windows-server-winkasmvncserver). |
 
 ### Submodules
 
@@ -481,6 +481,44 @@ or `in_triage`; an old dismissal must not silently outlive its justification.
 Reopen stale decisions when authorized, otherwise report the discrepancy and
 required action. Do not assume a regenerated report resets a GitLab dismissal.
 
+## Windows server (`win/kasmvncserver`)
+
+KasmVNC also ships a Windows server, `kasmvncserver.exe`. It shares the
+interactive Windows desktop with the same browser client. It is not Xvnc: it
+links the same `common/` libraries (RFB core, encoders, websocket/HTTPS server,
+WebRTC/UDP, DLP, watermarking, stats API) and the same YAML launcher code
+(`unix/vncserver-native/config.cxx`), and replaces only the platform layer:
+
+| Linux (Xvnc) | Windows (`win/kasmvncserver/`) |
+|---|---|
+| X framebuffer + damage | `DxgiCapture` — DXGI Desktop Duplication, GDI polling fallback |
+| XTest input | `WinInput` — `SendInput`, `InjectTouchInput` |
+| X11 clipboard | `WinClipboard` — text, HTML, PNG/DIB |
+| RandR resize | `WinDesktop` — `ChangeDisplaySettingsEx` (driver modes only) |
+| `vncserver` / native launcher | `main.cxx` — YAML layers, cert, passwd, crash handler |
+
+Shared code still carries `_WIN32` branches (sockets are not CRT fds, `long` is
+32-bit, files must be opened in binary mode). Keep them neutral on Linux.
+
+**Parity rule: any change to Xvnc or the shared server code must be evaluated
+for the Windows server.** That includes `common/`, `unix/xserver/hw/vnc/`, the
+native launcher and its YAML options, and new web-client features that need
+server support. For each such change, decide and state in the MR one of:
+
+- it applies to Windows automatically (shared code), and still builds there;
+- it needs a Windows-side counterpart — implement it, or open a follow-up
+  ticket and link it;
+- it is Linux-only (X11/Wayland/unix-socket specific) — say why. If it adds a
+  YAML option, add it to the `linuxOnly` set in `win/kasmvncserver/main.cxx` so
+  Windows warns about it instead of rejecting the config.
+
+Do not break the Windows build with Linux-only APIs in shared code; guard them
+or provide a `win/compat` shim. The `windows_x64_build` CI job (GitLab.com
+hosted Windows runner) builds the package and `windows_x64_upload` publishes it
+to S3 next to the Linux packages. Build, run and limitation details are in
+[`win/BUILDING-windows.md`](win/BUILDING-windows.md); the CI build script is
+`.ci/windows-build.ps1`.
+
 ## Configuration
 
 YAML-based, layered:
@@ -500,10 +538,10 @@ Many encoding settings are client-overridable unless
 This tree carries inheritance from TigerVNC. Avoid spending effort on, and don't
 expand, the following — they are unsupported or dead:
 
-- **`win/` — Windows build.** Self-contained directory, built only under
-  `if(WIN32)` so it never compiles on Linux. Unsupported. Don't extend it.
-  (There are also scattered `WIN32`/`_WIN32` `#ifdef`s in ~22 cross-platform
-  `common/` files — likewise dead on Linux.)
+- **The TigerVNC-era Windows server (`winvnc4`)** — `win/rfb_win32`,
+  `win/winvnc`, `win/vncconfig`, `win/wm_hooks`. Built only with
+  `-DBUILD_WINVNC=ON`; replaced by `win/kasmvncserver` (see
+  [Windows server](#windows-server-winkasmvncserver)). Don't extend it.
 - **Native viewer + its client stack.** The TigerVNC viewer GUI has been removed
   (no `vncviewer/` directory), but a fair amount of client-side code is still
   compiled into `librfb` with no live consumer. Treat all of the following as
@@ -560,3 +598,4 @@ the browser client (`kasmweb/`) and the Xvnc server path before changing it.
 - `BUILDING.md` — full build, dev-container, CI detail.
 - `DEBUGGING.md` — symbolizing crash backtraces with debug-symbol packages.
 - `builder/README.md` — packaging.
+- `win/BUILDING-windows.md` — Windows server build, run, limitations.

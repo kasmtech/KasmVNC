@@ -20,7 +20,9 @@
 #include <cstdint>
 #include "FFMPEGHWEncoder.h"
 #include "SoftwareEncoder.h"
+#ifndef _WIN32 // libva is Linux-only
 #include "VAAPIEncoder.h"
+#endif
 
 namespace rfb {
     class EncoderBuilderBase {
@@ -34,10 +36,12 @@ namespace rfb {
         static constexpr auto value = true;
     };
 
+#ifndef _WIN32
     template<>
     struct is_ffmpeg_based<VAAPIEncoder> {
         static constexpr auto value = false;
     };
+#endif
 
     template<typename T>
     class EncoderBuilder : public EncoderBuilderBase {
@@ -123,7 +127,9 @@ namespace rfb {
 
     using FFMPEGVAAPIEncoderBuilder = EncoderBuilder<FFMPEGVAAPIEncoder>;
     using FFMPEGCudaEncoderBuilder = EncoderBuilder<FFMPEGCudaEncoder>;
+#ifndef _WIN32
     using VAAPIEncoderBuilder = EncoderBuilder<VAAPIEncoder>;
+#endif
     using SoftwareEncoderBuilder = EncoderBuilder<SoftwareEncoder>;
 
     VideoEncoder *create_encoder(const Screen &layout, const FFmpeg *ffmpeg, SConnection *conn, KasmVideoEncoders::Encoder video_encoder,

@@ -38,6 +38,13 @@
 #include "datelog.h"
 #include "GetAPIEnums.h"
 
+/* Sockets are not CRT file descriptors on Windows. */
+#ifdef _WIN32
+#define ws_close_socket(s) closesocket(s)
+#else
+#define ws_close_socket(s) close(s)
+#endif
+
 /*
  * Global state
  *
@@ -81,7 +88,8 @@ static void weblog(const unsigned code, const unsigned websocket,
     struct timeval tv;
     gettimeofday(&tv, NULL);
     struct tm local;
-    localtime_r(&tv.tv_sec, &local);
+    const time_t now = tv.tv_sec; /* tv_sec is a 32-bit long on Windows */
+    localtime_r(&now, &local);
 
     char timebuf[128];
     strftime(timebuf, sizeof(timebuf), DATELOGFMT, &local);
@@ -99,7 +107,8 @@ void wslog(char *logbuf, const unsigned websocket, const uint8_t debug)
     struct timeval tv;
     gettimeofday(&tv, NULL);
     struct tm local;
-    localtime_r(&tv.tv_sec, &local);
+    const time_t now = tv.tv_sec; /* tv_sec is a 32-bit long on Windows */
+    localtime_r(&now, &local);
 
     char timebuf[128];
     strftime(timebuf, sizeof(timebuf), DATELOGFMT, &local);
@@ -347,7 +356,7 @@ void ws_socket_free(ws_ctx_t *ctx) {
     }
     if (ctx->sockfd) {
         shutdown(ctx->sockfd, SHUT_RDWR);
-        close(ctx->sockfd);
+        ws_close_socket(ctx->sockfd);
         ctx->sockfd = 0;
     }
 }
@@ -914,7 +923,7 @@ static void servefile(ws_ctx_t *ws_ctx, const char *in, const char * const user,
         return;
     }
 
-    FILE *f = fopen(fullpath, "r");
+    FILE *f = fopen(fullpath, "rb"); /* binary: Windows text mode alters the size */
     if (!f) {
         handler_msg("file not found or insufficient permissions\n");
         goto nope;
@@ -2078,7 +2087,7 @@ out:
         free_ws_ctx(ws_ctx);
     } else {
         shutdown(csock, SHUT_RDWR);
-        close(csock);
+        ws_close_socket(csock);
     }
     handler_msg("handler exit\n");
 
@@ -2110,7 +2119,7 @@ void *start_server(void *unused) {
         struct wspass_t *pass = calloc(1, sizeof(struct wspass_t));
         if (!pass) {
             error("ERROR: out of memory");
-            close(csock);
+            ws_close_socket(csock);
 
             continue;
         }
@@ -2126,7 +2135,7 @@ void *start_server(void *unused) {
                                     NI_NUMERICHOST);
         if (gni) {
             free(pass);
-            close(csock);
+            ws_close_socket(csock);
 
             snprintf(msg_buf, max_len, "failed to get client address: %s, dropping\n", gai_strerror(gni));
             fprintf(stderr, "%s", log_buf);

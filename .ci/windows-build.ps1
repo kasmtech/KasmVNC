@@ -1,0 +1,158 @@
+<#
+.SYNOPSIS
+  Build and package the KasmVNC Windows server (kasmvncserver.exe).
+
+.DESCRIPTION
+  Used by the windows_x64_build CI job on GitLab.com hosted Windows runners
+  and runnable locally from PowerShell. Steps:
+    1. Enter a Visual Studio x64 developer environment (VS 2022 or newer).
+    2. Fetch vcpkg at the builtin-baseline pinned in win/vcpkg.json.
+    3. Configure, build and install with CMake + Ninja.
+    4. Smoke-check the installed server and zip it with its symbols.
+
+  Outputs in -OutDir:
+    kasmvncserver_windows_x64.zip         the installable folder
+    kasmvncserver_windows_x64.pdb.zip     PDBs for reading crash dumps
+    *.sha256                              checksums of both
+
+  Exit codes: 0 success, 1 any failure (the failing step is logged).
+
+.PARAMETER WwwDir
+  Built web client (folder containing index.html). CI extracts it from the
+  build_www artifact into builder/www.
+
+.PARAMETER VcpkgRoot
+  Existing vcpkg checkout to use instead of fetching the pinned baseline.
+#>
+[CmdletBinding()]
+param(
+  # Defaults are relative to the repository root, resolved below
+  # ($PSScriptRoot is empty in parameter defaults on Windows PowerShell 5.1).
+  [string]$WwwDir = 'builder\www',
+  [string]$OutDir = 'output\windows_x64',
+  [string]$BuildDir = 'build-win-ci',
+  [string]$VcpkgRoot = '',
+  [string]$VcpkgCacheDir = '.vcpkg-cache',
+  [string]$NinjaVersion = '1.12.1'
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+$RepoRoot = (Resolve-Path (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) '..')).Path
+function Resolve-RepoPath([string]$Path) {
+  if ([System.IO.Path]::IsPathRooted($Path)) { return $Path }
+  return (Join-Path $RepoRoot $Path)
+}
+$WwwDir = Resolve-RepoPath $WwwDir
+$OutDir = Resolve-RepoPath $OutDir
+$BuildDir = Resolve-RepoPath $BuildDir
+$VcpkgCacheDir = Resolve-RepoPath $VcpkgCacheDir
+
+function Write-Log([string]$Message) {
+  Write-Host ("{0} windows-build: {1}" -f (Get-Date -Format 'yyyy-MM-ddTHH:mm:ssK'), $Message)
+}
+
+# Run a native command and fail on a non-zero exit code.
+function Invoke-Native([string]$Exe, [string[]]$Arguments) {
+  Write-Log ("run: {0} {1}" -f $Exe, ($Arguments -join ' '))
+  # Out-Host: keep the tool's output out of callers' return values.
+  & $Exe @Arguments | Out-Host
+  if ($LASTEXITCODE -ne 0) {
+    throw ("{0} exited with {1}" -f $Exe, $LASTEXITCODE)
+  }
+}
+
+function Enter-VsDevEnvironment {
+  $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+  if (-not (Test-Path $vswhere)) { throw "vswhere.exe not found; install Visual Studio with the C++ workload" }
+  $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+  if (-not $vs) { throw "No Visual Studio installation with the x64 C++ tools was found" }
+  Write-Log "Visual Studio: $vs"
+  Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+  Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Null
+}
+
+function Confirm-Ninja {
+  if (Get-Command ninja -ErrorAction SilentlyContinue) { return }
+  if (-not (Get-Command choco -ErrorAction SilentlyContinue)) { throw "ninja is not on PATH and Chocolatey is unavailable" }
+  Invoke-Native 'choco' @('install', 'ninja', "--version=$NinjaVersion", '-y', '--no-progress')
+  $env:PATH = "$env:ProgramData\chocolatey\bin;$env:PATH"
+  if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { throw "ninja still not on PATH after install" }
+}
+
+# vcpkg checked out at exactly the manifest's builtin-baseline, so dependency
+# versions match local builds regardless of the runner's preinstalled vcpkg.
+function Get-PinnedVcpkg {
+  $manifest = Get-Content (Join-Path $RepoRoot 'win\vcpkg.json') -Raw | ConvertFrom-Json
+  $baseline = $manifest.'builtin-baseline'
+  if ($baseline -notmatch '^[0-9a-f]{40}$') { throw "win/vcpkg.json has no valid builtin-baseline" }
+  $root = Join-Path $RepoRoot '.vcpkg'
+  if (-not (Test-Path (Join-Path $root '.git'))) {
+    Invoke-Native 'git' @('init', '--quiet', $root)
+    Invoke-Native 'git' @('-C', $root, 'remote', 'add', 'origin', 'https://github.com/microsoft/vcpkg.git')
+  }
+  Invoke-Native 'git' @('-C', $root, 'fetch', '--quiet', '--depth', '1', 'origin', $baseline)
+  Invoke-Native 'git' @('-C', $root, 'checkout', '--quiet', '--force', $baseline)
+  if (-not (Test-Path (Join-Path $root 'vcpkg.exe'))) {
+    Invoke-Native (Join-Path $root 'bootstrap-vcpkg.bat') @('-disableMetrics')
+  }
+  return $root
+}
+
+try {
+  Write-Log "repository: $RepoRoot"
+  if (-not (Test-Path (Join-Path $WwwDir 'index.html'))) { throw "No built web client at $WwwDir (index.html missing)" }
+  $WwwDir = (Resolve-Path $WwwDir).Path
+
+  Enter-VsDevEnvironment
+  Confirm-Ninja
+  if (-not $VcpkgRoot) { $VcpkgRoot = Get-PinnedVcpkg }
+  $toolchain = Join-Path $VcpkgRoot 'scripts\buildsystems\vcpkg.cmake'
+  if (-not (Test-Path $toolchain)) { throw "vcpkg toolchain not found at $toolchain" }
+
+  # Reuse compiled dependencies between pipelines (GitLab cache directory).
+  New-Item -ItemType Directory -Force -Path $VcpkgCacheDir | Out-Null
+  $env:VCPKG_BINARY_SOURCES = "clear;files,$((Resolve-Path $VcpkgCacheDir).Path),readwrite"
+  $env:VCPKG_DISABLE_METRICS = '1'
+
+  $installDir = Join-Path $BuildDir 'install'
+  Invoke-Native 'cmake' @(
+    '-S', $RepoRoot, '-B', $BuildDir, '-G', 'Ninja',
+    '-DCMAKE_BUILD_TYPE=RelWithDebInfo',
+    "-DCMAKE_TOOLCHAIN_FILE=$toolchain",
+    "-DVCPKG_MANIFEST_DIR=$(Join-Path $RepoRoot 'win')",
+    '-DVCPKG_TARGET_TRIPLET=x64-windows',
+    '-DCMAKE_POLICY_VERSION_MINIMUM=3.5',
+    "-DKASMVNC_WWW_DIR=$WwwDir")
+  Invoke-Native 'cmake' @('--build', $BuildDir, '--target', 'kasmvncserver', 'kasmvncpasswd')
+  if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
+  Invoke-Native 'cmake' @('--install', $BuildDir, '--prefix', $installDir)
+
+  # Smoke check: loads every DLL the server links against.
+  foreach ($f in 'kasmvncserver.exe', 'kasmvncpasswd.exe', 'kasmvnc_defaults.yaml', 'kasmvnc_windows.yaml', 'www\index.html') {
+    if (-not (Test-Path (Join-Path $installDir $f))) { throw "install tree is missing $f" }
+  }
+  Invoke-Native (Join-Path $installDir 'kasmvncserver.exe') @('-version')
+
+  New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+  $zip = Join-Path $OutDir 'kasmvncserver_windows_x64.zip'
+  $pdbZip = Join-Path $OutDir 'kasmvncserver_windows_x64.pdb.zip'
+  Remove-Item -Force -ErrorAction SilentlyContinue $zip, $pdbZip
+  Compress-Archive -Path (Join-Path $installDir '*') -DestinationPath $zip
+  $pdbs = Get-ChildItem -Path (Join-Path $BuildDir 'win') -Filter '*.pdb' -File
+  if (-not $pdbs) { throw "no PDB files found under $BuildDir\win" }
+  Compress-Archive -Path $pdbs.FullName -DestinationPath $pdbZip
+  foreach ($p in $zip, $pdbZip) {
+    $hash = (Get-FileHash -Algorithm SHA256 $p).Hash.ToLowerInvariant()
+    Set-Content -Encoding ascii -NoNewline -Path "$p.sha256" -Value ("{0}  {1}`n" -f $hash, (Split-Path $p -Leaf))
+    Write-Log ("packaged {0} sha256={1}" -f (Split-Path $p -Leaf), $hash)
+  }
+  Write-Log "done"
+  exit 0
+}
+catch {
+  Write-Log ("FAILED: {0}" -f $_.Exception.Message)
+  exit 1
+}

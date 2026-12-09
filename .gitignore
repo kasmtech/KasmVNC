@@ -62,3 +62,11 @@ builder/www-supply-chain/
 
 # Generated portable corresponding-source input
 /builder/portable/kasmvnc-source.tar
+
+# Windows build tree (cmake + vcpkg_installed), and the CI script's
+# build tree, pinned vcpkg checkout and binary cache (.ci/windows-build.ps1)
+/build-win/
+/build-win-ci/
+/.vcpkg/
+/.vcpkg-cache/
+/output/windows_x64/

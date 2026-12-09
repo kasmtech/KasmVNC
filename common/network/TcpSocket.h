@@ -67,11 +67,19 @@ namespace network {
   class WebSocket : public Socket {
   public:
     WebSocket(int sock);
+#ifdef _WIN32
+    virtual ~WebSocket();
+#endif
 
     virtual char* getPeerAddress();
     virtual char* getPeerEndpoint();
 
     virtual bool cork(bool enable) { return true; }
+#ifdef _WIN32
+  private:
+    // Identity registered by the websocket thread; see internalsock_win32.h
+    char *identity;
+#endif
   };
 
   class TcpListener : public SocketListener {

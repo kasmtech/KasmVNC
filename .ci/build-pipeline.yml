@@ -302,6 +302,59 @@ build_portable_musl_arm64:
   resource_group: portable-musl-deps-arm64
   tags: [oci-fixed-arm]
 
+# Windows server (win/kasmvncserver) on GitLab.com hosted Windows runners:
+# Windows Server 2022, VS 2022 Build Tools, PowerShell shell, no image/services.
+# The runners are beta and have 2 vCPUs, so the job is non-blocking and caches
+# the vcpkg dependency builds. See .ci/windows-build.ps1.
+windows_x64_build:
+  stage: build
+  tags: [saas-windows-medium-amd64]
+  services: []
+  needs: [build_www]
+  timeout: 4h
+  retry:
+    max: 1
+    when: [runner_system_failure, api_failure, stuck_or_timeout_failure]
+  variables:
+    # The web client comes from the build_www artifact; no submodules needed.
+    GIT_SUBMODULE_STRATEGY: none
+  cache:
+    key:
+      prefix: vcpkg-windows-x64
+      files: [win/vcpkg.json]
+    paths: [.vcpkg-cache/]
+    when: always
+  script:
+    - tar -xzf output/www/kasm_www.tar.gz -C builder
+    - powershell -NoProfile -ExecutionPolicy Bypass -File .ci/windows-build.ps1
+  artifacts:
+    expire_in: 14 days
+    paths: [output/windows_x64/]
+  allow_failure: true
+  rules:
+    - when: on_success
+
+# Publish from a Linux runner so S3 credentials stay off the hosted Windows VM.
+windows_x64_upload:
+  stage: run_test
+  image: $DEBIAN_STABLE_IMAGE
+  services: []
+  tags: [oci-fixed-amd]
+  needs:
+    - job: windows_x64_build
+      artifacts: true
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+  before_script:
+    - . .ci/helpers.sh
+  script:
+    - upload_windows_package
+  artifacts:
+    paths: [output/uploaded_s3_paths/]
+  allow_failure: true
+  rules:
+    - when: on_success
+
 .test_portable:
   stage: run_test
   timeout: 40m

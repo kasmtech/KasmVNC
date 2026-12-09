@@ -23,6 +23,9 @@
 #include <sys/time.h>
 #include <sys/types.h>
 #include "websocket.h"
+#ifdef _WIN32
+#include "internalsock_win32.h"
+#endif
 
 /*
 char USAGE[] = "Usage: [options] " \
@@ -212,6 +215,37 @@ static void do_proxy(ws_ctx_t *ws_ctx, int target) {
 
 void proxy_handler(ws_ctx_t *ws_ctx) {
 
+#ifdef _WIN32
+    {
+        // See internalsock_win32.h: the identity is registered in-process
+        // rather than encoded in an abstract socket name.
+        struct timeval tv;
+        gettimeofday(&tv, NULL);
+
+        char identity[256];
+        const int id_len = snprintf(identity, sizeof(identity), "%s@%s_%lu.%lu", ws_ctx->user, ws_ctx->ip,
+                                    (unsigned long) tv.tv_sec, (unsigned long) tv.tv_usec);
+        if (id_len < 0 || id_len >= (int) sizeof(identity)) {
+            wserr("username + client address too long for internal identity (%d), dropping connection\n", id_len);
+            return;
+        }
+
+        handler_msg("connecting to VNC target\n");
+
+        const int wsock = kasm_internal_connect(identity);
+        if (wsock < 0) {
+            wserr("Could not connect to target: error %d\n", WSAGetLastError());
+            return;
+        }
+
+        do_proxy(ws_ctx, wsock);
+
+        shutdown(wsock, SD_BOTH);
+        closesocket(wsock);
+        return;
+    }
+#else
+
     char sockname[32];
     sprintf(sockname, ".KasmVNCSock%u", getpid());
 
@@ -263,6 +297,7 @@ void proxy_handler(ws_ctx_t *ws_ctx) {
 
     shutdown(tsock, SHUT_RDWR);
     close(tsock);
+#endif // _WIN32
 }
 
 #if 0

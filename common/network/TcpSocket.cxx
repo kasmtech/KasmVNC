@@ -46,6 +46,9 @@
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include "websocket.h"
+#ifdef _WIN32
+#include "internalsock_win32.h"
+#endif
 
 #include <network/GetAPI.h>
 #include <network/TcpSocket.h>
@@ -125,6 +128,23 @@ int network::getSockPort(int sock)
   }
 }
 
+#ifdef _WIN32
+WebSocket::WebSocket(int sock) : Socket(sock)
+{
+  identity = kasm_internal_take_identity(sock);
+  if (!identity)
+    vlog.error("internal connection without a registered identity");
+}
+
+WebSocket::~WebSocket()
+{
+  free(identity);
+}
+
+char* WebSocket::getPeerAddress() {
+  return rfb::strDup(identity ? identity : "websocket");
+}
+#else
 WebSocket::WebSocket(int sock) : Socket(sock)
 {
 }
@@ -138,6 +158,7 @@ char* WebSocket::getPeerAddress() {
   }
   return rfb::strDup(addr.sun_path + 1);
 }
+#endif
 
 char* WebSocket::getPeerEndpoint() {
   char buf[1024];
@@ -435,7 +456,7 @@ int TcpListener::getMyPort() {
   return getSockPort(getFd());
 }
 
-extern settings_t settings;
+extern "C" settings_t settings; // defined in websocket.c
 
 static uint8_t *screenshotCb(void *messager, uint16_t w, uint16_t h, const uint8_t q,
                              const uint8_t dedup, uint32_t *len)
@@ -658,6 +679,11 @@ WebsocketListener::WebsocketListener(const struct sockaddr *listenaddr,
   //
   // External TCP socket now created. Create the internal ones
   //
+#ifdef _WIN32
+  internalSocket = kasm_internal_listen();
+  if (internalSocket < 0)
+    throw SocketException("failed to create internal socket", errorNumber);
+#else
   internalSocket = socket(AF_UNIX, SOCK_STREAM, 0);
 
   char sockname[32];
@@ -672,6 +698,7 @@ WebsocketListener::WebsocketListener(const struct sockaddr *listenaddr,
            sizeof(sa_family_t) + strlen(sockname))) {
     throw SocketException("failed to bind socket", errorNumber);
   }
+#endif
 
   listen(internalSocket);
 
