@@ -120,6 +120,33 @@ namespace {
   }
 
   bool keyIsDown(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
+
+  // Whether vk with the given Shift and CapsLock state types exactly ucs
+  // on this layout. Flag 4 keeps ToUnicodeEx from touching the system
+  // keyboard state (dead keys).
+  bool typesChar(BYTE vk, bool shift, bool caps, uint32_t ucs, HKL layout)
+  {
+    BYTE state[256] = {};
+    if (shift)
+      state[VK_SHIFT] = state[VK_LSHIFT] = 0x80;
+    if (caps)
+      state[VK_CAPITAL] = 0x01;
+    WCHAR out[4];
+    UINT scan = MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC, layout);
+    int n = ToUnicodeEx(vk, scan, state, out, 4, 4, layout);
+    return n == 1 && out[0] == ucs;
+  }
+
+  // The Shift state that types ucs with vk while the host's CapsLock is
+  // on. VkKeyScanEx assumes CapsLock off; with it on, letters (and other
+  // keys the layout marks as CapsLock-affected) need the opposite Shift.
+  bool shiftForCapsLock(BYTE vk, bool wantShift, uint32_t ucs, HKL layout)
+  {
+    if (!typesChar(vk, wantShift, true, ucs, layout) &&
+        typesChar(vk, !wantShift, true, ucs, layout))
+      return !wantShift;
+    return wantShift;
+  }
 }
 
 WinInput::WinInput()
@@ -240,6 +267,10 @@ void WinInput::keyEvent(uint32_t keysym, uint32_t keycode, bool down)
     if (haveVk && (simple || shortcut) && !(needsAltGr && !shortcut)) {
       BYTE vkc = LOBYTE(s);
       bool wantShift = (mods & 1) != 0;
+      // The client sends the final character: type it as is, whatever
+      // the host's CapsLock says, rather than toggling CapsLock.
+      if (!shortcut && (GetKeyState(VK_CAPITAL) & 1))
+        wantShift = shiftForCapsLock(vkc, wantShift, ucs, layout);
       bool shiftDown = keyIsDown(VK_SHIFT);
       std::vector<INPUT> seq;
       if (!shortcut && wantShift != shiftDown) {

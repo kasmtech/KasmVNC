@@ -308,6 +308,10 @@ void WinDesktop::run()
       if (timeout > 0 && (unsigned)timeout < wait)
         wait = timeout;
       captureOnce(wait);
+      // Capture (wait plus frame copy) and the encode in checkTimeouts()
+      // each take tens of milliseconds under load. Read input between
+      // them too, so key and pointer events do not queue behind both.
+      pollSockets(0);
     }
   }
   vlog.info("Event loop stopped");

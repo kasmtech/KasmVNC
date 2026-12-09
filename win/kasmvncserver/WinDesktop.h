@@ -57,6 +57,9 @@ namespace kasmwin {
     void handleClipboardAnnounceBinary(const unsigned num,
                                        const char mimes[][32]) override;
     void clearLocalClipboards() override;
+    // WinInput types the client's keysym whatever the host lock state, so
+    // the server must not toggle the host's CapsLock/NumLock (and LEDs).
+    bool syncLockKeys() const override { return false; }
 
     // InputHandler
     void keyEvent(rdr::U32 keysym, rdr::U32 keycode, bool down) override;
