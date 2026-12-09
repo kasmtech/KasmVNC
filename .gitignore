@@ -12,6 +12,7 @@ CMakeCache.txt
 !/cmake/StaticFFmpeg.cmake
 !/cmake/StaticRuntime.cmake
 !/cmake/StaticDesktop.cmake
+!/cmake/Windows.cmake
 !/win/triplets/*.cmake
 Makefile
 Makefile.in
