@@ -3196,6 +3196,16 @@ sub  DefineConfigSettings {
           type => KasmVNC::ConfigKey::BOOLEAN
         })
     }),
+    # Windows server (kasmvncserver.exe) only. Validated so a shared
+    # kasmvnc.yaml stays consistent, but never passed to Xvnc.
+    KasmVNC::ConfigSetting->new({
+        configKey => KasmVNC::ConfigKey->new({
+          name => "windows.session_mode",
+          validator => KasmVNC::EnumValidator->new({
+            allowedValues => [qw(console virtual_display multi_session)]
+          })
+        })
+    }),
     KasmVNC::ConfigSetting->new({
         configKey => KasmVNC::ConfigKey->new({
           name => "network.udp.turn_server",

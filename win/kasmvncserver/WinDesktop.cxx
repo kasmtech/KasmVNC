@@ -33,8 +33,9 @@ static const rfb::PixelFormat bgrx(32, 24, false, true, 255, 255, 255,
 
 WinDesktop::WinDesktop(std::list<SocketListener*> listeners_,
                        const char* name, int outputIndex_,
+                       SessionMode mode,
                        const rfb::video_encoders::EncoderProbe& probe)
-  : server(NULL), listeners(listeners_), pf(bgrx),
+  : sessionMode(mode), server(NULL), listeners(listeners_), pf(bgrx),
     outputIndex(outputIndex_), captureOpen(false), running(false),
     stopRequested(false), lastCaptureRetry(0),
     clipboard(rfb::Server::DLP_Clip_Types), lastLeds(rfb::ledUnknown),
@@ -348,6 +349,15 @@ void WinDesktop::stop()
 unsigned int WinDesktop::setScreenLayout(int fb_width, int fb_height,
                                          const rfb::ScreenSet& layout)
 {
+  // The session mode decides whether clients may resize. On the console
+  // the monitor belongs to the local user: never change its mode. The
+  // client is told the resize is prohibited and keeps the current size.
+  if (!sessionModeAllowsResize(sessionMode)) {
+    vlog.debug("Refusing %dx%d: %s mode never changes the display mode",
+               fb_width, fb_height, sessionModeName(sessionMode));
+    return rfb::resultProhibited;
+  }
+
   if (layout.num_screens() != 1)
     return rfb::resultInvalid;
 

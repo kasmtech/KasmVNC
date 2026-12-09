@@ -4,6 +4,10 @@ const std::vector<Option> &options() {
         {"geometry",
          {{"desktop.resolution.width", "INT", "", "", {}}, {"desktop.resolution.height", "INT", "", "", {}}}                               },
         {"AcceptSetDesktopSize",           {{"desktop.allow_resize", "BOOLEAN", "", "", {}}}                                               },
+        // Windows server only; validated everywhere, passed on only when
+        // Context::windowsServer is set (see windowsOnlyOptions).
+        {"SessionMode",
+         {{"windows.session_mode", "ANY", "", "", {"console", "virtual_display", "multi_session"}}}                                        },
         {"depth",                          {{"desktop.pixel_depth", "ANY", "", "", {"16", "24", "32"}}}                                    },
         {"noWebsocket",                    {{"network.protocol", "ANY", "", "", {"http", "vnc"}}}                                          },
         {"websocketPort",                  {{"network.websocket_port", "ANY", "^(auto|\\d+)$", "must be one a number or 'auto'", {}}}      },
