@@ -60,9 +60,6 @@ namespace rfb {
       static const unsigned int pollTimerId;
       Rect screenRect;
       int pollInterval;
-      int pollNextY;
-      int pollIncrementY;
-      bool pollNextStrip;
 
       // - Handle back to the owning SDisplay, and to the UpdateTracker to flush to
       SDisplay* display;

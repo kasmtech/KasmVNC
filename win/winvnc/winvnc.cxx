@@ -238,8 +238,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prevInst, char* cmdLine, int cmdSho
   int result = 0;
 
   try {
-    // - Initialise the available loggers
-    //freopen("\\\\drupe\\tjr\\WinVNC4.log","ab",stderr);
 #ifdef _DEBUG
     AllocConsole();
 	freopen("CONIN$", "rb", stdin);
@@ -247,14 +245,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prevInst, char* cmdLine, int cmdSho
 	freopen("CONOUT$", "wb", stderr);
     setbuf(stderr, 0);
 	initStdIOLoggers();
-	initFileLogger("C:\\temp\\WinVNC4.log");
 	logParams.setParam("*:stderr:100");
-#else
-    initFileLogger("C:\\temp\\WinVNC4.log");
-	logParams.setParam("*:stderr:0");
 #endif
-    rfb::win32::initEventLogLogger(VNCServerService::Name);
-
 	Configuration::enableServerParams();
 
     // - By default, just log errors to stderr

@@ -69,6 +69,11 @@ namespace rfb {
       virtual void keyEvent(rdr::U32 keysym, rdr::U32 keycode, bool down);
       virtual void clientCutText(const char* str, int len);
 
+      //
+      DeviceFrameBuffer* getFrameBuffer() const {
+          return pb;
+      }
+
       // -=- Clipboard
       
       virtual void notifyClipboardChanged(const char* text, int len);
