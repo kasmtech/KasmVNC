@@ -167,5 +167,16 @@ server:
     inactive_user_session_timeout: never
   allow_environment_variables_to_override_config_settings: false
 
+# Windows server (kasmvncserver.exe) only. The Linux launchers validate these
+# keys and otherwise ignore them, so a kasmvnc.yaml can be shared.
+# windows:
+#   # How the Windows server provides the desktop. Command line: -SessionMode.
+#   #   console          Share the physical console session (default). Clients
+#   #                    cannot resize it: the server never changes the
+#   #                    monitor's resolution.
+#   #   virtual_display  Virtual display driver (not implemented yet).
+#   #   multi_session    Per-user sessions (not implemented yet).
+#   session_mode: console
+
 command_line:
   prompt: true

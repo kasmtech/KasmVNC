@@ -86,6 +86,12 @@ static BoolParameter localhostOnly("localhost",
 static StringParameter desktopName("desktop", "Name of VNC desktop", "");
 static IntParameter outputIndex("Output",
                                 "Index of the monitor to share (0 = first)", 0);
+static StringParameter sessionModeParam("SessionMode",
+                                        "How the desktop is provided: console "
+                                        "(share the physical console session), "
+                                        "virtual_display or multi_session "
+                                        "(not implemented yet)",
+                                        "console");
 
 extern StringParameter httpDir;
 
@@ -271,6 +277,7 @@ static bool yamlArgs(const std::vector<std::string>& cli,
     gethostname(host, sizeof(host));
     launcher::Context ctx;
     ctx.display = 1;
+    ctx.windowsServer = true;
     ctx.desktop = std::string(host) + " (" + envOr("USERNAME", "user") + ")";
     ctx.turnCredentialFile =
       (fs::path(envOr("USERPROFILE", ".")) / ".vnc" / "turn-credential").string();
@@ -394,6 +401,7 @@ static void usage(const char* prog)
 {
   fprintf(stderr,
           "Usage: %s [-config a.yaml,b.yaml | -noconfig] [-Output N] "
+          "[-SessionMode console] "
           "[-<param> <value> ...]\n\n"
           "Without -config, these files are read in order when present:\n"
           "  <install dir>\\kasmvnc_defaults.yaml, kasmvnc_windows.yaml\n"
@@ -445,6 +453,21 @@ int main(int argc, char** argv)
     fprintf(stderr, "Run %s -help for the parameter list.\n", argv[0]);
     return 1;
   }
+
+  // The command line bypasses the YAML validation, so check the mode here.
+  kasmwin::SessionMode sessionMode;
+  if (!kasmwin::parseSessionMode(sessionModeParam, sessionMode)) {
+    vlog.error("Invalid value %s for %s: must be console, virtual_display "
+               "or multi_session", (const char*)sessionModeParam,
+               sessionModeParam.getName());
+    return 1;
+  }
+  if (!kasmwin::sessionModeImplemented(sessionMode)) {
+    vlog.error("Session mode %s is not implemented yet; only console is "
+               "available", kasmwin::sessionModeName(sessionMode));
+    return 1;
+  }
+  vlog.info("Session mode: %s", kasmwin::sessionModeName(sessionMode));
 
   // Same checks Xvnc performs at extension init.
   if (!Server::DLP_ClipLog[0] ||
@@ -509,7 +532,8 @@ int main(int argc, char** argv)
       name = host;
     }
 
-    kasmwin::WinDesktop desktop(listeners, name.c_str(), outputIndex, probe);
+    kasmwin::WinDesktop desktop(listeners, name.c_str(), outputIndex,
+                                sessionMode, probe);
     g_desktop = &desktop;
     SetConsoleCtrlHandler(consoleHandler, TRUE);
     desktop.run();

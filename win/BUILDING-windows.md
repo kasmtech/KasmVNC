@@ -12,7 +12,7 @@ shared `common/` code.
 | X server framebuffer + damage      | DXGI Desktop Duplication: dirty rects, move rects become CopyRect; GDI polling fallback |
 | XTest / XInput injection           | `SendInput` (keyboard, mouse, wheel), `InjectTouchInput` |
 | X11 CLIPBOARD selection            | Win32 clipboard: text, HTML (`HTML Format`), PNG + DIB   |
-| RandR resize                       | `ChangeDisplaySettingsEx`, limited to modes the driver offers |
+| RandR resize                       | None in `console` session mode (the monitor keeps its resolution) |
 | `vncserver` (native launcher) YAML | Same `config.cxx`, linked into the server                |
 | `/dev/dri` VAAPI                   | Not available; NVENC and x264/x265 software encoders     |
 
@@ -136,6 +136,29 @@ Command line parameters use Xvnc syntax and override the YAML
 file list and `-noconfig` skips YAML entirely. `-Output N` selects the
 monitor to share.
 
+### Session mode
+
+`windows.session_mode` in the YAML (`-SessionMode` on the command line)
+selects how the server provides the desktop:
+
+| Value             | Meaning |
+|-------------------|---------|
+| `console`         | Default. Shares the physical console session: the real monitor and the desktop of whoever is logged in locally. |
+| `virtual_display` | A virtual display driver for headless use and any size. Not implemented yet. |
+| `multi_session`   | RDS-style per-user sessions. Not implemented yet. |
+
+The two future values pass validation but stop the server at startup with a
+"not implemented yet" error.
+
+In `console` mode the server never changes the monitor's resolution. It
+refuses every client resize request with "prohibited". A browser set to
+*Remote Resizing* then stops asking and shows the desktop as with scaling
+*None*. Pick *Local Scaling* to fit the desktop into the browser window.
+
+The key lives in its own `windows` section, so a `kasmvnc.yaml` shared with
+Linux machines stays valid. Both Linux launchers check its value and
+otherwise ignore it.
+
 The default certificate path is `%LOCALAPPDATA%\KasmVNC\self.pem`. If it does
 not exist, a self-signed certificate is created there on first start. Replace
 it with a real certificate for anything beyond testing.
@@ -168,7 +191,7 @@ keep the `.pdb` files from `build-win\win` to read the dumps.
   capturer black frames.
 - The Linux unix-socket relays (printer, FIDO2, SSH agent, smart card) are not
   available. The browser's requests to subscribe to them are refused.
-- Resizing is limited to modes the display driver lists. Virtual display
-  drivers usually offer many.
+- No remote resizing: `console`, the only session mode so far, keeps the
+  monitor's own resolution (see [Session mode](#session-mode)).
 - Hardware encoding is NVIDIA-only (NVENC). Intel QSV and AMD AMF are not
   wired up yet.

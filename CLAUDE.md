@@ -494,7 +494,7 @@ WebRTC/UDP, DLP, watermarking, stats API) and the same YAML launcher code
 | X framebuffer + damage | `DxgiCapture` — DXGI Desktop Duplication, GDI polling fallback |
 | XTest input | `WinInput` — `SendInput`, `InjectTouchInput` |
 | X11 clipboard | `WinClipboard` — text, HTML, PNG/DIB |
-| RandR resize | `WinDesktop` — `ChangeDisplaySettingsEx` (driver modes only) |
+| RandR resize | `WinDesktop` — refused in `console` session mode (`SessionMode.h`) |
 | `vncserver` / native launcher | `main.cxx` — YAML layers, cert, passwd, crash handler |
 
 Shared code still carries `_WIN32` branches (sockets are not CRT fds, `long` is

@@ -44,6 +44,7 @@ namespace launcher {
         std::vector<Key> keys;
     };
     const std::vector<Option> &options();
+    const std::set<std::string> &windowsOnlyOptions();
     std::string interpolate(std::string text);
     std::string join(const std::vector<std::string> &strings, const std::string &separator);
     std::string boolean(std::string value);
@@ -60,6 +61,10 @@ namespace launcher {
         std::string geometry, fontPath, authority, desktop;
         int display = 1;
         std::string turnCredentialFile;
+        // Set by kasmvncserver.exe. Options in windowsOnlyOptions() are
+        // validated on every platform but turned into arguments only for
+        // the Windows server; Xvnc does not know them.
+        bool windowsServer = false;
     };
     enum class ArgumentKind { OptionName, Value, PassThrough };
     struct Argument {

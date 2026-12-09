@@ -14,3 +14,15 @@ server:
   http:
     # The web client is installed in a www folder next to kasmvncserver.exe.
     httpd_directory: ${KASMVNC_INSTALL_DIR}/www
+
+windows:
+  # How the desktop is provided (command line: -SessionMode).
+  #   console          Share the physical console session: the real monitor
+  #                    and the desktop of whoever is logged in locally.
+  #                    Clients cannot resize it; the server never changes the
+  #                    monitor's resolution, and the browser shows the
+  #                    desktop at its own size.
+  #   virtual_display  Virtual display driver, resizable (not implemented yet).
+  #   multi_session    Per-user sessions (not implemented yet).
+  # The last two are accepted by validation but stop the server at startup.
+  session_mode: console

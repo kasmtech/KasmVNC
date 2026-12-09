@@ -22,6 +22,10 @@ extern char **environ;
 namespace launcher {
 #include "settings.inc"
 #include "timezone-links.inc"
+    const std::set<std::string> &windowsOnlyOptions() {
+        static const std::set<std::string> names{"SessionMode"};
+        return names;
+    }
     namespace {
         constexpr std::size_t maxConfigBytes = 4 * 1024 * 1024;
         constexpr const char *envGate = "server.allow_environment_variables_to_override_config_settings";
@@ -257,15 +261,18 @@ namespace launcher {
                 break;
             }
             case Key::Rule::OptionKeys: {
+                // Windows-only settings are read once at startup and are
+                // not Xvnc parameters, so clients can never override them.
                 bool found = false;
                 for (const auto &option: options())
                     for (const auto &key: option.keys)
-                        found |= key.name == value;
+                        found |= key.name == value && !windowsOnlyOptions().contains(option.name);
                 if (!found) {
                     std::vector<std::string> names;
                     for (const auto &option: options())
                         for (const auto &key: option.keys)
-                            names.push_back(key.name);
+                            if (!windowsOnlyOptions().contains(option.name))
+                                names.push_back(key.name);
                     return "must be one of [" + join(names, ", ") + "]";
                 }
                 break;
@@ -638,6 +645,10 @@ namespace launcher {
             const auto &name = option.name;
             if (supplied.contains("-" + name))
                 continue;
+            // A shared kasmvnc.yaml may carry Windows settings; Xvnc would
+            // reject them as unknown parameters.
+            if (!context.windowsServer && windowsOnlyOptions().contains(name))
+                continue;
             if (c.get("network.protocol").present() && protocol != "http" && name != "noWebsocket" && name != "auth" &&
                 name != "desktop" && name != "fp" && name != "geometry")
                 continue;
@@ -653,6 +664,8 @@ namespace launcher {
             if (!present)
                 continue;
             if (name == "noWebsocket" && protocol != "vnc")
+                continue;
+            if (name == "SessionMode" && v.empty())
                 continue;
             if (name == "AlwaysShared" && v != "shared")
                 continue;

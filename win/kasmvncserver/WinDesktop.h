@@ -27,6 +27,7 @@
 #include <rfb/ScreenSet.h>
 
 #include "DxgiCapture.h"
+#include "SessionMode.h"
 #include "WinClipboard.h"
 #include "WinInput.h"
 
@@ -41,7 +42,7 @@ namespace kasmwin {
   class WinDesktop : public rfb::SDesktop {
   public:
     WinDesktop(std::list<network::SocketListener*> listeners,
-               const char* name, int outputIndex,
+               const char* name, int outputIndex, SessionMode mode,
                const rfb::video_encoders::EncoderProbe& probe);
     virtual ~WinDesktop();
 
@@ -73,6 +74,9 @@ namespace kasmwin {
     void touchEvent(int x, int y, int type, uint32_t id) override;
 
   private:
+    // Decides, among other things, whether clients may resize.
+    const SessionMode sessionMode;
+
     bool openCapture();
     void resizeFramebuffer(int w, int h);
     rfb::ScreenSet computeLayout() const;
