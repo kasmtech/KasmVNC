@@ -1173,30 +1173,36 @@ void VNCSConnectionST::setDesktopSize(int fb_width, int fb_height,
 
   // Don't bother the desktop with an invalid configuration
   if (!layout.validate(fb_width, fb_height)) {
-    writer()->writeExtendedDesktopSize(reasonClient, resultInvalid,
-                                       fb_width, fb_height, layout);
-    return;
+    result = resultInvalid;
+    goto reportcurrent;
   }
 
   // FIXME: the desktop will call back to VNCServerST and an extra set
   // of ExtendedDesktopSize messages will be sent. This is okay
   // protocol-wise, but unnecessary.
   result = server->desktop->setScreenLayout(fb_width, fb_height, layout);
+  if (result != resultSuccess)
+    goto reportcurrent;
 
   writer()->writeExtendedDesktopSize(reasonClient, result,
                                      fb_width, fb_height, layout);
 
   // Only notify other clients on success
-  if (result == resultSuccess) {
-    if (server->screenLayout != layout)
-        throw Exception("Desktop configured a different screen layout than requested");
-    server->notifyScreenLayoutChange(this);
-  }
+  if (server->screenLayout != layout)
+      throw Exception("Desktop configured a different screen layout than requested");
+  server->notifyScreenLayoutChange(this);
 
   return;
 
   justnotify:
-  writer()->writeExtendedDesktopSize(reasonClient, resultProhibited,
+  result = resultProhibited;
+
+  // A refused request leaves the desktop as it was. Report that, not the
+  // request: the browser applies the size it receives to its screen model,
+  // so echoing a rejected size would put it out of step with the
+  // framebuffer.
+  reportcurrent:
+  writer()->writeExtendedDesktopSize(reasonClient, result,
                                      server->pb->getRect().width(),
                                      server->pb->getRect().height(),
                                      server->screenLayout);
