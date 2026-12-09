@@ -304,26 +304,23 @@ build_portable_musl_arm64:
 
 # Windows server (win/kasmvncserver) on GitLab.com hosted Windows runners:
 # Windows Server 2022, VS 2022 Build Tools, PowerShell shell, no image/services.
-# The runners are beta and have 2 vCPUs, so the job is non-blocking and caches
-# the vcpkg dependency builds. See .ci/windows-build.ps1.
+# The runners are beta, have 2 vCPUs and stop jobs after 2 hours, so the job is
+# non-blocking. vcpkg caches each dependency in the project package registry as
+# soon as it is built (not GitLab's job cache, which a timed-out job loses), so
+# a cold cache fills over the retries instead of starting over each time.
+# vcpkg_cache_prune removes stale entries. See .ci/windows-build.ps1.
 windows_x64_build:
   stage: build
   tags: [saas-windows-medium-amd64]
   services: []
   needs: [build_www]
-  timeout: 4h
+  timeout: 2h
   retry:
-    max: 1
+    max: 2
     when: [runner_system_failure, api_failure, stuck_or_timeout_failure]
   variables:
     # The web client comes from the build_www artifact; no submodules needed.
     GIT_SUBMODULE_STRATEGY: none
-  cache:
-    key:
-      prefix: vcpkg-windows-x64
-      files: [win/vcpkg.json]
-    paths: [.vcpkg-cache/]
-    when: always
   script:
     - tar -xzf output/www/kasm_www.tar.gz -C builder
     - powershell -NoProfile -ExecutionPolicy Bypass -File .ci/windows-build.ps1
@@ -354,6 +351,29 @@ windows_x64_upload:
   allow_failure: true
   rules:
     - when: on_success
+
+# Delete Windows vcpkg cache packages unused for VCPKG_CACHE_MAX_AGE_DAYS.
+# Runs on default-branch pipelines (including scheduled ones) once the
+# protected, masked VCPKG_CACHE_PRUNE_TOKEN variable exists: a project access
+# token with the api scope and a role allowed to delete packages.
+vcpkg_cache_prune:
+  stage: build
+  image: $DEBIAN_STABLE_IMAGE
+  services: []
+  tags: [oci-fixed-amd]
+  needs: []
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+    VCPKG_CACHE_MAX_AGE_DAYS: "30"
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates
+  script:
+    - python3 .ci/prune-vcpkg-cache.py
+  timeout: 15m
+  retry: 0
+  allow_failure: true
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $VCPKG_CACHE_PRUNE_TOKEN'
 
 .test_portable:
   stage: run_test

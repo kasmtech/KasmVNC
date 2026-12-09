@@ -72,12 +72,36 @@ of the symbols and SHA-256 files:
 powershell -NoProfile -ExecutionPolicy Bypass -File .ci/windows-build.ps1 -WwwDir path\to\kasmweb\dist
 ```
 
+The script builds the dependencies with the release-only `x64-windows-release`
+triplet from `win/triplets/` (`-Triplet` overrides it). The server is
+RelWithDebInfo, so the debug builds the default `x64-windows` triplet adds are
+never used, and skipping them roughly halves a cold dependency build. Locally,
+compiled dependencies are cached in `.vcpkg-cache/`.
+
 In GitLab CI, `windows_x64_build` runs this on the GitLab.com hosted Windows
-runners (`saas-windows-medium-amd64`), with the web client taken from the
-`build_www` artifact. The compiled vcpkg dependencies are cached in
-`.vcpkg-cache/`, keyed on `win/vcpkg.json`, so expect the first pipeline after a
-dependency change to take much longer. `windows_x64_upload` then publishes the
-zips to S3 from a Linux runner, named like the Linux branch packages:
+runners (`saas-windows-medium-amd64`: 2 vCPUs, 2-hour limit), with the web
+client taken from the `build_www` artifact. There the script caches in the
+project's package registry (Deploy > Package registry), authenticated with
+`CI_JOB_TOKEN`:
+
+- `vcpkg-bin-<port>`, version = vcpkg's ABI hash: one compiled port. The hash
+  covers the port, its version, triplet, compiler and dependencies, so every
+  branch reuses identical builds and adds only what differs.
+- `vcpkg-assets`, version = the first 12 characters of the vcpkg baseline:
+  source and tool downloads, so slow upstream mirrors are hit once.
+
+vcpkg uploads each port as soon as it is built, so a job that hits the time
+limit still saves its progress: with an empty cache (new dependency, vcpkg
+baseline or runner compiler) the job's timeout retries resume where the last
+attempt stopped. `vcpkg_cache_prune` (`.ci/prune-vcpkg-cache.py`) deletes cache
+packages that were neither created nor downloaded within
+`VCPKG_CACHE_MAX_AGE_DAYS` (30). It runs on default-branch pipelines, including
+scheduled ones, once a maintainer adds `VCPKG_CACHE_PRUNE_TOKEN` as a
+protected, masked CI/CD variable: a project access token with the `api` scope
+and a role that can delete packages.
+
+`windows_x64_upload` then publishes the zips to S3 from a Linux runner, named
+like the Linux branch packages:
 `kasmvncserver_windows_<version>_<branch>_<sha>_x64.zip`. Both jobs are
 non-blocking while the hosted Windows runners are in beta.
 

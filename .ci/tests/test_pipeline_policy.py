@@ -58,6 +58,32 @@ class PipelinePolicy(unittest.TestCase):
         # The index page lists the Windows package only if its paths are artifacts.
         self.assertIn('output/uploaded_s3_paths/', upload['artifacts']['paths'])
 
+    def test_windows_dependency_cache_survives_timeouts_and_is_pruned(self):
+        ci = yaml.safe_load((ROOT / '.ci/build-pipeline.yml').read_text())
+        build = ci['windows_x64_build']
+        # The job cache is lost when a job times out; vcpkg uploads each port
+        # to the package registry instead, so retries resume a cold cache.
+        self.assertNotIn('cache', build)
+        self.assertIn('stuck_or_timeout_failure', build['retry']['when'])
+        self.assertEqual(build['retry']['max'], 2)
+        script = (ROOT / '.ci/windows-build.ps1').read_text()
+        self.assertIn('/projects/$env:CI_PROJECT_ID/packages/generic"', script)
+        self.assertIn('$packages/vcpkg-bin-{name}/{sha}/{triplet}.zip', script)
+        self.assertIn('JOB-TOKEN: $env:CI_JOB_TOKEN', script)
+        self.assertIn("$Triplet = 'x64-windows-release'", script)
+        triplet = (ROOT / 'win/triplets/x64-windows-release.cmake').read_text()
+        self.assertIn('set(VCPKG_BUILD_TYPE release)', triplet)
+
+        prune = ci['vcpkg_cache_prune']
+        self.assertEqual(prune['tags'], ['oci-fixed-amd'])
+        self.assertEqual(prune['needs'], [])
+        self.assertTrue(prune['allow_failure'])
+        self.assertEqual(prune['script'], ['python3 .ci/prune-vcpkg-cache.py'])
+        # Deleting needs a stronger token than CI_JOB_TOKEN, so only the
+        # default branch (where it can be a protected variable) runs it.
+        self.assertEqual(prune['rules'], [
+            {'if': '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $VCPKG_CACHE_PRUNE_TOKEN'}])
+
     def test_standard_requires_manual_action_and_is_nonblocking(self):
         ci = yaml.safe_load((ROOT / '.ci/build-pipeline.yml').read_text())
         self.assertEqual(ci['functional_test_standard']['rules'], [

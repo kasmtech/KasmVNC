@@ -6,7 +6,8 @@
   Used by the windows_x64_build CI job on GitLab.com hosted Windows runners
   and runnable locally from PowerShell. Steps:
     1. Enter a Visual Studio x64 developer environment (VS 2022 or newer).
-    2. Fetch vcpkg at the builtin-baseline pinned in win/vcpkg.json.
+    2. Fetch vcpkg at the builtin-baseline pinned in win/vcpkg.json and
+       select its binary and download caches (see Set-VcpkgCaches).
     3. Configure, build and install with CMake + Ninja.
     4. Smoke-check the installed server and zip it with its symbols.
 
@@ -23,6 +24,10 @@
 
 .PARAMETER VcpkgRoot
   Existing vcpkg checkout to use instead of fetching the pinned baseline.
+
+.PARAMETER Triplet
+  vcpkg triplet for the dependencies. The default, from win/triplets, builds
+  release-only ports: a RelWithDebInfo server never links the debug half.
 #>
 [CmdletBinding()]
 param(
@@ -33,7 +38,8 @@ param(
   [string]$BuildDir = 'build-win-ci',
   [string]$VcpkgRoot = '',
   [string]$VcpkgCacheDir = '.vcpkg-cache',
-  [string]$NinjaVersion = '1.12.1'
+  [string]$NinjaVersion = '1.12.1',
+  [string]$Triplet = 'x64-windows-release'
 )
 
 Set-StrictMode -Version Latest
@@ -84,10 +90,14 @@ function Confirm-Ninja {
 
 # vcpkg checked out at exactly the manifest's builtin-baseline, so dependency
 # versions match local builds regardless of the runner's preinstalled vcpkg.
-function Get-PinnedVcpkg {
+function Get-VcpkgBaseline {
   $manifest = Get-Content (Join-Path $RepoRoot 'win\vcpkg.json') -Raw | ConvertFrom-Json
   $baseline = $manifest.'builtin-baseline'
   if ($baseline -notmatch '^[0-9a-f]{40}$') { throw "win/vcpkg.json has no valid builtin-baseline" }
+  return $baseline
+}
+
+function Get-PinnedVcpkg([string]$baseline) {
   $root = Join-Path $RepoRoot '.vcpkg'
   if (-not (Test-Path (Join-Path $root '.git'))) {
     Invoke-Native 'git' @('init', '--quiet', $root)
@@ -101,6 +111,30 @@ function Get-PinnedVcpkg {
   return $root
 }
 
+# In CI, cache in this project's GitLab generic package registry. vcpkg keys
+# each binary package by an ABI hash of its port, version, triplet, compiler
+# and dependencies, so any branch reuses an identical build and only uploads
+# what is missing. Each package is uploaded as soon as it is built, so a run
+# that hits the job time limit still keeps its progress for the next run.
+# .ci/prune-vcpkg-cache.py removes packages nobody has used recently.
+#   vcpkg-bin-<port>/<abi hash>/<triplet>.zip  compiled ports
+#   vcpkg-assets/<baseline>/<sha512>           source and tool downloads
+# CI_JOB_TOKEN is valid only while the job runs; vcpkg masks it in its logs.
+# Outside CI, a local folder is used instead.
+function Set-VcpkgCaches([string]$baseline) {
+  if ($env:CI_JOB_TOKEN -and $env:CI_API_V4_URL -and $env:CI_PROJECT_ID) {
+    $packages = "$env:CI_API_V4_URL/projects/$env:CI_PROJECT_ID/packages/generic"
+    $env:VCPKG_BINARY_SOURCES = "clear;http,$packages/vcpkg-bin-{name}/{sha}/{triplet}.zip,readwrite,JOB-TOKEN: $env:CI_JOB_TOKEN"
+    $env:X_VCPKG_ASSET_SOURCES = "clear;x-azurl,$packages/vcpkg-assets/$($baseline.Substring(0, 12)),job_token=$env:CI_JOB_TOKEN,readwrite"
+    Write-Log "vcpkg caches: $packages (vcpkg-bin-*, vcpkg-assets)"
+  }
+  else {
+    New-Item -ItemType Directory -Force -Path $VcpkgCacheDir | Out-Null
+    $env:VCPKG_BINARY_SOURCES = "clear;files,$((Resolve-Path $VcpkgCacheDir).Path),readwrite"
+    Write-Log "vcpkg cache: $VcpkgCacheDir"
+  }
+}
+
 try {
   Write-Log "repository: $RepoRoot"
   if (-not (Test-Path (Join-Path $WwwDir 'index.html'))) { throw "No built web client at $WwwDir (index.html missing)" }
@@ -108,13 +142,12 @@ try {
 
   Enter-VsDevEnvironment
   Confirm-Ninja
-  if (-not $VcpkgRoot) { $VcpkgRoot = Get-PinnedVcpkg }
+  $baseline = Get-VcpkgBaseline
+  if (-not $VcpkgRoot) { $VcpkgRoot = Get-PinnedVcpkg $baseline }
   $toolchain = Join-Path $VcpkgRoot 'scripts\buildsystems\vcpkg.cmake'
   if (-not (Test-Path $toolchain)) { throw "vcpkg toolchain not found at $toolchain" }
 
-  # Reuse compiled dependencies between pipelines (GitLab cache directory).
-  New-Item -ItemType Directory -Force -Path $VcpkgCacheDir | Out-Null
-  $env:VCPKG_BINARY_SOURCES = "clear;files,$((Resolve-Path $VcpkgCacheDir).Path),readwrite"
+  Set-VcpkgCaches $baseline
   $env:VCPKG_DISABLE_METRICS = '1'
 
   $installDir = Join-Path $BuildDir 'install'
@@ -123,7 +156,9 @@ try {
     '-DCMAKE_BUILD_TYPE=RelWithDebInfo',
     "-DCMAKE_TOOLCHAIN_FILE=$toolchain",
     "-DVCPKG_MANIFEST_DIR=$(Join-Path $RepoRoot 'win')",
-    '-DVCPKG_TARGET_TRIPLET=x64-windows',
+    "-DVCPKG_TARGET_TRIPLET=$Triplet",
+    "-DVCPKG_HOST_TRIPLET=$Triplet",
+    "-DVCPKG_OVERLAY_TRIPLETS=$(Join-Path $RepoRoot 'win\triplets')",
     '-DCMAKE_POLICY_VERSION_MINIMUM=3.5',
     "-DKASMVNC_WWW_DIR=$WwwDir")
   Invoke-Native 'cmake' @('--build', $BuildDir, '--target', 'kasmvncserver', 'kasmvncpasswd')
