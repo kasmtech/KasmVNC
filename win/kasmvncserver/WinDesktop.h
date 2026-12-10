@@ -39,6 +39,7 @@
 #include <rfb/ScreenSet.h>
 
 #include "DxgiCapture.h"
+#include "InputDesktop.h"
 #include "SessionMode.h"
 #include "VirtualDisplay.h"
 #include "WinClipboard.h"
@@ -52,16 +53,28 @@ namespace rfb {
 
 namespace kasmwin {
 
+  // The virtual_display parameters (-VirtualDisplaySize and friends), for
+  // the Windows service, which adds the first monitor at boot.
+  struct VirtualDisplaySettings {
+    std::string size, gpu;
+    unsigned watchdogMs;
+  };
+  VirtualDisplaySettings virtualDisplaySettings();
+  bool parseVirtualDisplaySize(const std::string& size, int& w, int& h);
+
   class WinDesktop : public rfb::SDesktop {
   public:
     WinDesktop(std::list<network::SocketListener*> listeners,
                const char* name, int outputIndex, SessionMode mode,
-               const rfb::video_encoders::EncoderProbe& probe);
+               const rfb::video_encoders::EncoderProbe& probe,
+               bool serviceWorker = false);
     virtual ~WinDesktop();
 
     // Runs until requestStop() (e.g. from a console control handler).
     void run();
     void requestStop() { stopRequested = true; }
+    // Where Ctrl+Alt+Del goes (see WinInput::setSasHandler).
+    void setSasHandler(std::function<bool()> h) { input.setSasHandler(std::move(h)); }
 
     // SDesktop
     void start(rfb::VNCServer* vs) override;
@@ -101,6 +114,9 @@ namespace kasmwin {
 
     // Decides, among other things, whether clients may resize.
     const SessionMode sessionMode;
+    // Started by the Windows service: the service owns the virtual
+    // monitors.
+    const bool serviceWorker;
 
     bool openOutput(Output& o);
     void closeOutputs();
@@ -112,6 +128,8 @@ namespace kasmwin {
     void captureOnce(unsigned timeoutMs);
     void applyCursor(const CaptureUpdate& u, Output& o);
     void drainWakeup();
+    void followInputDesktop();
+    void updateClipboardGate();
     unsigned frameIntervalMs() const;
 
     // virtual_display
@@ -137,8 +155,10 @@ namespace kasmwin {
     bool running;          // clients connected (between start and stop)
     std::atomic<bool> stopRequested;
 
+    InputDesktop inputDesktop;
     WinInput input;
     WinClipboard clipboard;
+    bool clipboardOn;      // the input desktop is the user's (Default)
     unsigned lastLeds;
     rfb::Point lastCursorPos;
     bool cursorVisible;

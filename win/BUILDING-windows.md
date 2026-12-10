@@ -144,10 +144,10 @@ selects how the server provides the desktop:
 | Value             | Meaning |
 |-------------------|---------|
 | `console`         | Default. Shares the physical console session: the real monitor and the desktop of whoever is logged in locally. |
-| `virtual_display` | A virtual display driver for headless use and any size. Not implemented yet; see [the driver research](docs/virtual-display/README.md). |
+| `virtual_display` | The Kasm Virtual Display driver: headless and resizable, one virtual monitor per client screen (browser window), placed where the client arranges them. While the server runs, the virtual monitors are the whole desktop and physical screens are off. The server must run as SYSTEM or an administrator in the console session; the [Windows service](#windows-service) does that. Settings are under `windows.virtual_display` (`size`, `gpu`, `watchdog_ms`). There is no fallback: if the driver cannot be opened, the server stops with an error. Background: [the driver research](docs/virtual-display/README.md). |
 | `multi_session`   | RDS-style per-user sessions. Not implemented yet. |
 
-The two future values pass validation but stop the server at startup with a
+`multi_session` passes validation but stops the server at startup with a
 "not implemented yet" error.
 
 In `console` mode the server never changes the monitor's resolution. It
@@ -168,18 +168,194 @@ the Linux launcher writes (`%LOCALAPPDATA%\KasmVNC\passwd`). As on Linux,
 access is controlled by the web login (BasicAuth).
 
 If the server crashes, it prints a stack trace to stderr and writes a minidump
-to `%LOCALAPPDATA%\KasmVNC\crash-<pid>.dmp`. Builds are `RelWithDebInfo`, so
-keep the `.pdb` files from `build-win\win` to read the dumps.
+to `%LOCALAPPDATA%\KasmVNC\crash-<pid>.dmp` (the service:
+`%ProgramData%\KasmVNC`). Builds are `RelWithDebInfo`, so keep the `.pdb`
+files from `build-win\win` to read the dumps.
+
+## Windows service
+
+Run as a service, the server starts at boot and shares the console with
+everything a user at the machine sees: the sign-in screen, the lock screen,
+Ctrl+Alt+Del and UAC prompts. It works in both session modes.
+
+### Install
+
+The service runs as SYSTEM, so its folder must be writable by SYSTEM and
+Administrators only. Copy `dist-win` to `C:\Program Files\KasmVNC`, then from
+an elevated prompt:
+
+```powershell
+& 'C:\Program Files\KasmVNC\kasmvncserver.exe' -InstallService
+```
+
+`-InstallService` refuses a folder that any other account can write to,
+because whoever could replace the exe or one of its DLLs would run code as
+SYSTEM. Install also creates `%ProgramData%\KasmVNC`. Then add a web login,
+write the settings, and start the service:
+
+```powershell
+& 'C:\Program Files\KasmVNC\kasmvncpasswd.exe' -u myuser -w "$env:ProgramData\KasmVNC\.kasmpasswd"
+```
+
+```powershell
+& 'C:\Program Files\KasmVNC\kasmvncserver.exe' -StartService
+```
+
+`-StopService`, `-UninstallService` and `sc.exe` work as usual. Uninstall leaves
+`%ProgramData%\KasmVNC` in place.
+
+The service takes no command line parameters. It reads the same YAML layers as
+the interactive server, without the per-user one:
+
+1. `kasmvnc_defaults.yaml` and `kasmvnc_windows.yaml` next to the executable
+2. `%ProgramData%\KasmVNC\kasmvnc.yaml`
+
+| File in `%ProgramData%\KasmVNC` | What |
+|-----------------------------------|------|
+| `kasmvnc.yaml` | settings, for example `windows.session_mode`, `network.websocket_port` |
+| `.kasmpasswd` | web logins (`${HOME}` is this folder for the service) |
+| `self.pem` | created on first start unless `network.ssl` names another certificate |
+| `passwd` | the fixed VncAuth placeholder, as for the interactive server |
+| `logs\service.log` | the service: start, stop, session changes, worker restarts, Ctrl+Alt+Del |
+| `logs\kasmvncserver.log` | the worker's server log; moved to `.log.1` at 10 MB |
+| `crash-<pid>.dmp` | minidumps |
+
+The folder gets a protected DACL with full control for SYSTEM and
+Administrators and nothing for other accounts. Its owner becomes
+Administrators, and any explicit entries below it are removed, at install and
+at every service start. This matters because `%ProgramData%` lets every user
+create folders. A user-run server then cannot read
+`%ProgramData%\KasmVNC\kasmvnc.yaml` and skips it.
+
+### How it works
+
+```
+SCM -> kasmvncserver.exe -RunAsService           session 0, LocalSystem
+         |  job object (kill on close)
+         +-> kasmvncserver.exe -ServiceWorker     console session, SYSTEM without privileges
+```
+
+Session 0 has no interactive desktop, so the service cannot capture anything
+itself. It starts a worker, the ordinary server, in the session that owns the
+physical console (`WTSGetActiveConsoleSessionId`). The worker uses a copy of the
+service's SYSTEM token with the session id set (`SetTokenInformation(TokenSessionId)`,
+`CreateProcessAsUser`) and starts on `winsta0\default`. Alternatives
+considered:
+
+- *The service captures from session 0.* This does not work: duplication and
+  `SendInput` need the console session's window station.
+- *A per-user server started at logon* (Run key, scheduled task). It cannot
+  see the sign-in screen or the secure desktop, and does not exist before
+  sign-in. That is the interactive mode.
+- *One worker per session*, as RDS does. Only the console session has a
+  display to share, and multi-session is out of scope.
+
+The worker's token keeps SYSTEM's identity, which it needs to open the
+Winlogon desktop and the display driver's control interface. Its privileges
+are removed (`CreateRestrictedToken(DISABLE_MAX_PRIVILEGE)`), so it has no
+SeDebug, SeTcb, SeLoadDriver or SeBackup. The service process itself keeps
+only SeTcb, SeAssignPrimaryToken, SeIncreaseQuota, SeImpersonate,
+SeCreateGlobal and SeChangeNotify, through
+`SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO`. Its command line carries only two
+inherited event handles. Nothing secret goes on a command line.
+
+**Console session changes.** The service listens for session change
+notifications and checks the console session every 2 s:
+
+| Event | What happens |
+|-------|--------------|
+| Boot | the worker starts in the sign-in session (session 1) |
+| Sign-in, lock, unlock | same session: the worker stays and follows the input desktop |
+| Sign-out | the session ends, and its worker with it; a worker starts in the new sign-in session |
+| Fast user switching, console disconnect/reconnect | the worker restarts in the session now on the console; with no console session (between sessions) none runs |
+
+A worker that exits within 10 s with an error is restarted after 2 s, then
+after delays that double up to 60 s. A worker that ran longer, or ended with
+its session, is restarted at once. Clients are disconnected when the worker
+restarts. kasmweb reconnects by itself.
+
+**Input desktop.** Windows switches the console's input between the
+`Default` desktop and `Winlogon` (sign-in, lock screen, Ctrl+Alt+Del, and the
+UAC prompt on the secure desktop). Duplication, GDI and `SendInput` only reach
+the desktop the calling thread is on. The worker's main thread does all
+three, and checks the input desktop before every capture round and every
+input event (`InputDesktop`, `OpenInputDesktop` + `SetThreadDesktop`). On a
+switch every capture is restarted through its recovery path. A server run by
+a user cannot open `Winlogon`. It keeps its desktop and capture shows the
+last frame until the user's desktop returns.
+
+**Clipboard.** It is shared only while `Default` has the input. On a secure
+desktop nothing is sent to clients, the client's clipboard is ignored, and
+the local clipboard is not cleared. Each session has its own window station
+and clipboard, and a worker only ever serves one session, so clipboards do
+not cross between users.
+
+**Ctrl+Alt+Del.** `SendInput` cannot produce a secure attention sequence.
+When the worker sees Delete with Ctrl and Alt down, it signals an event, and
+the service calls `SendSAS(FALSE)`. Windows accepts it only if the
+`SoftwareSASGeneration` policy allows services (1) or services and Ease of
+Access applications (3). The policy is "Disable or enable software Secure
+Attention Sequence" under Computer Configuration > Administrative Templates >
+Windows Components > Windows Logon Options. On editions without the Group
+Policy editor, set the registry value from an elevated prompt:
+
+```powershell
+reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System /v SoftwareSASGeneration /t REG_DWORD /d 1 /f
+```
+
+The installer does not change this policy. The service log says whether it
+is set.
+
+**virtual_display.** The service owns the virtual monitors. At start it opens
+the driver (creating its software device if needed), sets the render GPU, and
+adds monitor 0 at `VirtualDisplaySize`. That happens before anyone signs in, so
+the sign-in screen has a display. The service sends the heartbeat. Workers
+open the driver with *adopt*: they keep the monitors they find, lay them out
+(`SetDisplayConfig` works only in the console session), change them to the
+client's layout, and leave them when they exit. A worker restart therefore
+neither removes the monitor nor adds a second one. The next worker sizes
+monitor 0 back to `VirtualDisplaySize` until a client sends its layout. If the
+service stops, it removes the monitors. If it dies, the driver's watchdog
+removes them after `watchdog_ms`.
+
+### Remaining risks
+
+- The worker is SYSTEM on the user's desktop. A bug in the RFB, websocket or
+  encoder code reachable before authentication runs as SYSTEM, without
+  privileges but with SYSTEM's access to files and the registry.
+  Authentication (BasicAuth) protects everything after the handshake. Keep
+  the service off untrusted networks, use a real certificate, and give
+  `.kasmpasswd` strong passwords.
+- Anyone with a web login can see and use the sign-in screen and whatever
+  session is on the console, as someone at the physical keyboard could. Web
+  logins are not Windows accounts. Windows sign-in still needs a Windows
+  password.
+- Enabling `SoftwareSASGeneration` lets any service send Ctrl+Alt+Del.
+- The `www` folder and the YAML next to the executable are trusted. They
+  must stay in the admin-only install folder.
+- The service DACL is Windows' default for a new service, set explicitly:
+  only Administrators can start, stop or reconfigure it.
+
+### Recovery of lost capture
+
+DXGI reports `DXGI_ERROR_ACCESS_LOST` after mode changes, desktop switches,
+full-screen transitions and when an output moves to another adapter (for
+example a virtual monitor's render GPU changes). Capture then re-enumerates
+adapters and outputs with a fresh DXGI factory instead of duplicating the
+cached output again. Duplicating the cached output is what made the server
+loop about 60 times a second with no frames after a render GPU change. The
+first retry is immediate. Each further loss without a frame in between
+doubles the wait from 100 ms to at most 5 s (`RetryBackoff` in
+`ServicePolicy.h`). After three failed attempts for any reason other than
+access denied, capture falls back to GDI.
 
 ## Limitations
 
 - One monitor per server (pick it with `-Output`).
-- The server runs as the logged-in user. It cannot see the secure desktop
-  (UAC prompts, lock screen), and Windows blocks input into elevated windows
-  (UIPI). Ctrl+Alt+Del is sent through `SendSAS`, which only works when the
-  server runs as SYSTEM or the *Software Secure Attention Sequence* policy
-  allows it. A Windows service that launches the server into the active
-  session is future work.
+- Started by a user, the server runs as that user. It cannot see the secure
+  desktop (UAC prompts, lock screen), and Windows blocks input into elevated
+  windows (UIPI). Ctrl+Alt+Del does nothing. Use the
+  [Windows service](#windows-service) for all of these.
 - Capture uses DXGI Desktop Duplication. Where that is unavailable, the server
   falls back to GDI polling, which costs more CPU, and retries duplication
   every 30 seconds. Duplication can be unavailable in RDP sessions, with some

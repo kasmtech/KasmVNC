@@ -21,6 +21,8 @@
 #include <rfb/ledStates.h>
 #include <rfb/screenTypes.h>
 
+#include "ServicePolicy.h"
+
 using namespace kasmwin;
 using namespace network;
 
@@ -49,16 +51,41 @@ static rfb::IntParameter virtualDisplayWatchdog(
   "removes the virtual monitors (the server sends one every quarter of it)",
   5000, 1000, 60000);
 
+VirtualDisplaySettings kasmwin::virtualDisplaySettings()
+{
+  VirtualDisplaySettings v;
+  v.size = (const char*)virtualDisplaySize;
+  v.gpu = (const char*)virtualDisplayGpu;
+  v.watchdogMs = (unsigned)(int)virtualDisplayWatchdog;
+  return v;
+}
+
+bool kasmwin::parseVirtualDisplaySize(const std::string& size, int& w, int& h)
+{
+  char tail = 0;
+  return sscanf(size.c_str(), "%dx%d%c", &w, &h, &tail) == 2 &&
+         w >= (int)KVD_MIN_WIDTH && w <= (int)KVD_MAX_WIDTH &&
+         h >= (int)KVD_MIN_HEIGHT && h <= (int)KVD_MAX_HEIGHT;
+}
+
 WinDesktop::WinDesktop(std::list<SocketListener*> listeners_,
                        const char* name, int outputIndex_,
                        SessionMode mode,
-                       const rfb::video_encoders::EncoderProbe& probe)
-  : sessionMode(mode), server(NULL), listeners(listeners_), pf(bgrx),
+                       const rfb::video_encoders::EncoderProbe& probe,
+                       bool serviceWorker_)
+  : sessionMode(mode), serviceWorker(serviceWorker_), server(NULL),
+    listeners(listeners_), pf(bgrx),
     waitTurn(0), outputIndex(outputIndex_), running(false),
     stopRequested(false),
-    clipboard(rfb::Server::DLP_Clip_Types), lastLeds(rfb::ledUnknown),
-    cursorVisible(true)
+    clipboard(rfb::Server::DLP_Clip_Types), clipboardOn(true),
+    lastLeds(rfb::ledUnknown), cursorVisible(true)
 {
+  // Capture and input happen on this thread: put it on the desktop that
+  // has the input (the sign-in screen, when started by the service at
+  // boot).
+  inputDesktop.sync();
+  updateClipboardGate();
+
   // The framebuffer must exist before the server: clients get its size in
   // ServerInit.
   if (sessionMode == SessionMode::VirtualDisplay) {
@@ -199,21 +226,22 @@ void WinDesktop::resizeFramebuffer(int w, int h)
 void WinDesktop::initVirtualDisplay()
 {
   vdisplay.reset(new VirtualDisplay);
-  if (!vdisplay->open((unsigned)(int)virtualDisplayWatchdog))
+  // Under the service, the service owns the monitors and their heartbeat;
+  // this worker lays them out and adopts what is there.
+  if (!vdisplay->open((unsigned)(int)virtualDisplayWatchdog, serviceWorker))
     throw rdr::Exception("virtual_display: %s",
                          vdisplay->lastError().c_str());
 
+  // The service sets the render GPU before it adds the first monitor;
+  // setting it again here would move live monitors to another adapter.
   const char* gpu = virtualDisplayGpu;
-  if (gpu && *gpu && !vdisplay->setRenderAdapter(gpu))
+  if (!serviceWorker && gpu && *gpu && !vdisplay->setRenderAdapter(gpu))
     vlog.error("%s; keeping the driver's render GPU",
                vdisplay->lastError().c_str());
 
   int w = 0, h = 0;
-  char tail = 0;
   const char* size = virtualDisplaySize;
-  if (sscanf(size, "%dx%d%c", &w, &h, &tail) != 2 ||
-      w < (int)KVD_MIN_WIDTH || w > (int)KVD_MAX_WIDTH ||
-      h < (int)KVD_MIN_HEIGHT || h > (int)KVD_MAX_HEIGHT)
+  if (!parseVirtualDisplaySize(size, w, h))
     throw rdr::Exception("virtual_display: VirtualDisplaySize \"%s\" is not "
                          "WIDTHxHEIGHT within %ux%u..%ux%u", size,
                          KVD_MIN_WIDTH, KVD_MIN_HEIGHT, KVD_MAX_WIDTH,
@@ -315,6 +343,35 @@ unsigned int WinDesktop::setVirtualScreenLayout(int fb_width, int fb_height,
   if (!applyVirtualLayout(pb->width(), pb->height(), previous))
     vlog.error("Cannot restore the previous layout either");
   return rfb::resultInvalid;
+}
+
+///////////////////////////////////////////////////////////////////////////
+// Input desktop (sign-in screen, lock screen, Ctrl+Alt+Del, UAC prompt)
+
+void WinDesktop::followInputDesktop()
+{
+  if (!inputDesktop.sync())
+    return;
+  updateClipboardGate();
+  // Duplications belong to the desktop they were made on: recreate them
+  // through the capture's recovery path. Outputs that are closed are
+  // opened on the new desktop when they are next retried.
+  for (Output& o : outputs) {
+    if (o.open)
+      o.capture->restart();
+    o.cursorVisible = false;
+  }
+  if (server && running)
+    server->add_changed(pb->getRect());
+}
+
+void WinDesktop::updateClipboardGate()
+{
+  const bool on = clipboardAllowedOnDesktop(inputDesktop.name());
+  if (on != clipboardOn)
+    vlog.info("Clipboard sharing %s on desktop %s", on ? "resumed" : "paused",
+              inputDesktop.name().c_str());
+  clipboardOn = on;
 }
 
 unsigned WinDesktop::frameIntervalMs() const
@@ -551,7 +608,9 @@ void WinDesktop::run()
     // Sockets first, without blocking when there is capture work to do.
     pollSockets(running ? 0 : (timeout > 0 && timeout < 100 ? timeout : 100));
     drainWakeup();
-    clipboard.poll(server);
+    followInputDesktop();
+    if (clipboardOn)
+      clipboard.poll(server);
 
     unsigned leds = WinInput::ledState();
     if (leds != lastLeds) {
@@ -658,11 +717,19 @@ unsigned int WinDesktop::setScreenLayout(int fb_width, int fb_height,
 void WinDesktop::handleClipboardAnnounceBinary(const unsigned num,
                                                const char mimes[][32])
 {
+  followInputDesktop();
+  if (!clipboardOn) {
+    vlog.info("Ignoring the client's clipboard while desktop %s has the "
+              "input", inputDesktop.name().c_str());
+    return;
+  }
   clipboard.clientAnnounced(server, num, mimes);
 }
 
 void WinDesktop::clearLocalClipboards()
 {
+  if (!clipboardOn)
+    return;
   if (OpenClipboard(NULL)) {
     EmptyClipboard();
     CloseClipboard();
@@ -674,6 +741,9 @@ void WinDesktop::clearLocalClipboards()
 
 void WinDesktop::keyEvent(rdr::U32 keysym, rdr::U32 keycode, bool down)
 {
+  // SendInput reaches only the thread's desktop: follow a switch that
+  // capture has not noticed yet.
+  followInputDesktop();
   input.keyEvent(keysym, keycode, down);
 }
 
@@ -681,6 +751,7 @@ void WinDesktop::pointerEvent(const rfb::Point& pos, int buttonMask,
                               const bool skipClick, const bool skipRelease,
                               int scrollX, int scrollY)
 {
+  followInputDesktop();
   input.pointerEvent(pos, buttonMask, skipClick, skipRelease, scrollX, scrollY);
 }
 
@@ -694,6 +765,7 @@ rfb::Point WinDesktop::directMouseEventWithPosition(int dx, int dy,
                                                     int buttonMask,
                                                     int scrollX, int scrollY)
 {
+  followInputDesktop();
   POINT cur;
   if (!GetCursorPos(&cur))
     cur.x = cur.y = 0;
@@ -711,5 +783,6 @@ rfb::Point WinDesktop::directMouseEventWithPosition(int dx, int dy,
 
 void WinDesktop::touchEvent(int x, int y, int type, uint32_t id)
 {
+  followInputDesktop();
   input.touchEvent(x, y, type, id);
 }

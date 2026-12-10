@@ -30,17 +30,11 @@ namespace {
     return buf;
   }
 
-  // Desktop duplication only works from a thread attached to the input
-  // desktop. This matters after a desktop switch (lock screen, UAC).
-  void attachToInputDesktop() {
-    HDESK desk = OpenInputDesktop(0, FALSE, GENERIC_ALL);
-    if (!desk)
-      return;
-    if (!SetThreadDesktop(desk))
-      CloseDesktop(desk);
-    // On success the handle stays in use by the thread; it is reclaimed when
-    // the next switch replaces it.
-  }
+  unsigned long long nowMs() { return GetTickCount64(); }
+
+  // Log the first failure of a streak and then every power of two, so a
+  // persistent failure leaves a trace without flooding the log.
+  bool worthLogging(unsigned failures) { return (failures & (failures - 1)) == 0; }
 }
 
 DxgiCapture::~DxgiCapture()
@@ -48,7 +42,7 @@ DxgiCapture::~DxgiCapture()
   shutdown();
 }
 
-void DxgiCapture::shutdown()
+void DxgiCapture::releaseDxgi()
 {
   if (dupl_ && frameHeld_)
     dupl_->ReleaseFrame();
@@ -58,7 +52,22 @@ void DxgiCapture::shutdown()
   output_.Reset();
   context_.Reset();
   device_.Reset();
+}
+
+void DxgiCapture::shutdown()
+{
+  releaseDxgi();
   releaseGdi();
+  recovery_.succeeded();
+}
+
+void DxgiCapture::restart()
+{
+  // Everything that belongs to the old desktop or adapter goes; the next
+  // acquire() re-enumerates through the recovery path, at once.
+  releaseDxgi();
+  releaseGdi();
+  recovery_.failed(nowMs());
 }
 
 bool DxgiCapture::init(int outputIndex)
@@ -80,7 +89,6 @@ bool DxgiCapture::initByName(const std::string &deviceName)
 bool DxgiCapture::initAny()
 {
   const int outputIndex = outputIndex_;
-  attachToInputDesktop();
 
   if (initDxgi(outputIndex))
     return true;
@@ -251,12 +259,11 @@ DxgiCapture::Result DxgiCapture::acquireGdi(unsigned timeoutMs, uint8_t *fb, int
   }
 
   if (!BitBlt(memDC_, 0, 0, width_, height_, screenDC_, origin_.x, origin_.y, SRCCOPY)) {
-    // Usually a desktop switch (lock screen, UAC): reattach and start over.
-    attachToInputDesktop();
-    releaseGdi();
-    if (!initGdi(outputIndex_))
-      return Result::Failed;
-    return Result::Reinitialized;
+    // Usually a desktop switch (lock screen, UAC) the caller has not
+    // followed yet: start over through the recovery path.
+    vlog.info("GDI capture of %s failed (error %lu); recovering", outputName_.c_str(), GetLastError());
+    restart();
+    return recover(timeoutMs);
   }
   GdiFlush();
 
@@ -540,20 +547,50 @@ bool DxgiCapture::seedFromGdi(uint8_t *fb, int fbStride, CaptureUpdate &update)
   return ok;
 }
 
+DxgiCapture::Result DxgiCapture::recover(unsigned timeoutMs)
+{
+  const unsigned long long now = nowMs();
+  if (!recovery_.due(now)) {
+    const unsigned long long wait = recovery_.remaining(now);
+    Sleep(static_cast<DWORD>(wait < timeoutMs ? wait : timeoutMs));
+    return Result::NoChange;
+  }
+
+  // A fresh factory, so adapters and outputs are enumerated as they are
+  // now, not as they were when this capture started.
+  if (initDxgi(outputIndex_)) {
+    if (recovery_.failures() > 1)
+      vlog.info("Desktop duplication of %s recovered", outputName_.c_str());
+    return Result::Reinitialized;
+  }
+  releaseDxgi();
+
+  // Duplication may be refused for good on this output (some virtual
+  // adapters, a process on the wrong GPU of a hybrid laptop): after a few
+  // attempts use GDI. Access denied means a secure desktop this process
+  // cannot capture; GDI cannot either, so keep waiting for duplication.
+  const bool denied = error_.find("access denied") != std::string::npos;
+  if (!denied && recovery_.failures() >= 3 && initGdi(outputIndex_)) {
+    vlog.info("%s; capturing through GDI instead", error_.c_str());
+    recovery_.succeeded();
+    return Result::Reinitialized;
+  }
+
+  recovery_.failed(now);
+  if (worthLogging(recovery_.failures()))
+    vlog.error("Cannot recover capture (attempt %u, next in %llu ms): %s", recovery_.failures(),
+               static_cast<unsigned long long>(recovery_.remaining(now)), error_.c_str());
+  Sleep(timeoutMs);
+  return Result::NoChange;
+}
+
 DxgiCapture::Result DxgiCapture::acquire(unsigned timeoutMs, uint8_t *fb, int fbStride, CaptureUpdate &update)
 {
   if (gdi_)
     return acquireGdi(timeoutMs, fb, fbStride, update);
 
-  if (!dupl_) {
-    // A previous attempt failed (e.g. secure desktop); retry periodically.
-    attachToInputDesktop();
-    if (!output_ || !createDuplication()) {
-      Sleep(timeoutMs);
-      return Result::Failed;
-    }
-    return Result::Reinitialized;
-  }
+  if (!dupl_)
+    return recover(timeoutMs);
 
   if (frameHeld_) {
     dupl_->ReleaseFrame();
@@ -565,6 +602,8 @@ DxgiCapture::Result DxgiCapture::acquire(unsigned timeoutMs, uint8_t *fb, int fb
   HRESULT hr = dupl_->AcquireNextFrame(timeoutMs, &info, &resource);
 
   if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
+    // The duplication is alive.
+    recovery_.succeeded();
     // A new duplication of an indirect display (a virtual monitor) gets no
     // frame until something on it redraws: an idle desktop stays black.
     // Copy the output once through GDI; needFullFrame_ stays set, so the
@@ -576,15 +615,19 @@ DxgiCapture::Result DxgiCapture::acquire(unsigned timeoutMs, uint8_t *fb, int fb
     return Result::NoChange;
   }
 
-  if (hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_INVALID_CALL) {
-    // Mode change, desktop switch or fullscreen transition
-    vlog.info("Desktop duplication lost, recreating");
-    attachToInputDesktop();
-    if (!createDuplication()) {
-      vlog.error("%s", error_.c_str());
-      return Result::Failed;
-    }
-    return Result::Reinitialized;
+  if (hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_INVALID_CALL ||
+      hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+    // Mode change, desktop switch, fullscreen transition, or the output
+    // moved to another adapter (a virtual monitor's render GPU changed).
+    // The cached output and device may belong to the old adapter, and
+    // duplicating them again loses access at once, so re-enumerate.
+    // Consecutive losses without a frame in between back off.
+    recovery_.failed(nowMs());
+    if (worthLogging(recovery_.failures()))
+      vlog.info("Desktop duplication of %s lost (HRESULT 0x%08lx, %u in a row); re-enumerating outputs",
+                outputName_.c_str(), static_cast<unsigned long>(hr), recovery_.failures());
+    releaseDxgi();
+    return recover(timeoutMs);
   }
 
   if (FAILED(hr)) {
@@ -593,6 +636,7 @@ DxgiCapture::Result DxgiCapture::acquire(unsigned timeoutMs, uint8_t *fb, int fb
   }
 
   frameHeld_ = true;
+  recovery_.succeeded();
   bool updated = false;
 
   if (info.LastMouseUpdateTime.QuadPart != 0) {

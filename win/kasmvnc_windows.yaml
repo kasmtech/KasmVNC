@@ -7,8 +7,8 @@
 # if it does not exist; replace it with a real one for production.
 network:
   ssl:
-    pem_certificate: ${LOCALAPPDATA}/KasmVNC/self.pem
-    pem_key: ${LOCALAPPDATA}/KasmVNC/self.pem
+    pem_certificate: ${KASMVNC_DATA_DIR}/self.pem
+    pem_key: ${KASMVNC_DATA_DIR}/self.pem
 
 server:
   http:

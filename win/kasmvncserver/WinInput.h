@@ -12,6 +12,7 @@
 #ifndef KASMWIN_WININPUT_H
 #define KASMWIN_WININPUT_H
 
+#include <functional>
 #include <map>
 #include <vector>
 #include <stdint.h>
@@ -55,6 +56,10 @@ namespace kasmwin {
     void keyEvent(uint32_t keysym, uint32_t keycode, bool down);
     void touchEvent(int x, int y, int type, uint32_t id);
 
+    // Ctrl+Alt+Del goes to this instead of SendSAS in this process, e.g.
+    // to the service (main.cxx). Returns false if it could not be sent.
+    void setSasHandler(std::function<bool()> h) { sasHandler = std::move(h); }
+
     // Release everything this object pressed (client disconnect).
     void releaseAll();
 
@@ -69,12 +74,16 @@ namespace kasmwin {
     static INPUT vkInput(uint8_t vk, bool extended, bool down);
     static INPUT unicodeInput(uint16_t unit, bool down);
     static bool send(std::vector<INPUT>& in);
+    bool requestSas();
+    // Whether a key this client pressed and has not released is vk.
+    bool holding(uint8_t vk) const;
 
     // Moves fb into the nearest area and returns that area (NULL when
     // there are none).
     const Area* nearestArea(rfb::Point& fb) const;
 
     std::vector<Area> areas;
+    std::function<bool()> sasHandler;
     int lastButtons;
     // Keys currently held, keyed by (keycode or keysym). The value lists
     // the INPUTs that release it again.

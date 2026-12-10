@@ -126,7 +126,7 @@ namespace {
 
 VirtualDisplay::VirtualDisplay()
   : handle(INVALID_HANDLE_VALUE), watchdog(KVD_DEFAULT_WATCHDOG_MS),
-    pingStop(false)
+    keep(false), pingStop(false)
 {
 }
 
@@ -185,8 +185,11 @@ bool VirtualDisplay::openInterface()
     error = format("CM_Get_Device_Interface_List failed (%lu)", cr);
     return false;
   }
-  HANDLE h = CreateFileW(list.data(), GENERIC_READ | GENERIC_WRITE, 0,
-                         nullptr, OPEN_EXISTING, 0, nullptr);
+  // Shared: under the Windows service, the service and its worker each
+  // hold a handle.
+  HANDLE h = CreateFileW(list.data(), GENERIC_READ | GENERIC_WRITE,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                         OPEN_EXISTING, 0, nullptr);
   if (h == INVALID_HANDLE_VALUE) {
     DWORD e = GetLastError();
     error = format("cannot open the Kasm Virtual Display control interface: "
@@ -245,9 +248,10 @@ bool VirtualDisplay::createDevice()
   return true;
 }
 
-bool VirtualDisplay::open(unsigned watchdogMs)
+bool VirtualDisplay::open(unsigned watchdogMs, bool adopt)
 {
   close();
+  keep = adopt;
   watchdog = std::clamp(watchdogMs, (unsigned)KVD_MIN_WATCHDOG_MS,
                         (unsigned)KVD_MAX_WATCHDOG_MS);
 
@@ -284,7 +288,9 @@ bool VirtualDisplay::open(unsigned watchdogMs)
                    s.driverVersion, KVD_PROTOCOL_VERSION);
     return false;
   }
-  if (s.monitorCount) {
+  if (s.monitorCount && adopt) {
+    vlog.info("Using the %u monitor(s) the service keeps", s.monitorCount);
+  } else if (s.monitorCount) {
     vlog.info("Removing %u monitor(s) left by a previous server",
               s.monitorCount);
     removeAll();
@@ -307,7 +313,10 @@ void VirtualDisplay::close()
     pinger.join();
   }
   if (handle != INVALID_HANDLE_VALUE) {
-    removeAll();
+    // The service's monitors outlive its worker: the next worker adopts
+    // them, and the service removes them when it stops.
+    if (!keep)
+      removeAll();
     std::lock_guard<std::mutex> lock(ioLock);
     CloseHandle(handle);
     handle = INVALID_HANDLE_VALUE;
@@ -345,6 +354,27 @@ void VirtualDisplay::removeAll()
   if (!ioctl(IOCTL_KVD_REMOVE_MONITOR, &in, sizeof(in), nullptr, 0,
              "REMOVE_MONITOR(all)"))
     vlog.error("%s", error.c_str());
+}
+
+bool VirtualDisplay::ensureMonitor(unsigned id, int width, int height)
+{
+  KVD_STATUS s;
+  if (!status(s))
+    return false;
+  if (id >= KVD_MAX_MONITORS) {
+    error = format("invalid monitor id %u", id);
+    return false;
+  }
+  if (s.monitors[id].present)
+    return true;
+  KVD_ADD_MONITOR_IN in = { KVD_PROTOCOL_VERSION, id, (UINT32)width,
+                            (UINT32)height, KVD_DEFAULT_REFRESH_HZ, watchdog };
+  KVD_MONITOR_INFO out;
+  if (!ioctl(IOCTL_KVD_ADD_MONITOR, &in, sizeof(in), &out, sizeof(out),
+             "ADD_MONITOR"))
+    return false;
+  vlog.info("Added monitor %u (%dx%d)", id, width, height);
+  return true;
 }
 
 bool VirtualDisplay::setRenderAdapter(const std::string& spec)
