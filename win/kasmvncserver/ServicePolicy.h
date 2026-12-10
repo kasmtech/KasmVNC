@@ -28,7 +28,8 @@ namespace kasmwin {
   class RetryBackoff {
   public:
     RetryBackoff(uint64_t initialMs, uint64_t maxMs)
-      : initial(initialMs ? initialMs : 1), maximum(maxMs < initialMs ? initialMs : maxMs),
+      // 'initial' is declared before 'maximum', so it is already normalised.
+      : initial(initialMs ? initialMs : 1), maximum(maxMs < initial ? initial : maxMs),
         count(0), nextAt(0) {}
 
     // Records a failure at time 'now' (milliseconds, any monotonic clock)
