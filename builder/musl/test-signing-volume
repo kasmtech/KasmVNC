@@ -2,7 +2,7 @@
 # Run in the build client container with a Docker daemon; only ephemeral test keys.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-image=${1:?Usage: test-signing-volume PACKAGING_IMAGE}
+image=${1:?Usage: test-signing-volume SIGNING_IMAGE}
 failure_test=${2:-}
 if [[ -z "$failure_test" ]]; then
   "$0" "$image" --fail-copy

@@ -153,7 +153,7 @@ build_www:
   before_script:
     - *prepare_build
   script:
-    - apt-get install -y git python3 python3-yaml ruby
+    - apt-get install -y git openssl python3 python3-yaml ruby
     - python3 -m unittest discover -s .ci/tests -v
     - builder/build-www
     - mkdir -p output/www

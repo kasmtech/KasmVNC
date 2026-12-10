@@ -9,11 +9,17 @@ fi
 if [ ! -e "$cert" ] && [ ! -L "$cert" ]; then
     install -d -m 755 /etc/pki/tls/private
     umask 077
-    tmp=$(mktemp "$cert.XXXXXX")
-    trap 'rm -f "$tmp"' EXIT
+    tmp= request_config=
+    trap 'rm -f "$tmp" "$request_config"' EXIT
     trap 'exit 1' HUP INT TERM
-    openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
+    tmp=$(mktemp "$cert.XXXXXX")
+    request_config=$(mktemp "$cert.XXXXXX")
+    # The package owns this request config: the host's openssl.cnf may lack v3_req or
+    # set other extensions, and -addext adds a second basicConstraints on OpenSSL 1.1.1.
+    printf '[req]\ndistinguished_name = dn\nx509_extensions = ext\n[dn]\n[ext]\nbasicConstraints = CA:FALSE\n' > "$request_config"
+    openssl req -config "$request_config" -x509 -nodes -days 3650 -newkey rsa:2048 \
         -keyout "$tmp" -out "$tmp" -subj /CN=KasmVNC
+    rm -f "$request_config"
     openssl x509 -in "$tmp" -noout
     openssl pkey -in "$tmp" -noout
     chgrp kasmvnc-cert "$tmp"

@@ -234,10 +234,16 @@ stop_vncserver_systemd_services_for_all_logged_in_users
     local cert_file=/etc/pki/tls/private/kasmvnc.pem
     [ -f "$cert_file" ] && return 0
 
-    openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
+    # The package owns this request config: the host's openssl.cnf may lack v3_req or
+    # set other extensions, and -addext adds a second basicConstraints on OpenSSL 1.1.1.
+    local request_config
+    request_config=$(mktemp "$cert_file.XXXXXX") || return 1
+    printf '[req]\ndistinguished_name = dn\nx509_extensions = ext\n[dn]\n[ext]\nbasicConstraints = CA:FALSE\n' > "$request_config"
+    openssl req -config "$request_config" -x509 -nodes -days 3650 -newkey rsa:2048 \
       -keyout "$cert_file" \
       -out "$cert_file" -subj \
       "/C=US/ST=VA/L=None/O=None/OU=DoFu/CN=kasm/emailAddress=none@none.none"
+    rm -f "$request_config"
     chgrp "$kasmvnc_group" "$cert_file"
     chmod 640 "$cert_file"
   }

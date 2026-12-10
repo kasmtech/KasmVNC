@@ -77,6 +77,8 @@ verify_candidate() {
     test -s "$tls"
     [[ $(stat -c '%a' "$tls") = 640 ]]
     [[ $(stat -c '%G' "$tls") = kasmvnc-cert ]]
+    # An upgrade from an openSUSE package up to 1.5.2 must leave no KasmVNC trust anchor.
+    [[ "$format" != rpm ]] || test ! -e /usr/share/pki/trust/anchors/kasmvnc.pem
   fi
   # Linker dependencies must resolve in the target, without builder libraries.
   ldd /usr/bin/Xkasmvnc /usr/bin/kasmvncserver /usr/bin/kasmvncconfig \

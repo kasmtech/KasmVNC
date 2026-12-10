@@ -11,6 +11,11 @@ dependencies. The package name remains `kasmvncserver`, replacing an existing
 distro-specific KasmVNC package. The portable launcher is C++20; traditional distro builds retain Perl.
 DEB uses the existing command alternatives and ssl-cert certificate; RPM uses
 the existing `kasmvnc-cert` group and `/etc/pki/tls/private/kasmvnc.pem` certificate.
+Replacing an openSUSE package up to 1.5.2, the RPM's `migrate-legacy-tls` takes that
+package's key and CA certificate out of `/usr/share/pki/trust/anchors`: it deletes the
+package's own certificate and repoints `/etc/kasmvnc/kasmvnc.yaml` lines naming it, but
+keeps any other file there as a root-only copy beside the new certificate. Its warnings
+are also logged to the journal (`journalctl -t kasmvncserver`).
 The package does not add desktop users to privileged certificate groups.
 
 The tar archive has filesystem-root-relative paths. Install its runtime
