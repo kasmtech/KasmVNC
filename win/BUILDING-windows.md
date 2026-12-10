@@ -144,10 +144,10 @@ selects how the server provides the desktop:
 | Value             | Meaning |
 |-------------------|---------|
 | `console`         | Default. Shares the physical console session: the real monitor and the desktop of whoever is logged in locally. |
-| `virtual_display` | A virtual display driver for headless use and any size. Not implemented yet; see [the driver research](docs/virtual-display/README.md). |
+| `virtual_display` | The Kasm Virtual Display driver: headless and resizable, one virtual monitor per client screen (browser window), placed where the client arranges them. While the server runs, the virtual monitors are the whole desktop and physical screens are off. The server must run as SYSTEM or an administrator in the console session; the [Windows service](#windows-service) does that. Settings are under `windows.virtual_display` (`size`, `gpu`, `watchdog_ms`). There is no fallback: if the driver cannot be opened, the server stops with an error. Background: [the driver research](docs/virtual-display/README.md). |
 | `multi_session`   | RDS-style per-user sessions. Not implemented yet. |
 
-The two future values pass validation but stop the server at startup with a
+`multi_session` passes validation but stops the server at startup with a
 "not implemented yet" error.
 
 In `console` mode the server never changes the monitor's resolution. It
