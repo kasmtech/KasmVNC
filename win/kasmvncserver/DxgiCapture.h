@@ -33,6 +33,8 @@
 #include <rfb/Rect.h>
 #include <rfb/Region.h>
 
+#include "ServicePolicy.h"
+
 namespace kasmwin {
 
   struct CursorShape {
@@ -71,6 +73,10 @@ namespace kasmwin {
     // Output indexes change whenever monitors come and go; names do not.
     bool initByName(const std::string &deviceName);
     void shutdown();
+    // Drops the duplication (or GDI capture) and re-enumerates adapters and
+    // outputs on the next acquire(). For a desktop switch: duplications
+    // belong to the desktop they were created on.
+    void restart();
 
     int width() const { return width_; }
     int height() const { return height_; }
@@ -83,10 +89,15 @@ namespace kasmwin {
     // Waits up to timeoutMs for a new frame and copies the changed parts into
     // fb (BGRX, 4 bytes per pixel). On Reinitialized the caller must
     // re-read width()/height() and treat the whole screen as changed.
+    // Lost access (mode change, desktop switch, adapter change) is
+    // recovered here: outputs are enumerated again, with backoff while it
+    // keeps failing, and NoChange is returned in the meantime.
     Result acquire(unsigned timeoutMs, uint8_t *fb, int fbStridePixels, CaptureUpdate &update);
 
   private:
     bool initAny();
+    void releaseDxgi();
+    Result recover(unsigned timeoutMs);
     bool initDxgi(int outputIndex);
     bool createDuplication();
     bool initGdi(int outputIndex);
@@ -127,6 +138,10 @@ namespace kasmwin {
     POINT lastCursorPos_{-1, -1};
     bool lastCursorVisible_ = false;
     unsigned long long lastDxgiTry_ = 0;
+
+    // Consecutive duplication losses or failed re-creations without a
+    // frame in between: retry at once, then 100 ms doubling to 5 s.
+    RetryBackoff recovery_{100, 5000};
   };
 
 } // namespace kasmwin

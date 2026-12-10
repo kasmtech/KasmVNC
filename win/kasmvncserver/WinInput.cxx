@@ -323,13 +323,14 @@ void WinInput::keyEvent(uint32_t keysym, uint32_t keycode, bool down)
     return;
   }
 
-  // Ctrl+Alt+Del cannot be synthesized; SAS requires the service.
-  if (keysym == XK_Delete && keyIsDown(VK_CONTROL) && keyIsDown(VK_MENU)) {
-    typedef VOID (WINAPI *SendSASFn)(BOOL);
-    static SendSASFn sendSAS = (SendSASFn)(void*)GetProcAddress(
-      LoadLibraryExW(L"sas.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32), "SendSAS");
-    if (sendSAS) {
-      sendSAS(FALSE);
+  // Ctrl+Alt+Del cannot be injected with SendInput: Windows only reacts
+  // to a secure attention sequence from the keyboard driver or SendSAS.
+  // The modifiers are checked both ways: GetAsyncKeyState can miss keys
+  // on the secure desktop, and the client may hold them through us.
+  if ((keysym == XK_Delete || keysym == XK_KP_Delete) &&
+      (keyIsDown(VK_CONTROL) || holding(VK_CONTROL)) &&
+      (keyIsDown(VK_MENU) || holding(VK_MENU))) {
+    if (requestSas()) {
       held[id] = std::vector<INPUT>();
       return;
     }
@@ -337,6 +338,39 @@ void WinInput::keyEvent(uint32_t keysym, uint32_t keycode, bool down)
 
   send(press);
   held[id] = release;
+}
+
+bool WinInput::holding(uint8_t vk) const
+{
+  // Left/right variants count for the generic key.
+  uint8_t l = vk, r = vk;
+  if (vk == VK_CONTROL) { l = VK_LCONTROL; r = VK_RCONTROL; }
+  if (vk == VK_MENU) { l = VK_LMENU; r = VK_RMENU; }
+  if (vk == VK_SHIFT) { l = VK_LSHIFT; r = VK_RSHIFT; }
+  for (const auto& kv : held)
+    for (const INPUT& in : kv.second)
+      if (in.type == INPUT_KEYBOARD &&
+          (in.ki.wVk == vk || in.ki.wVk == l || in.ki.wVk == r))
+        return true;
+  return false;
+}
+
+bool WinInput::requestSas()
+{
+  if (sasHandler) {
+    vlog.info("Ctrl+Alt+Del: asking the service for a secure attention sequence");
+    return sasHandler();
+  }
+  // Without the service: works only for a SYSTEM process or a uiAccess
+  // application, and only if the SoftwareSASGeneration policy allows it.
+  typedef VOID (WINAPI *SendSASFn)(BOOL);
+  static SendSASFn sendSAS = (SendSASFn)(void*)GetProcAddress(
+    LoadLibraryExW(L"sas.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32), "SendSAS");
+  if (!sendSAS)
+    return false;
+  vlog.info("Ctrl+Alt+Del: calling SendSAS");
+  sendSAS(FALSE);
+  return true;
 }
 
 unsigned WinInput::ledState()

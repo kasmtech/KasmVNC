@@ -97,14 +97,23 @@ namespace {
 
   void writeDump(EXCEPTION_POINTERS *ep)
   {
+    // The server's data directory: main.cxx sets KASMVNC_DATA_DIR to the
+    // per-user %LOCALAPPDATA%\KasmVNC, or for the service to
+    // %ProgramData%\KasmVNC, which only SYSTEM and Administrators can read.
     char dir[MAX_PATH];
-    DWORD len = GetEnvironmentVariableA("LOCALAPPDATA", dir, sizeof(dir));
-    if (!len || len >= sizeof(dir))
-      return;
     char path[MAX_PATH];
-    snprintf(path, sizeof(path), "%s\\KasmVNC", dir);
+    DWORD len = GetEnvironmentVariableA("KASMVNC_DATA_DIR", dir, sizeof(dir));
+    if (len && len < sizeof(dir)) {
+      snprintf(path, sizeof(path), "%s", dir);
+    } else {
+      len = GetEnvironmentVariableA("LOCALAPPDATA", dir, sizeof(dir));
+      if (!len || len >= sizeof(dir))
+        return;
+      snprintf(path, sizeof(path), "%s\\KasmVNC", dir);
+    }
     CreateDirectoryA(path, nullptr);
-    snprintf(path, sizeof(path), "%s\\KasmVNC\\crash-%lu.dmp", dir, GetCurrentProcessId());
+    snprintf(dir, sizeof(dir), "%s", path);
+    snprintf(path, sizeof(path), "%s\\crash-%lu.dmp", dir, GetCurrentProcessId());
 
     HANDLE f = CreateFileA(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE)

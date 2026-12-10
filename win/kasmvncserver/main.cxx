@@ -19,8 +19,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <atomic>
 #include <filesystem>
 #include <iostream>
+#include <thread>
 #include <set>
 #include <string>
 #include <vector>
@@ -47,12 +49,23 @@
 
 #include "../../unix/vncserver-native/config.h"
 #include "CrashHandler.h"
+#include "Service.h"
 #include "WinDesktop.h"
 
 namespace fs = std::filesystem;
 using namespace rfb;
 
 static LogWriter vlog("main");
+
+// How this process was started.
+enum class RunMode {
+  Interactive,  // by a user, shares the desktop it runs in
+  Service,      // -RunAsService: the service process, session 0
+  Worker,       // -ServiceWorker: started by the service in the console session
+};
+static RunMode runMode = RunMode::Interactive;
+
+static bool underService() { return runMode != RunMode::Interactive; }
 
 ///////////////////////////////////////////////////////////////////////////
 // Globals that common/ expects the server binary to provide (Xvnc defines
@@ -221,14 +234,33 @@ static fs::path exeDir()
   return fs::path(std::wstring(buf, n)).parent_path();
 }
 
+// Where the server keeps its certificate, VncAuth placeholder, TURN
+// credential and crash dumps: per user, or for the service the locked-down
+// %ProgramData%\KasmVNC (see Service.h).
+static fs::path dataDir()
+{
+  if (underService())
+    return fs::path(kasmwin::serviceDataDir());
+  return fs::path(envOr("LOCALAPPDATA", ".")) / "KasmVNC";
+}
+
+static fs::path machineConfig()
+{
+  return fs::path(envOr("ProgramData", "C:\\ProgramData")) / "KasmVNC" /
+         "kasmvnc.yaml";
+}
+
 // Loads kasmvnc.yaml layers with the launcher and returns the derived
 // arguments. Parameters the user gave on the command line suppress their
 // YAML equivalents, as on Linux.
 static bool yamlArgs(const std::vector<std::string>& cli,
                      std::vector<std::string>& out)
 {
-  std::string userConfig =
-    (fs::path(envOr("USERPROFILE", ".")) / ".vnc" / "kasmvnc.yaml").string();
+  // The service has no user: %ProgramData%\KasmVNC\kasmvnc.yaml is the
+  // last layer, and the one the launcher treats as the user's.
+  std::string userConfig = underService()
+    ? machineConfig().string()
+    : (fs::path(envOr("USERPROFILE", ".")) / ".vnc" / "kasmvnc.yaml").string();
   std::vector<std::string> files;
   std::string configList;
   bool noconfig = false;
@@ -254,12 +286,14 @@ static bool yamlArgs(const std::vector<std::string>& cli,
     }
   } else {
     fs::path dir = exeDir();
+    std::error_code ec;
     for (const char* name : { "kasmvnc_defaults.yaml", "kasmvnc_windows.yaml" })
-      if (fs::exists(dir / name))
+      if (fs::exists(dir / name, ec))
         files.push_back((dir / name).string());
-    fs::path global = fs::path(envOr("ProgramData", "C:\\ProgramData")) /
-                      "KasmVNC" / "kasmvnc.yaml";
-    if (fs::exists(global))
+    // Once the service is installed only SYSTEM and Administrators can
+    // read it; a server started by another user then skips it.
+    fs::path global = machineConfig();
+    if (!underService() && fs::exists(global, ec))
       files.push_back(global.string());
     files.push_back(userConfig);
   }
@@ -280,9 +314,12 @@ static bool yamlArgs(const std::vector<std::string>& cli,
     launcher::Context ctx;
     ctx.display = 1;
     ctx.windowsServer = true;
-    ctx.desktop = std::string(host) + " (" + envOr("USERNAME", "user") + ")";
-    ctx.turnCredentialFile =
-      (fs::path(envOr("USERPROFILE", ".")) / ".vnc" / "turn-credential").string();
+    ctx.desktop = underService()
+      ? std::string(host)
+      : std::string(host) + " (" + envOr("USERNAME", "user") + ")";
+    ctx.turnCredentialFile = underService()
+      ? (dataDir() / "turn-credential").string()
+      : (fs::path(envOr("USERPROFILE", ".")) / ".vnc" / "turn-credential").string();
 
     for (const launcher::Argument& a : launcher::arguments(config, ctx, supplied))
       out.push_back(a.value);
@@ -321,7 +358,7 @@ static void ensureVncPasswordFile()
   if (set)
     return;
 
-  fs::path dir = fs::path(envOr("LOCALAPPDATA", ".")) / "KasmVNC";
+  fs::path dir = dataDir();
   fs::path file = dir / "passwd";
   std::error_code ec;
   fs::create_directories(dir, ec);
@@ -346,7 +383,7 @@ static void ensureCertificate()
   // An empty file is what an interrupted earlier attempt leaves behind.
   if (certPath.empty() || (fs::exists(certPath, ec) && fs::file_size(certPath, ec) > 0))
     return;
-  fs::path own = fs::path(envOr("LOCALAPPDATA", ".")) / "KasmVNC";
+  fs::path own = dataDir();
   if (fs::path(certPath).parent_path() != own)
     return;
 
@@ -392,10 +429,18 @@ static void ensureCertificate()
   EVP_PKEY_free(key);
 }
 
-static BOOL WINAPI consoleHandler(DWORD)
+static std::atomic<bool> g_stop(false);
+
+static void requestStop()
 {
+  g_stop = true;
   if (g_desktop)
     ((kasmwin::WinDesktop*)g_desktop)->requestStop();
+}
+
+static BOOL WINAPI consoleHandler(DWORD)
+{
+  requestStop();
   return TRUE;
 }
 
@@ -404,28 +449,108 @@ static void usage(const char* prog)
   fprintf(stderr,
           "Usage: %s [-config a.yaml,b.yaml | -noconfig] [-Output N] "
           "[-SessionMode console|virtual_display] "
-          "[-<param> <value> ...]\n\n"
+          "[-<param> <value> ...]\n"
+          "       %s -InstallService | -UninstallService | -StartService | "
+          "-StopService\n\n"
           "Without -config, these files are read in order when present:\n"
           "  <install dir>\\kasmvnc_defaults.yaml, kasmvnc_windows.yaml\n"
           "  %%ProgramData%%\\KasmVNC\\kasmvnc.yaml\n"
-          "  %%USERPROFILE%%\\.vnc\\kasmvnc.yaml\n\n"
-          "Parameters:\n", prog);
+          "  %%USERPROFILE%%\\.vnc\\kasmvnc.yaml (not for the service)\n\n"
+          "The service (run from an elevated prompt) shares the console, "
+          "including the\nsign-in screen; its settings, certificate and "
+          "logins live in\n%%ProgramData%%\\KasmVNC.\n\n"
+          "Parameters:\n", prog, prog);
   Configuration::listParams(79, 14);
+}
+
+// Variables the YAML files refer to: the shared defaults use ${HOME}, the
+// Windows overrides locate the bundled web client through
+// ${KASMVNC_INSTALL_DIR} and the certificate through ${KASMVNC_DATA_DIR}.
+// Under the service HOME is the data directory, so the web logins are
+// %ProgramData%\KasmVNC\.kasmpasswd.
+static void setConfigEnvironment()
+{
+  if (underService()) {
+    _putenv_s("KASMVNC_DATA_DIR", dataDir().string().c_str());
+    _putenv_s("HOME", dataDir().string().c_str());
+  } else {
+    if (!getenv("KASMVNC_DATA_DIR"))
+      _putenv_s("KASMVNC_DATA_DIR", dataDir().string().c_str());
+    if (!getenv("HOME"))
+      _putenv_s("HOME", envOr("USERPROFILE", ".").c_str());
+  }
+  if (!getenv("KASMVNC_INSTALL_DIR") || underService())
+    _putenv_s("KASMVNC_INSTALL_DIR", exeDir().generic_string().c_str());
+}
+
+// YAML first, then the command line on top, then the checks the YAML
+// validation cannot make. Returns false on a fatal error.
+static bool loadConfiguration(const std::vector<std::string>& cli,
+                              const char* prog,
+                              kasmwin::SessionMode& sessionMode)
+{
+  std::vector<std::string> fromYaml;
+  if (!yamlArgs(cli, fromYaml))
+    return false;
+  if (!applyArgs(fromYaml, true) || !applyArgs(cli, false)) {
+    if (!underService())
+      fprintf(stderr, "Run %s -help for the parameter list.\n", prog);
+    return false;
+  }
+
+  // The command line bypasses the YAML validation, so check the mode here.
+  if (!kasmwin::parseSessionMode(sessionModeParam, sessionMode)) {
+    vlog.error("Invalid value %s for %s: must be console, virtual_display "
+               "or multi_session", (const char*)sessionModeParam,
+               sessionModeParam.getName());
+    return false;
+  }
+  if (!kasmwin::sessionModeImplemented(sessionMode)) {
+    vlog.error("Session mode %s is not implemented yet; console and "
+               "virtual_display are available",
+               kasmwin::sessionModeName(sessionMode));
+    return false;
+  }
+  return true;
+}
+
+// -RunAsService: log to %ProgramData%\KasmVNC\logs\service.log.
+static int serviceMain(const std::vector<std::string>& cli, const char* prog)
+{
+  std::string error;
+  kasmwin::secureDataDir(error);   // reported again once logging is up
+  static Logger_File fileLogger("file");
+  const std::string logPath = (dataDir() / "logs" / "service.log").string();
+  FILE* f = fopen(logPath.c_str(), "a");
+  if (f) {
+    fileLogger.setFile(f);
+    fileLogger.registerLogger();
+    LogWriter::setLogParams("*:file:30");
+  }
+  vlog.info("KasmVNC service starting (built %s %s)", __DATE__, __TIME__);
+
+  kasmwin::ServiceConfig config;
+  config.load = [&]() {
+    kasmwin::SessionMode mode;
+    const bool ok = loadConfiguration(cli, prog, mode);
+    // The YAML's logging settings (-Log) are for the worker, whose stderr
+    // the service sends to kasmvncserver.log. This process keeps its file.
+    LogWriter::setLogParams("*:file:30");
+    if (!ok)
+      return false;
+    config.virtualDisplay = mode == kasmwin::SessionMode::VirtualDisplay;
+    kasmwin::VirtualDisplaySettings v = kasmwin::virtualDisplaySettings();
+    config.virtualDisplaySize = v.size;
+    config.virtualDisplayGpu = v.gpu;
+    config.watchdogMs = v.watchdogMs;
+    return true;
+  };
+  return kasmwin::runService(config);
 }
 
 int main(int argc, char** argv)
 {
   kasmwin::installCrashHandler();
-  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-
-  WSADATA wsa;
-  if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
-    fprintf(stderr, "WSAStartup failed\n");
-    return 1;
-  }
-
-  initStdIOLoggers();
-  LogWriter::setLogParams("*:stderr:30");
 
   std::vector<std::string> cli(argv + 1, argv + argc);
   for (const std::string& a : cli) {
@@ -439,37 +564,71 @@ int main(int argc, char** argv)
     }
   }
 
-  // Variables the YAML files refer to: the shared defaults use ${HOME}, the
-  // Windows overrides locate the bundled web client through
-  // ${KASMVNC_INSTALL_DIR}.
-  if (!getenv("HOME"))
-    _putenv_s("HOME", envOr("USERPROFILE", ".").c_str());
-  if (!getenv("KASMVNC_INSTALL_DIR"))
-    _putenv_s("KASMVNC_INSTALL_DIR", exeDir().generic_string().c_str());
+  // Service management verbs stand alone.
+  if (cli.size() == 1) {
+    if (cli[0] == "-InstallService")
+      return kasmwin::installService();
+    if (cli[0] == "-UninstallService")
+      return kasmwin::uninstallService();
+    if (cli[0] == "-StartService")
+      return kasmwin::startService();
+    if (cli[0] == "-StopService")
+      return kasmwin::stopService();
+  }
 
-  // YAML first, then the command line on top.
-  std::vector<std::string> fromYaml;
-  if (!yamlArgs(cli, fromYaml))
-    return 1;
-  if (!applyArgs(fromYaml, true) || !applyArgs(cli, false)) {
-    fprintf(stderr, "Run %s -help for the parameter list.\n", argv[0]);
+  // The service and its worker take no other arguments: their
+  // configuration is the YAML in %ProgramData%\KasmVNC, which only
+  // Administrators can change.
+  kasmwin::WorkerHandles worker;
+  if (!cli.empty() && cli[0] == "-RunAsService") {
+    if (cli.size() != 1) {
+      fprintf(stderr, "-RunAsService takes no other arguments\n");
+      return 1;
+    }
+    runMode = RunMode::Service;
+  } else if (!cli.empty() && cli[0] == "-ServiceWorker") {
+    if (cli.size() != 3 || !kasmwin::parseWorkerHandles(cli[1].c_str(), cli[2].c_str(), worker)) {
+      fprintf(stderr, "-ServiceWorker is started by the KasmVNC service only\n");
+      return 1;
+    }
+    runMode = RunMode::Worker;
+  }
+  if (underService())
+    cli.clear();
+
+  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+  WSADATA wsa;
+  if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+    fprintf(stderr, "WSAStartup failed\n");
     return 1;
   }
 
-  // The command line bypasses the YAML validation, so check the mode here.
+  setConfigEnvironment();
+
+  if (runMode == RunMode::Service)
+    return serviceMain(cli, argv[0]);
+
+  initStdIOLoggers();
+  LogWriter::setLogParams("*:stderr:30");
+
+  if (runMode == RunMode::Worker) {
+    DWORD session = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &session);
+    vlog.info("Service worker %lu starting in session %lu (built %s %s)",
+              GetCurrentProcessId(), session, __DATE__, __TIME__);
+    // The service signals the stop event when this worker must go.
+    HANDLE stop = worker.stop;
+    std::thread([stop]() {
+      WaitForSingleObject(stop, INFINITE);
+      vlog.info("The service asked this worker to stop");
+      requestStop();
+    }).detach();
+  }
+
   kasmwin::SessionMode sessionMode;
-  if (!kasmwin::parseSessionMode(sessionModeParam, sessionMode)) {
-    vlog.error("Invalid value %s for %s: must be console, virtual_display "
-               "or multi_session", (const char*)sessionModeParam,
-               sessionModeParam.getName());
+  if (!loadConfiguration(cli, argv[0], sessionMode))
     return 1;
-  }
-  if (!kasmwin::sessionModeImplemented(sessionMode)) {
-    vlog.error("Session mode %s is not implemented yet; console and "
-               "virtual_display are available",
-               kasmwin::sessionModeName(sessionMode));
-    return 1;
-  }
   vlog.info("Session mode: %s", kasmwin::sessionModeName(sessionMode));
 
   // Same checks Xvnc performs at extension init.
@@ -536,9 +695,17 @@ int main(int argc, char** argv)
     }
 
     kasmwin::WinDesktop desktop(listeners, name.c_str(), outputIndex,
-                                sessionMode, probe);
+                                sessionMode, probe,
+                                runMode == RunMode::Worker);
+    if (runMode == RunMode::Worker) {
+      // Ctrl+Alt+Del: SendSAS is for services, so the service sends it.
+      HANDLE sas = worker.sas;
+      desktop.setSasHandler([sas]() { return SetEvent(sas) != FALSE; });
+    }
     g_desktop = &desktop;
     SetConsoleCtrlHandler(consoleHandler, TRUE);
+    if (g_stop)
+      desktop.requestStop();
     desktop.run();
     g_desktop = NULL;
   } catch (rdr::Exception& e) {

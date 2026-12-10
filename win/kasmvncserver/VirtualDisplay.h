@@ -59,7 +59,10 @@ namespace kasmwin {
     // Creates the driver's software device if needed (it does not survive a
     // reboot), opens the control interface, checks the protocol, removes
     // monitors a crashed predecessor left behind, and starts the heartbeat.
-    bool open(unsigned watchdogMs);
+    // With adopt (the worker of the Windows service), monitors that are
+    // already there belong to the service: they are kept, and close()
+    // leaves them for the next worker.
+    bool open(unsigned watchdogMs, bool adopt = false);
     void close();
 
     // Render GPU for every monitor: an adapter LUID "HHHHHHHH:LLLLLLLL" or
@@ -73,6 +76,11 @@ namespace kasmwin {
                std::vector<Placed>& placed);
 
     void removeAll();
+
+    // Adds monitor 'id' at this size unless it exists. Places nothing:
+    // the Windows service uses it at boot, before a worker (in the console
+    // session) can lay the monitors out.
+    bool ensureMonitor(unsigned id, int width, int height);
 
     const std::string& lastError() const { return error; }
 
@@ -91,6 +99,7 @@ namespace kasmwin {
 
     HANDLE handle;
     unsigned watchdog;
+    bool keep;                 // adopted: close() leaves the monitors
     std::string error;
 
     std::mutex ioLock;         // one IOCTL at a time (ping thread + caller)

@@ -16,6 +16,8 @@ add_executable(kasmvncserver
   kasmvncserver/WinInput.cxx
   kasmvncserver/WinClipboard.cxx
   kasmvncserver/CrashHandler.cxx
+  kasmvncserver/InputDesktop.cxx
+  kasmvncserver/Service.cxx
   # kasmvnc.yaml handling shared with the native Linux launcher
   ${CMAKE_SOURCE_DIR}/unix/vncserver-native/config.cxx)
 
@@ -26,7 +28,7 @@ target_link_libraries(kasmvncserver
   PNG::PNG
   OpenSSL::SSL OpenSSL::Crypto
   d3d11 dxgi user32 gdi32 advapi32 shcore psapi ws2_32 iphlpapi dbghelp
-  cfgmgr32 swdevice)
+  cfgmgr32 swdevice userenv)
 
 # --- Password tool -----------------------------------------------------------
 

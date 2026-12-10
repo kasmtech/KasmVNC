@@ -1,0 +1,152 @@
+/* Copyright (C) 2026 Kasm Technologies Corp
+ *
+ * This is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ */
+
+// Decisions of the Windows service and of capture recovery that do not
+// need Windows: retry backoff, which session the worker belongs in, which
+// desktops may share the clipboard, and command line quoting. Header-only
+// and platform-neutral so the unit tests can exercise it on Linux.
+
+#ifndef KASMWIN_SERVICEPOLICY_H
+#define KASMWIN_SERVICEPOLICY_H
+
+#include <stdint.h>
+
+#include <string>
+
+namespace kasmwin {
+
+  // Exponential backoff for an operation that keeps failing: capture
+  // recovery after DXGI_ERROR_ACCESS_LOST, or restarting a worker that keeps
+  // exiting. The first retry is immediate, so a single loss (mode change,
+  // desktop switch) costs nothing; each further consecutive failure doubles
+  // the wait up to maxMs. succeeded() starts over.
+  class RetryBackoff {
+  public:
+    RetryBackoff(uint64_t initialMs, uint64_t maxMs)
+      : initial(initialMs ? initialMs : 1), maximum(maxMs < initialMs ? initialMs : maxMs),
+        count(0), nextAt(0) {}
+
+    // Records a failure at time 'now' (milliseconds, any monotonic clock)
+    // and schedules the next attempt.
+    void failed(uint64_t now) {
+      nextAt = now + delayFor(count);
+      if (count < 64)
+        count++;
+    }
+    void succeeded() { count = 0; nextAt = 0; }
+
+    // Whether an attempt may be made at 'now'.
+    bool due(uint64_t now) const { return now >= nextAt; }
+    // Milliseconds until the next attempt is due (0 if it is due).
+    uint64_t remaining(uint64_t now) const { return now >= nextAt ? 0 : nextAt - now; }
+    unsigned failures() const { return count; }
+
+    // Wait after the n-th consecutive failure (n = 0 for the first).
+    uint64_t delayFor(unsigned n) const {
+      if (n == 0)
+        return 0;
+      uint64_t d = initial;
+      for (unsigned i = 1; i < n && d < maximum; i++)
+        d *= 2;
+      return d < maximum ? d : maximum;
+    }
+
+  private:
+    uint64_t initial, maximum;
+    unsigned count;
+    uint64_t nextAt;
+  };
+
+  // What the service does with its worker, given the console session.
+  enum class WorkerAction {
+    None,     // keep things as they are
+    Start,    // no worker: start one in the console session
+    Restart,  // the worker is in another session: stop it, start a new one
+    Stop,     // no usable console session: stop the worker
+  };
+
+  // WTSGetActiveConsoleSessionId() returns this while the console is
+  // between sessions (logoff, fast user switching).
+  const uint32_t NoConsoleSession = 0xFFFFFFFFu;
+
+  // Session 0 is the services' session: it has no interactive desktop, so a
+  // worker never runs there.
+  inline WorkerAction decideWorker(bool workerRunning, uint32_t workerSession,
+                                   uint32_t consoleSession)
+  {
+    const bool usable = consoleSession != NoConsoleSession && consoleSession != 0;
+    if (!usable)
+      return workerRunning ? WorkerAction::Stop : WorkerAction::None;
+    if (!workerRunning)
+      return WorkerAction::Start;
+    return workerSession == consoleSession ? WorkerAction::None : WorkerAction::Restart;
+  }
+
+  inline bool sameDesktopName(const std::string& a, const char* b)
+  {
+    size_t n = 0;
+    for (; b[n]; n++) {
+      if (n >= a.size())
+        return false;
+      char x = a[n], y = b[n];
+      if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+      if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+      if (x != y)
+        return false;
+    }
+    return n == a.size();
+  }
+
+  // The clipboard is shared only while the user's own desktop ("Default")
+  // has the input. On Winlogon (sign-in, lock screen, Ctrl+Alt+Del, the
+  // UAC prompt), the screen saver's desktop or an unknown one it stays off,
+  // so nothing crosses between the signed-in user and whoever sits at the
+  // sign-in screen.
+  inline bool clipboardAllowedOnDesktop(const std::string& name)
+  {
+    return sameDesktopName(name, "Default");
+  }
+
+  // The desktops Windows protects from the signed-in user's programs.
+  inline bool isSecureDesktop(const std::string& name)
+  {
+    return sameDesktopName(name, "Winlogon") || sameDesktopName(name, "Screen-saver");
+  }
+
+  // Quotes one argument so that CommandLineToArgvW and the C runtime
+  // read it back unchanged.
+  inline std::string quoteArgument(const std::string& arg)
+  {
+    if (!arg.empty() && arg.find_first_of(" \t\n\v\"") == std::string::npos)
+      return arg;
+    std::string out = "\"";
+    size_t backslashes = 0;
+    for (char c : arg) {
+      if (c == '\\') {
+        backslashes++;
+        continue;
+      }
+      if (c == '"') {
+        // Backslashes before a quote are doubled, plus one for the quote.
+        out.append(backslashes * 2 + 1, '\\');
+        out += '"';
+      } else {
+        out.append(backslashes, '\\');
+        out += c;
+      }
+      backslashes = 0;
+    }
+    // Before the closing quote they are doubled too.
+    out.append(backslashes * 2, '\\');
+    out += '"';
+    return out;
+  }
+
+}
+
+#endif
