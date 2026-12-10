@@ -168,15 +168,26 @@ server:
   allow_environment_variables_to_override_config_settings: false
 
 # Windows server (kasmvncserver.exe) only. The Linux launchers validate these
-# keys and otherwise ignore them, so a kasmvnc.yaml can be shared.
+# keys and otherwise ignore them, so a kasmvnc.yaml can be shared. Details
+# and defaults: kasmvnc_windows.yaml.
 # windows:
 #   # How the Windows server provides the desktop. Command line: -SessionMode.
 #   #   console          Share the physical console session (default). Clients
 #   #                    cannot resize it: the server never changes the
 #   #                    monitor's resolution.
-#   #   virtual_display  Virtual display driver (not implemented yet).
+#   #   virtual_display  Kasm Virtual Display driver: one resizable virtual
+#   #                    monitor per client screen.
 #   #   multi_session    Per-user sessions (not implemented yet).
 #   session_mode: console
+#   # console: monitor to share, 0 = first. Command line: -Output.
+#   output: 0
+#   virtual_display:
+#     # First monitor until a client sends a layout. -VirtualDisplaySize.
+#     size: 1920x1080
+#     # Render GPU by name or LUID; empty = driver's choice. -VirtualDisplayGpu.
+#     gpu: ""
+#     # Monitors are removed if the server stops. -VirtualDisplayWatchdog.
+#     watchdog_ms: 5000
 
 command_line:
   prompt: true

@@ -26,10 +26,28 @@ windows:
   #                    virtual monitor per client screen (browser window),
   #                    placed where the client arranges them. The server
   #                    must run as SYSTEM or an administrator, in the
-  #                    console session. Command-line options:
-  #                    -VirtualDisplaySize (first monitor, 1920x1080),
-  #                    -VirtualDisplayGpu (render GPU, e.g. NVIDIA),
-  #                    -VirtualDisplayWatchdog (ms, 5000).
+  #                    console session. While it runs, the virtual monitors
+  #                    are the whole desktop; physical screens are off.
+  #                    Settings below under virtual_display.
   #   multi_session    Per-user sessions (not implemented yet).
   # multi_session is accepted by validation but stops the server at startup.
+  # There is no fallback: if virtual_display cannot open the driver, the
+  # server stops with an error.
   session_mode: console
+
+  # console: which monitor to share, 0 = first (command line: -Output).
+  output: 0
+
+  virtual_display:
+    # Size of the first virtual monitor, used until a client sends its own
+    # layout (command line: -VirtualDisplaySize).
+    size: 1920x1080
+    # GPU that renders the virtual monitors: part of its name (e.g. NVIDIA)
+    # or an adapter LUID HHHHHHHH:LLLLLLLL. Empty keeps the driver's choice.
+    # Set it to the NVIDIA GPU for NVENC hardware encoding. Without a GPU the
+    # monitors are rendered in software (command line: -VirtualDisplayGpu).
+    gpu: ""
+    # The driver removes the virtual monitors if the server stops pinging it
+    # for this long, e.g. after a crash. 1000-60000
+    # (command line: -VirtualDisplayWatchdog).
+    watchdog_ms: 5000
