@@ -21,7 +21,8 @@ namespace kasmwin {
     // Share the physical console session: the real monitor and the
     // desktop of whoever is logged in locally.
     Console,
-    // Future: an IddCx virtual display driver (headless, any size).
+    // The Kasm Virtual Display driver (IddCx): headless, resizable, one
+    // virtual monitor per client screen.
     VirtualDisplay,
     // Future: RDS-style per-user sessions.
     MultiSession,
@@ -55,7 +56,7 @@ namespace kasmwin {
 
   inline bool sessionModeImplemented(SessionMode mode)
   {
-    return mode == SessionMode::Console;
+    return mode == SessionMode::Console || mode == SessionMode::VirtualDisplay;
   }
 
   // Whether a client may change the display mode (ExtendedDesktopSize /

@@ -354,6 +354,68 @@ unsigned WinInput::ledState()
 ///////////////////////////////////////////////////////////////////////////
 // Pointer
 
+const WinInput::Area* WinInput::nearestArea(rfb::Point& fb) const
+{
+  const Area* best = NULL;
+  rfb::Point bestPos;
+  long long bestDist = 0;
+  for (const Area& a : areas) {
+    if (a.fb.is_empty())
+      continue;
+    rfb::Point c(std::clamp(fb.x, a.fb.tl.x, a.fb.br.x - 1),
+                 std::clamp(fb.y, a.fb.tl.y, a.fb.br.y - 1));
+    long long dx = c.x - fb.x, dy = c.y - fb.y;
+    long long dist = dx * dx + dy * dy;
+    if (!best || dist < bestDist) {
+      best = &a;
+      bestPos = c;
+      bestDist = dist;
+      if (dist == 0)
+        break;
+    }
+  }
+  if (best)
+    fb = bestPos;
+  return best;
+}
+
+rfb::Point WinInput::toDesktop(const rfb::Point& fb) const
+{
+  rfb::Point p = fb;
+  const Area* a = nearestArea(p);
+  if (!a)
+    return fb;
+  return rfb::Point(a->desktop.x + p.x - a->fb.tl.x,
+                    a->desktop.y + p.y - a->fb.tl.y);
+}
+
+rfb::Point WinInput::toFramebuffer(const rfb::Point& d) const
+{
+  const Area* best = NULL;
+  long long bestDist = 0;
+  rfb::Point bestPos;
+  for (const Area& a : areas) {
+    if (a.fb.is_empty())
+      continue;
+    int w = a.fb.width(), h = a.fb.height();
+    rfb::Point c(std::clamp(d.x, a.desktop.x, a.desktop.x + w - 1),
+                 std::clamp(d.y, a.desktop.y, a.desktop.y + h - 1));
+    long long dx = c.x - d.x, dy = c.y - d.y;
+    long long dist = dx * dx + dy * dy;
+    if (!best || dist < bestDist) {
+      best = &a;
+      bestPos = c;
+      bestDist = dist;
+      if (dist == 0)
+        break;
+    }
+  }
+  if (!best)
+    return d;
+  return rfb::Point(best->fb.tl.x + bestPos.x - best->desktop.x,
+                    best->fb.tl.y + bestPos.y - best->desktop.y);
+}
+
 void WinInput::moveAbsolute(int vx, int vy)
 {
   int sx = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -448,7 +510,8 @@ void WinInput::pointerEvent(const rfb::Point& pos, int buttonMask,
                             int scrollX, int scrollY)
 {
   if (scrollX == 0 && scrollY == 0) {
-    moveAbsolute(output.tl.x + pos.x, output.tl.y + pos.y);
+    rfb::Point d = toDesktop(pos);
+    moveAbsolute(d.x, d.y);
     buttons(buttonMask, skipClick, skipRelease);
   } else {
     scroll(scrollX, scrollY);
@@ -459,22 +522,24 @@ rfb::Point WinInput::relativePointerEvent(int dx, int dy, int buttonMask,
                                           bool skipClick, bool skipRelease,
                                           int scrollX, int scrollY)
 {
-  POINT p;
-  if (!GetCursorPos(&p)) {
-    p.x = output.tl.x;
-    p.y = output.tl.y;
-  }
+  // Move in framebuffer space, the layout the client sees, then map the
+  // result back onto the desktop.
+  POINT cur;
+  rfb::Point fb(0, 0);
+  if (GetCursorPos(&cur))
+    fb = toFramebuffer(rfb::Point(cur.x, cur.y));
 
   if (scrollX == 0 && scrollY == 0) {
-    p.x = std::clamp((int)p.x + dx, output.tl.x, output.br.x - 1);
-    p.y = std::clamp((int)p.y + dy, output.tl.y, output.br.y - 1);
-    moveAbsolute(p.x, p.y);
+    fb = rfb::Point(fb.x + dx, fb.y + dy);
+    nearestArea(fb);
+    rfb::Point d = toDesktop(fb);
+    moveAbsolute(d.x, d.y);
     buttons(buttonMask, skipClick, skipRelease);
   } else {
     scroll(scrollX, scrollY);
   }
 
-  return rfb::Point(p.x - output.tl.x, p.y - output.tl.y);
+  return fb;
 }
 
 ///////////////////////////////////////////////////////////////////////////
@@ -513,8 +578,9 @@ void WinInput::touchEvent(int x, int y, int type, uint32_t id)
 
   Contact& c = contacts[slot];
   c.clientId = id;
-  c.x = output.tl.x + x;
-  c.y = output.tl.y + y;
+  rfb::Point d = toDesktop(rfb::Point(x, y));
+  c.x = d.x;
+  c.y = d.y;
 
   // Every injection frame must contain all contacts that are down.
   std::vector<POINTER_TOUCH_INFO> frame;
@@ -566,9 +632,10 @@ void WinInput::releaseAll()
 
   if (touchReady) {
     for (size_t i = 0; i < contacts.size(); i++) {
-      if (contacts[i].active)
-        touchEvent(contacts[i].x - output.tl.x, contacts[i].y - output.tl.y,
-                   rfb::touchEventEnd, contacts[i].clientId);
+      if (contacts[i].active) {
+        rfb::Point p = toFramebuffer(rfb::Point(contacts[i].x, contacts[i].y));
+        touchEvent(p.x, p.y, rfb::touchEventEnd, contacts[i].clientId);
+      }
     }
   }
 }

@@ -67,6 +67,9 @@ namespace kasmwin {
     // Starts duplicating the given output (0 = primary). Returns false and
     // sets lastError() on failure.
     bool init(int outputIndex);
+    // Same, for the output with this GDI device name (e.g. \\.\DISPLAY7).
+    // Output indexes change whenever monitors come and go; names do not.
+    bool initByName(const std::string &deviceName);
     void shutdown();
 
     int width() const { return width_; }
@@ -83,6 +86,7 @@ namespace kasmwin {
     Result acquire(unsigned timeoutMs, uint8_t *fb, int fbStridePixels, CaptureUpdate &update);
 
   private:
+    bool initAny();
     bool initDxgi(int outputIndex);
     bool createDuplication();
     bool initGdi(int outputIndex);
@@ -90,6 +94,7 @@ namespace kasmwin {
     Result acquireGdi(unsigned timeoutMs, uint8_t *fb, int fbStride, CaptureUpdate &update);
     void readGdiCursorShape(HCURSOR cursor, CaptureUpdate &update);
     bool copyRects(ID3D11Texture2D *frame, const std::vector<RECT> &rects, uint8_t *fb, int fbStride);
+    bool seedFromGdi(uint8_t *fb, int fbStride, CaptureUpdate &update);
     void readCursorShape(CaptureUpdate &update);
 
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
@@ -99,12 +104,14 @@ namespace kasmwin {
     Microsoft::WRL::ComPtr<ID3D11Texture2D> staging_;
 
     int outputIndex_ = 0;
+    std::string deviceName_;   // if set, selects the output instead of the index
     int width_ = 0, height_ = 0;
     rfb::Point origin_;
     std::string outputName_;
     std::string error_;
     bool frameHeld_ = false;
     bool needFullFrame_ = true;
+    bool gdiSeeded_ = false;   // the GDI copy that stands in for a first frame
 
     std::vector<uint8_t> metadata_;
     std::vector<uint8_t> pointerShape_;

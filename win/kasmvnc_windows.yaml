@@ -22,7 +22,14 @@ windows:
   #                    Clients cannot resize it; the server never changes the
   #                    monitor's resolution, and the browser shows the
   #                    desktop at its own size.
-  #   virtual_display  Virtual display driver, resizable (not implemented yet).
+  #   virtual_display  Kasm Virtual Display driver: headless, resizable, one
+  #                    virtual monitor per client screen (browser window),
+  #                    placed where the client arranges them. The server
+  #                    must run as SYSTEM or an administrator, in the
+  #                    console session. Command-line options:
+  #                    -VirtualDisplaySize (first monitor, 1920x1080),
+  #                    -VirtualDisplayGpu (render GPU, e.g. NVIDIA),
+  #                    -VirtualDisplayWatchdog (ms, 5000).
   #   multi_session    Per-user sessions (not implemented yet).
-  # The last two are accepted by validation but stop the server at startup.
+  # multi_session is accepted by validation but stops the server at startup.
   session_mode: console

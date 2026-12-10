@@ -209,8 +209,8 @@ namespace rfb {
         if (screenId < MAX_WEBRTC_SCREENS)
             wrtcCodecMismatch |= 1u << screenId;
     }
-    uint8_t takeWrtcCodecMismatch() {
-        const uint8_t m = wrtcCodecMismatch;
+    WebRTCScreenMask takeWrtcCodecMismatch() {
+        const WebRTCScreenMask m = wrtcCodecMismatch;
         wrtcCodecMismatch = 0;
         return m;
     }
@@ -275,7 +275,7 @@ namespace rfb {
     rdr::OutStream* os;
     network::ImageChannelStream *imageStream;
     network::WebRTCMediaTransport *wrtcScreens[MAX_WEBRTC_SCREENS] = {};
-    uint8_t wrtcCodecMismatch = 0;
+    WebRTCScreenMask wrtcCodecMismatch = 0;
     bool wrtcEncoderFailed = false;
     SMsgReader* reader_;
     SMsgWriter* writer_;

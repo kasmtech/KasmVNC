@@ -259,7 +259,7 @@ namespace rfb {
     network::ImageChannelStream *imageStream() override;
     void attachWrtcTransport(uint8_t screenId, network::WebRTCMediaTransport *t) override;
     bool hasWrtcTransport() const override { return anyWrtcTransport(); }
-    uint8_t takeCodecMismatch() override { return takeWrtcCodecMismatch(); }
+    WebRTCScreenMask takeCodecMismatch() override { return takeWrtcCodecMismatch(); }
     bool takeEncoderFailed() override { return takeWrtcEncoderFailed(); }
 
     // SConnection callbacks
