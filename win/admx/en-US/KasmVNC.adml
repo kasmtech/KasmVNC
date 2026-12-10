@@ -1,0 +1,212 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitionResources xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                           revision="1.0" schemaVersion="1.0"
+                           xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <displayName>KasmVNC</displayName>
+  <description>Group Policy settings for the KasmVNC server for Windows.</description>
+  <resources>
+    <stringTable>
+      <string id="SUPPORTED_KasmVNC">KasmVNC server for Windows (kasmvncserver.exe) with Group Policy support</string>
+
+      <string id="Cat_KasmVNC">KasmVNC</string>
+      <string id="Cat_Network">Network and TLS</string>
+      <string id="Cat_Session">Session</string>
+      <string id="Cat_Clipboard">Clipboard</string>
+      <string id="Cat_Client">Browser client</string>
+      <string id="Cat_Logging">Logging</string>
+      <string id="Cat_VirtualDisplay">Virtual display</string>
+
+      <string id="ListenInterface">Listen address</string>
+      <string id="ListenInterface_Help">Sets the address KasmVNC listens on for browser connections, for example 0.0.0.0 (all IPv4 interfaces), 127.0.0.1 (this computer only) or one interface's address.
+
+kasmvnc.yaml key: network.interface
+
+If you enable this policy, it overrides kasmvnc.yaml and the command line.
+If you disable or do not configure it, kasmvnc.yaml decides (default 0.0.0.0).
+
+Changes apply within seconds: the KasmVNC worker restarts and connected browsers are disconnected.</string>
+
+      <string id="WebsocketPort">Listen port</string>
+      <string id="WebsocketPort_Help">Sets the TCP port KasmVNC listens on for browser connections (HTTPS and websocket), 1-65535.
+
+kasmvnc.yaml key: network.websocket_port
+
+If you enable this policy, it overrides kasmvnc.yaml and the command line. Make sure Windows Firewall allows the port.
+If you disable or do not configure it, kasmvnc.yaml decides.
+
+Changes apply within seconds: the KasmVNC worker restarts and connected browsers are disconnected.</string>
+
+      <string id="RequireTls">Require TLS (HTTPS)</string>
+      <string id="RequireTls_Help">Controls whether browsers must connect over HTTPS.
+
+kasmvnc.yaml key: network.ssl.require_ssl
+
+If you enable this policy, plain HTTP connections are refused.
+If you disable this policy, plain HTTP is allowed as well. Only do this behind a TLS-terminating proxy or for testing: credentials and the screen would otherwise cross the network unencrypted.
+If you do not configure it, kasmvnc.yaml decides (default: required).</string>
+
+      <string id="Certificate">TLS certificate files</string>
+      <string id="Certificate_Help">Sets the PEM certificate (with its chain) and the PEM private key KasmVNC presents to browsers. Both may be the same file. Environment variables such as %ProgramData% are expanded.
+
+kasmvnc.yaml keys: network.ssl.pem_certificate, network.ssl.pem_key
+
+The policy holds file paths only, never the key itself: Group Policy objects are readable by every domain user. Put the files on the local disk where only SYSTEM and Administrators can read them, for example %ProgramData%\KasmVNC, which KasmVNC locks down that way. The private key must not be encrypted.
+
+If you disable or do not configure this policy, kasmvnc.yaml decides; by default KasmVNC creates a self-signed certificate. Certificate problems (missing, unreadable, mismatched key, expired, expiring within 30 days, self-signed) are reported in the KasmVNC/Admin event log.</string>
+
+      <string id="SessionMode">Session mode</string>
+      <string id="SessionMode_Help">Sets how KasmVNC provides the desktop.
+
+Console: share the physical console session, the real monitor and whoever is signed in locally. Browsers cannot resize it.
+Virtual display: use the Kasm Virtual Display driver (headless, resizable, one virtual monitor per browser screen). Physical screens are off while it runs. The driver must be installed.
+
+kasmvnc.yaml key: windows.session_mode
+
+If you disable or do not configure this policy, kasmvnc.yaml decides (default: console). Changes apply within seconds; switching modes disconnects connected browsers.</string>
+      <string id="SessionMode_console">Console (share the physical console)</string>
+      <string id="SessionMode_virtual">Virtual display (Kasm Virtual Display driver)</string>
+
+      <string id="IdleTimeout">Disconnect idle clients</string>
+      <string id="IdleTimeout_Help">Disconnects a browser that sent no input for this many seconds. 0 means never.
+
+kasmvnc.yaml key: user_session.idle_timeout
+
+If you disable or do not configure this policy, kasmvnc.yaml decides (default: never).</string>
+
+      <string id="MaxSessionTime">Maximum connection time</string>
+      <string id="MaxSessionTime_Help">Ends all browser connections once a browser has been connected for this many seconds. KasmVNC then restarts and browsers can connect again. 0 means no limit.
+
+kasmvnc.yaml key: server.auto_shutdown.active_user_session_timeout
+
+If you disable or do not configure this policy, kasmvnc.yaml decides (default: no limit).</string>
+
+      <string id="ClipboardServerToClient">Allow copying from this computer to the browser</string>
+      <string id="ClipboardServerToClient_Help">Controls whether clipboard contents copied on this computer reach the browser.
+
+kasmvnc.yaml key: data_loss_prevention.clipboard.server_to_client.enabled
+
+If you enable this policy, copying to the browser is allowed.
+If you disable this policy, it is blocked; the first blocked copy of each connection is recorded in the KasmVNC/Operational event log (event 2040, sizes only, never contents).
+If you do not configure it, kasmvnc.yaml decides.
+
+Browsers cannot change this setting while the policy is configured.</string>
+
+      <string id="ClipboardServerToClientMaxBytes">Limit the size of copies to the browser</string>
+      <string id="ClipboardServerToClientMaxBytes_Help">Largest clipboard transfer from this computer to the browser, in bytes. 0 means no limit (KasmVNC's own limit is 128 MiB). Larger transfers are refused and logged (event 2040).
+
+kasmvnc.yaml key: data_loss_prevention.clipboard.server_to_client.size
+
+If you disable or do not configure this policy, kasmvnc.yaml decides.</string>
+
+      <string id="ClipboardClientToServer">Allow pasting from the browser to this computer</string>
+      <string id="ClipboardClientToServer_Help">Controls whether clipboard contents from the browser reach this computer.
+
+kasmvnc.yaml key: data_loss_prevention.clipboard.client_to_server.enabled
+
+If you enable this policy, pasting into this computer is allowed.
+If you disable this policy, it is blocked; the first blocked paste of each connection is recorded in the KasmVNC/Operational event log (event 2040, sizes only, never contents).
+If you do not configure it, kasmvnc.yaml decides.
+
+Browsers cannot change this setting while the policy is configured.</string>
+
+      <string id="ClipboardClientToServerMaxBytes">Limit the size of pastes from the browser</string>
+      <string id="ClipboardClientToServerMaxBytes_Help">Largest clipboard transfer from the browser to this computer, in bytes. 0 means no limit (KasmVNC's own limit is 128 MiB). Larger transfers are refused and logged (event 2040).
+
+kasmvnc.yaml key: data_loss_prevention.clipboard.client_to_server.size
+
+If you disable or do not configure this policy, kasmvnc.yaml decides.</string>
+
+      <string id="AllowClientOverride">Allow browsers to change streaming settings</string>
+      <string id="AllowClientOverride_Help">Controls whether a browser may change the server's streaming settings (frame rate, image quality, video mode thresholds) from its settings panel.
+
+kasmvnc.yaml key: runtime_configuration.allow_client_to_override_kasm_server_settings
+
+If you enable this policy, browsers may change them, except any setting that another KasmVNC policy sets: those stay locked whatever this policy says.
+If you disable this policy, browsers cannot change any of them.
+If you do not configure it, kasmvnc.yaml decides.</string>
+
+      <string id="MaxFrameRate">Maximum frame rate</string>
+      <string id="MaxFrameRate_Help">The most screen updates per second KasmVNC sends to each browser, 1-120. Lower values save bandwidth and CPU.
+
+kasmvnc.yaml key: encoding.max_frame_rate
+
+If you enable this policy, browsers cannot change the frame rate, even when browsers are otherwise allowed to change streaming settings.
+If you disable or do not configure it, kasmvnc.yaml decides (default 60).</string>
+
+      <string id="LogLevel">Log file detail</string>
+      <string id="LogLevel_Help">Detail of the KasmVNC log files in %ProgramData%\KasmVNC\logs, 0 (least) to 100 (debug). 30 is the default. The Windows event logs (KasmVNC/Admin, KasmVNC/Operational) are not affected: they always receive their documented events.
+
+kasmvnc.yaml key: logging.level
+
+If you disable or do not configure this policy, kasmvnc.yaml decides.</string>
+
+      <string id="VirtualDisplaySize">Virtual display size</string>
+      <string id="VirtualDisplaySize_Help">Size of the first virtual monitor in virtual display mode, as WIDTHxHEIGHT, for example 1920x1080. It is used until a browser sends its own layout.
+
+kasmvnc.yaml key: windows.virtual_display.size
+
+If you disable or do not configure this policy, kasmvnc.yaml decides (default 1920x1080).</string>
+
+      <string id="VirtualDisplayGpu">Virtual display GPU</string>
+      <string id="VirtualDisplayGpu_Help">The GPU that renders the virtual monitors in virtual display mode: part of its name, for example NVIDIA, or an adapter LUID as HHHHHHHH:LLLLLLLL. Choose the NVIDIA GPU for hardware video encoding.
+
+kasmvnc.yaml key: windows.virtual_display.gpu
+
+If you disable or do not configure this policy, kasmvnc.yaml decides (default: the driver's choice).</string>
+    </stringTable>
+    <presentationTable>
+      <presentation id="ListenInterface">
+        <textBox refId="ListenInterface">
+          <label>Address:</label>
+          <defaultValue>0.0.0.0</defaultValue>
+        </textBox>
+      </presentation>
+      <presentation id="WebsocketPort">
+        <decimalTextBox refId="WebsocketPort" defaultValue="6901" spinStep="1">Port:</decimalTextBox>
+      </presentation>
+      <presentation id="Certificate">
+        <textBox refId="CertificateFile">
+          <label>Certificate (PEM):</label>
+          <defaultValue>%ProgramData%\KasmVNC\server.pem</defaultValue>
+        </textBox>
+        <textBox refId="CertificateKeyFile">
+          <label>Private key (PEM):</label>
+          <defaultValue>%ProgramData%\KasmVNC\server.key</defaultValue>
+        </textBox>
+      </presentation>
+      <presentation id="SessionMode">
+        <dropdownList refId="SessionMode" noSort="true" defaultItem="0">Session mode:</dropdownList>
+      </presentation>
+      <presentation id="IdleTimeout">
+        <decimalTextBox refId="IdleTimeout" defaultValue="0" spinStep="60">Seconds (0 = never):</decimalTextBox>
+      </presentation>
+      <presentation id="MaxSessionTime">
+        <decimalTextBox refId="MaxSessionTime" defaultValue="0" spinStep="3600">Seconds (0 = no limit):</decimalTextBox>
+      </presentation>
+      <presentation id="ClipboardServerToClientMaxBytes">
+        <decimalTextBox refId="ClipboardServerToClientMaxBytes" defaultValue="0" spinStep="1024">Bytes (0 = no limit):</decimalTextBox>
+      </presentation>
+      <presentation id="ClipboardClientToServerMaxBytes">
+        <decimalTextBox refId="ClipboardClientToServerMaxBytes" defaultValue="0" spinStep="1024">Bytes (0 = no limit):</decimalTextBox>
+      </presentation>
+      <presentation id="MaxFrameRate">
+        <decimalTextBox refId="MaxFrameRate" defaultValue="60" spinStep="5">Frames per second:</decimalTextBox>
+      </presentation>
+      <presentation id="LogLevel">
+        <decimalTextBox refId="LogLevel" defaultValue="30" spinStep="10">Level (0-100):</decimalTextBox>
+      </presentation>
+      <presentation id="VirtualDisplaySize">
+        <textBox refId="VirtualDisplaySize">
+          <label>Size (WIDTHxHEIGHT):</label>
+          <defaultValue>1920x1080</defaultValue>
+        </textBox>
+      </presentation>
+      <presentation id="VirtualDisplayGpu">
+        <textBox refId="VirtualDisplayGpu">
+          <label>GPU name or LUID:</label>
+        </textBox>
+      </presentation>
+    </presentationTable>
+  </resources>
+</policyDefinitionResources>

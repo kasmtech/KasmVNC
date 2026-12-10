@@ -35,6 +35,7 @@
 #include "websocket.h"
 #include "jsonescape.h"
 #include <network/Blacklist.h>
+#include <network/audit.h>
 #include "datelog.h"
 #include "GetAPIEnums.h"
 
@@ -1939,6 +1940,7 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
         const char *end = strchr(hdr, '\r');
         if (!end || end - hdr > 256) {
             wserr("Authentication attempt failed, client sent invalid BasicAuth\n");
+            kasm_audit(KASM_AUDIT_AUTH_FAILED, ip, "", "malformed Authorization header");
             bl_addFailure(ip);
             send403(ws_ctx, origip, ip);
             free_ws_ctx(ws_ctx);
@@ -1988,6 +1990,9 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
 
         if (len <= 0 || !auth_ok) {
             wserr("Authentication attempt failed, wrong password for user %s\n", inuser);
+            kasm_audit(KASM_AUDIT_AUTH_FAILED, ip, inuser,
+                       settings.passwdfile ? "unknown user or wrong password"
+                                           : "no password file configured");
             bl_addFailure(ip);
             sprintf(response, "HTTP/1.1 401 Forbidden\r\n"
                               "%s"
@@ -2043,6 +2048,11 @@ done:
     } else {
         ws_ctx->opcode = OPCODE_BINARY;
     }
+
+    // One audit record per websocket session, not per static file: the
+    // browser sends the same credentials with every HTTP request.
+    if (!settings.disablebasicauth)
+        kasm_audit(KASM_AUDIT_AUTH_SUCCEEDED, ip, inuser, "");
 
     handler_msg("using protocol HyBi/IETF 6455\n");
     gen_sha1(headers, sha1);

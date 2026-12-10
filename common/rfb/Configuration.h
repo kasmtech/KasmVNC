@@ -173,6 +173,9 @@ namespace rfb {
     virtual bool isBool() const;
 
     virtual void setImmutable();
+    // An immutable parameter ignores setParam(): set once from the command
+    // line, or locked by Windows Group Policy, so clients cannot change it.
+    bool isImmutable() const { return immutable; }
 
   protected:
     friend class Configuration;

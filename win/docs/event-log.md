@@ -1,0 +1,129 @@
+# KasmVNC Windows Event Log
+
+`kasmvncserver.exe` writes to the Windows Event Log through a manifest-based
+provider. File logging (`logs\service.log`, `logs\kasmvncserver.log`) stays as
+it is, for verbose and debug output. The Event Log gets the events an
+administrator or a SIEM needs.
+
+| | |
+|---|---|
+| Provider | `KasmVNC`, `{ECAC82DB-5037-4444-921B-C1C30080B361}` |
+| Manifest | `kasmvnc-events.man`, next to `kasmvncserver.exe` |
+| Message and resource file | `kasmvncserver.exe` |
+| Channels | `KasmVNC/Admin` (10 MB) and `KasmVNC/Operational` (50 MB), both enabled, overwrite oldest |
+| Event Viewer | Applications and Services Logs > KasmVNC > Admin / Operational |
+
+## Registration
+
+`-InstallService` registers the manifest, and `-UninstallService` unregisters it.
+The MSI should run the same two commands from the install folder:
+
+```powershell
+wevtutil im "C:\Program Files\KasmVNC\kasmvnc-events.man" /rf:"C:\Program Files\KasmVNC\kasmvncserver.exe" /mf:"C:\Program Files\KasmVNC\kasmvncserver.exe"
+```
+
+```powershell
+wevtutil um "C:\Program Files\KasmVNC\kasmvnc-events.man"
+```
+
+Registration needs an elevated prompt. Register from the final install
+folder: the registry records the exe's path, and Event Viewer cannot show
+the messages if the exe moves. An interactive server run without a
+registered manifest still works. Its events are then dropped, because no
+channel exists for them.
+
+## Access
+
+Both channels use the SDDL `O:BAG:SYD:(A;;0xf0007;;;SY)(A;;0x7;;;BA)(A;;0x1;;;S-1-5-32-573)`:
+
+- SYSTEM: full control (the service writes)
+- Administrators: read, write, clear
+- Event Log Readers (S-1-5-32-573): read. Use this group for collectors such
+  as Windows Event Forwarding and SIEM agents rather than an admin account.
+- Other users: nothing. Client addresses and web user names stay private.
+
+## Forwarding
+
+Events can leave the host with Windows Event Forwarding or any agent that
+reads Event Log channels. A source-initiated WEF subscription query for both
+channels:
+
+```xml
+<QueryList>
+  <Query Id="0">
+    <Select Path="KasmVNC/Admin">*</Select>
+    <Select Path="KasmVNC/Operational">*</Select>
+  </Query>
+</QueryList>
+```
+
+The collector needs the manifest registered too, or it shows the events
+without their message text (the fields are still there). Add the forwarding
+account (`NETWORK SERVICE` for WinRM) to Event Log Readers on each source.
+
+Auth events carry the `Audit Success` and `Audit Failure` keywords, so
+queries such as `*[System[band(Keywords,4503599627370496)]]` (Audit Failure)
+work as they do for the Security log.
+
+## What is never logged
+
+Passwords, the Authorization header, password file contents, clipboard
+contents, keystrokes and file contents. Clipboard events record only the
+direction, the reason and the size. User names are the web login name the
+client sent, which may be wrong for a failed login.
+
+## Event IDs
+
+IDs are stable. New events get new IDs, and an ID is never reused for
+something else.
+
+### KasmVNC/Admin
+
+| ID | Level | Event | Fields |
+|----|-------|-------|--------|
+| 1000 | Information | Service started | SessionMode, Build |
+| 1001 | Information | Service stopped | |
+| 1002 | Error | Configuration could not be loaded; no server runs until it is fixed | Message |
+| 1003 | Information | Group Policy applied | Policies (`Name=value, ...`), LockedParameters |
+| 1004 | Error | Group Policy value invalid; no server runs until it is fixed | Message |
+| 1005 | Information | Group Policy or configuration changed; the server restarts | |
+| 1010 | Information | Server worker started | ProcessId, SessionId |
+| 1011 | Error | Server worker failed | ProcessId, ExitCode, RunSeconds, RestartDelayMs |
+| 1012 | Error | Server worker could not start | Message |
+| 1013 | Information | Listening | Interface, Port, Tls |
+| 1020 | Error | Certificate or key unusable | Path, Message |
+| 1021 | Warning | Certificate expires soon (30 days) or has expired | Path, DaysLeft, NotAfter |
+| 1022 | Warning | Self-signed certificate in use | Path |
+| 1030 | Error | Virtual display driver unavailable (`virtual_display` mode) | Message |
+| 1031 | Information | Virtual display ready | Size |
+| 1040 | Warning | `SoftwareSASGeneration` blocks Ctrl+Alt+Del from the service | SoftwareSASGeneration |
+
+### KasmVNC/Operational (audit)
+
+| ID | Level | Keyword | Event | Fields |
+|----|-------|---------|-------|--------|
+| 2000 | Information | | Client connected | Address, User |
+| 2001 | Information | | Client disconnected | Address, User, Reason, ConnectedSeconds |
+| 2010 | Information | Audit Success | Web login succeeded | Address, User |
+| 2011 | Warning | Audit Failure | Web login failed | Address, User, Reason |
+| 2020 | Information | | Worker moved to another console session | PreviousSessionId, SessionId |
+| 2021 | Information | | Windows session change (logon, lock, ...) | SessionId, Change |
+| 2022 | Information | | Input desktop changed (Default / Winlogon) | Previous, Current |
+| 2023 | Information | | Session mode changed | Previous, Current |
+| 2030 | Information | | Ctrl+Alt+Del requested by a client | SoftwareSASGeneration, Result |
+| 2040 | Warning | | Clipboard transfer blocked | Address, User, Direction, Reason, Bytes |
+
+Notes:
+
+- 2010 is logged once per websocket connection, not for every static file
+  the browser loads. A browser's first request without credentials (the 401
+  challenge) is not a failure and is not logged.
+- 2040 with Reason `disabled` is logged once per connection and direction.
+  `too large` and `too soon after the last transfer` are logged each time.
+  Bytes is 0 when the size is not known (a clipboard announcement without
+  data).
+- 2000/2001 and 2010/2011 come from the worker, which runs in the console
+  session. The service events (1000-1012, 1040, 2020, 2021, 2030) come from
+  the service process. Both write to the same channels.
+- The interactive server (not the service) writes the same events when the
+  manifest is registered.

@@ -19,6 +19,7 @@
 
 #include <network/GetAPI.h>
 #include <network/TcpSocket.h>
+#include <network/audit.h>
 
 #include <rfb/ComparingUpdateTracker.h>
 #include <rfb/Encoder.h>
@@ -117,6 +118,18 @@ VNCSConnectionST::VNCSConnectionST(
         user[offset] = '\0';
     }
 
+    {
+        // Websocket peers are "user@address_sec.usec" (websockify.c); keep
+        // the address only. IP addresses never contain '_' or '@'.
+        CharArray peer(sock->getPeerAddress());
+        auditAddress = peer.buf ? peer.buf : "";
+        if (const auto amp = auditAddress.rfind('@'); amp != std::string::npos)
+            auditAddress.erase(0, amp + 1);
+        if (const auto us = auditAddress.rfind('_'); us != std::string::npos)
+            auditAddress.resize(us);
+        kasm_audit(KASM_AUDIT_CLIENT_CONNECTED, auditAddress.c_str(), user, "");
+    }
+
     bool read, write, owner;
     if (!getPerms(read, write, owner)) {
         accessRights &= ~(WRITER_PERMS | AccessView);
@@ -150,6 +163,11 @@ VNCSConnectionST::~VNCSConnectionST()
   VNCServerST::connectionsLog.write(1,"closed: %s (%s)",
                                     peerEndpoint.buf,
                                     (closeReason.buf) ? closeReason.buf : "");
+  {
+    const time_t now = time(nullptr);
+    kasm_audit_disconnect(auditAddress.c_str(), user, closeReason.buf,
+                          now > startTime ? (unsigned long long)(now - startTime) : 0);
+  }
 
   webrtc.shutdown();
 
@@ -478,7 +496,11 @@ void VNCSConnectionST::announceClipboardOrClose(bool available)
 {
   try {
     if (!(accessRights & AccessCutText)) return;
-    if (!rfb::Server::sendCutText) return;
+    if (!rfb::Server::sendCutText) {
+      if (available)
+        auditClipboard(KASM_AUDIT_SERVER_TO_CLIENT, "disabled", 0);
+      return;
+    }
     if (state() != RFBSTATE_NORMAL) return;
     announceClipboard(available);
   } catch(rdr::Exception& e) {
@@ -530,10 +552,15 @@ void VNCSConnectionST::sendBinaryClipboardDataOrClose(const char* mime,
 {
   try {
     if (!(accessRights & AccessCutText)) return;
-    if (!rfb::Server::sendCutText) return;
+    if (!rfb::Server::sendCutText) {
+      auditClipboard(KASM_AUDIT_SERVER_TO_CLIENT, "disabled", len);
+      return;
+    }
     if (rfb::Server::DLP_ClipSendMax && len > (unsigned) rfb::Server::DLP_ClipSendMax) {
+      CharArray peer(sock->getPeerAddress());
       vlog.info("DLP: client %s: refused to send binary clipboard, too large",
-                sock->getPeerAddress());
+                peer.buf);
+      auditClipboard(KASM_AUDIT_SERVER_TO_CLIENT, "too large", len);
       return;
     }
 
@@ -1275,14 +1302,44 @@ void VNCSConnectionST::enableContinuousUpdates(bool enable,
 void VNCSConnectionST::handleClipboardAnnounce(bool available)
 {
   if (!(accessRights & AccessCutText)) return;
-  if (!rfb::Server::acceptCutText) return;
+  if (!rfb::Server::acceptCutText) {
+    if (available)
+      auditClipboard(KASM_AUDIT_CLIENT_TO_SERVER, "disabled", 0);
+    return;
+  }
   server->handleClipboardAnnounce(this, available);
+}
+
+void VNCSConnectionST::clientClipboardRefused(const char* reason, rdr::U32 len)
+{
+  auditClipboard(KASM_AUDIT_CLIENT_TO_SERVER, reason, len);
+}
+
+// A transfer refused because the direction is switched off is reported once
+// per connection and direction (each copy would repeat it); size and rate
+// refusals every time. Sizes only, never contents.
+void VNCSConnectionST::auditClipboard(int direction, const char* reason,
+                                      unsigned long long bytes)
+{
+  if (!strcmp(reason, "disabled")) {
+    bool& done = direction == KASM_AUDIT_SERVER_TO_CLIENT ? auditedSendDisabled
+                                                          : auditedAcceptDisabled;
+    if (done)
+      return;
+    done = true;
+  }
+  kasm_audit_clipboard(auditAddress.c_str(), user,
+                       (kasm_audit_direction)direction, reason, bytes);
 }
 
 void VNCSConnectionST::handleClipboardAnnounceBinary(const unsigned num, const char mimes[][32])
 {
   if (!(accessRights & AccessCutText)) return;
-  if (!rfb::Server::acceptCutText) return;
+  if (!rfb::Server::acceptCutText) {
+    if (num)
+      auditClipboard(KASM_AUDIT_CLIENT_TO_SERVER, "disabled", 0);
+    return;
+  }
   server->handleClipboardAnnounceBinary(this, num, mimes);
 
   const unsigned tolog = server->clipboardId++;
@@ -1737,8 +1794,10 @@ void VNCSConnectionST::writeDataUpdate()
 void VNCSConnectionST::writeBinaryClipboard()
 {
   if (msSince(&lastClipboardOp) < (unsigned) rfb::Server::DLP_ClipDelay) {
+    CharArray peer(sock->getPeerAddress());
     vlog.info("DLP: client %s: refused to send binary clipboard, too soon",
-              sock->getPeerAddress());
+              peer.buf);
+    auditClipboard(KASM_AUDIT_SERVER_TO_CLIENT, "too soon after the last transfer", 0);
     return;
   }
 

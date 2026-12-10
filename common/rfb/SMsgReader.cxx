@@ -306,6 +306,7 @@ void SMsgReader::readBinaryClipboard() const
         (Server::DLP_ClipAcceptMax && (len > static_cast<unsigned>(Server::DLP_ClipAcceptMax) ||
         total_occupied_memory + len > static_cast<unsigned>(Server::DLP_ClipAcceptMax)))) {
         vlog.info("DLP: refused to receive binary clipboard, too large");
+        handler->clientClipboardRefused("too large", len);
 
         is->skip(len);
         continue;

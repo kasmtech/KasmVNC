@@ -48,7 +48,9 @@ namespace kasmwin {
   // nothing for anyone else. Returns false with a message on failure.
   bool secureDataDir(std::string& error);
 
-  // Command line verbs. Each returns the process exit code.
+  // Command line verbs. Each returns the process exit code. Install and
+  // uninstall also register and remove the Event Log manifest
+  // (kasmvnc-events.man next to the exe).
   int installService();
   int uninstallService();
   int startService();
@@ -56,9 +58,16 @@ namespace kasmwin {
 
   // What the service needs from main.cxx.
   struct ServiceConfig {
-    // Loads the YAML layers and the parameters; false on a fatal error.
+    // Loads the YAML layers, the Group Policy and the parameters; false
+    // on a fatal error. Called again when the policy changes.
     std::function<bool()> load;
-    // Valid after load():
+    // Set by load() in either case:
+    std::string loadError;       // why load() failed
+    bool policyError = false;    // ... because of an invalid policy value
+    std::string policySummary;   // "Name=value, ..." of the applied policies
+    std::string lockedParameters;
+    // Valid after a successful load():
+    std::string sessionMode = "console";
     bool virtualDisplay = false;
     std::string virtualDisplaySize, virtualDisplayGpu;
     unsigned watchdogMs = 5000;

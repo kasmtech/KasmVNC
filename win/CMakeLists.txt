@@ -8,7 +8,33 @@ ENDIF()
 
 # --- KasmVNC server for the interactive Windows desktop --------------------
 
+# Event Log manifest -> EventWrite macros (KasmVNCEvents.h) and the message
+# and template resources embedded in the exe. The manifest itself is
+# installed next to the exe for wevtutil im (kasmvncserver -InstallService).
+find_program(KASM_MC_EXECUTABLE mc
+  HINTS "$ENV{WindowsSdkVerBinPath}/x64" "$ENV{WindowsSdkBinPath}/x64")
+if(NOT KASM_MC_EXECUTABLE)
+  message(FATAL_ERROR "mc.exe (Windows SDK message compiler) not found; "
+                      "build from a Visual Studio developer prompt")
+endif()
+set(KASM_EVENTS_MAN ${CMAKE_CURRENT_SOURCE_DIR}/kasmvncserver/events/kasmvnc-events.man)
+set(KASM_EVENTS_DIR ${CMAKE_CURRENT_BINARY_DIR}/events)
+add_custom_command(
+  OUTPUT ${KASM_EVENTS_DIR}/KasmVNCEvents.h ${KASM_EVENTS_DIR}/KasmVNCEvents.rc
+         ${KASM_EVENTS_DIR}/KasmVNCEventsTEMP.BIN ${KASM_EVENTS_DIR}/KasmVNCEvents_MSG00001.bin
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${KASM_EVENTS_DIR}
+  COMMAND ${KASM_MC_EXECUTABLE} -um -h ${KASM_EVENTS_DIR} -r ${KASM_EVENTS_DIR}
+          -z KasmVNCEvents ${KASM_EVENTS_MAN}
+  DEPENDS ${KASM_EVENTS_MAN}
+  COMMENT "Compiling the KasmVNC event manifest"
+  VERBATIM)
+
 add_executable(kasmvncserver
+  ${KASM_EVENTS_DIR}/KasmVNCEvents.h
+  ${KASM_EVENTS_DIR}/KasmVNCEvents.rc
+  kasmvncserver/EventLog.cxx
+  kasmvncserver/Policy.cxx
+  kasmvncserver/PolicyRegistry.cxx
   kasmvncserver/main.cxx
   kasmvncserver/WinDesktop.cxx
   kasmvncserver/DxgiCapture.cxx
@@ -21,7 +47,7 @@ add_executable(kasmvncserver
   # kasmvnc.yaml handling shared with the native Linux launcher
   ${CMAKE_SOURCE_DIR}/unix/vncserver-native/config.cxx)
 
-target_include_directories(kasmvncserver PRIVATE ${CMAKE_SOURCE_DIR}/win/kasmvncserver)
+target_include_directories(kasmvncserver PRIVATE ${CMAKE_SOURCE_DIR}/win/kasmvncserver ${KASM_EVENTS_DIR})
 target_link_libraries(kasmvncserver
   rfb network rdr os
   yaml
@@ -39,12 +65,17 @@ target_link_libraries(kasmvncpasswd kasm_win32_compat OpenSSL::Crypto)
 
 # Ship the vcpkg DLLs the build copied next to the programs (applocal).
 install(DIRECTORY $<TARGET_FILE_DIR:kasmvncserver>/ DESTINATION .
-        FILES_MATCHING PATTERN "*.dll" PATTERN "CMakeFiles" EXCLUDE)
+        FILES_MATCHING PATTERN "*.dll" PATTERN "CMakeFiles" EXCLUDE PATTERN "events" EXCLUDE)
 install(TARGETS kasmvncserver kasmvncpasswd RUNTIME DESTINATION .)
 install(FILES
   ${CMAKE_SOURCE_DIR}/unix/kasmvnc_defaults.yaml
   ${CMAKE_SOURCE_DIR}/win/kasmvnc_windows.yaml
+  ${KASM_EVENTS_MAN}
   DESTINATION .)
+
+# Group Policy templates: copy to PolicyDefinitions (or the central store),
+# or import into Intune. See win/docs/group-policy.md.
+install(DIRECTORY ${CMAKE_SOURCE_DIR}/win/admx/ DESTINATION policy)
 
 # The web client, built from the kasmweb submodule (npm run build).
 set(KASMVNC_WWW_DIR "${CMAKE_SOURCE_DIR}/kasmweb/dist" CACHE PATH

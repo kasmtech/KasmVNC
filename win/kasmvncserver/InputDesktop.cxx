@@ -7,6 +7,7 @@
  */
 
 #include "InputDesktop.h"
+#include "EventLog.h"
 
 #include <rfb/LogWriter.h>
 
@@ -76,10 +77,12 @@ bool InputDesktop::sync()
   warned = false;
 
   const bool first = current.empty();
-  if (!first)
+  if (!first) {
     vlog.info("Input desktop changed from %s to %s", current.c_str(), name.c_str());
-  else
+    kasmwin::events::inputDesktopChanged(current, name);
+  } else {
     vlog.info("Attached to input desktop %s", name.c_str());
+  }
 
   // The previous handle is no longer the thread's desktop.
   if (attached)

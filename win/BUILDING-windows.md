@@ -204,11 +204,25 @@ write the settings, and start the service:
 `-StopService`, `-UninstallService` and `sc.exe` work as usual. Uninstall leaves
 `%ProgramData%\KasmVNC` in place.
 
+`-InstallService` also registers the Event Log provider from
+`kasmvnc-events.man` next to the exe, and `-UninstallService` unregisters it.
+Events go to Applications and Services Logs > KasmVNC > Admin and
+Operational. See [docs/event-log.md](docs/event-log.md) for the event IDs and
+forwarding. Group Policy (`HKLM\SOFTWARE\Policies\KasmVNC`) overrides the YAML
+and locks the settings it names against the browser client. The templates
+are in the package's `policy` folder. See
+[docs/group-policy.md](docs/group-policy.md).
+
 The service takes no command line parameters. It reads the same YAML layers as
 the interactive server, without the per-user one:
 
 1. `kasmvnc_defaults.yaml` and `kasmvnc_windows.yaml` next to the executable
 2. `%ProgramData%\KasmVNC\kasmvnc.yaml`
+3. Group Policy, which wins over both
+
+If the configuration or a policy value is invalid, the service keeps running
+without a server and logs event 1002 or 1004. A fixed policy applies by
+itself; after fixing the YAML, restart the service.
 
 | File in `%ProgramData%\KasmVNC` | What |
 |-----------------------------------|------|
@@ -216,7 +230,7 @@ the interactive server, without the per-user one:
 | `.kasmpasswd` | web logins (`${HOME}` is this folder for the service) |
 | `self.pem` | created on first start unless `network.ssl` names another certificate |
 | `passwd` | the fixed VncAuth placeholder, as for the interactive server |
-| `logs\service.log` | the service: start, stop, session changes, worker restarts, Ctrl+Alt+Del |
+| `logs\service.log` | the service: start, stop, session changes, worker restarts, Ctrl+Alt+Del (the important ones also go to the Event Log) |
 | `logs\kasmvncserver.log` | the worker's server log; moved to `.log.1` at 10 MB |
 | `crash-<pid>.dmp` | minidumps |
 
