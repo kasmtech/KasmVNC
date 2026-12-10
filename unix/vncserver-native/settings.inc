@@ -8,6 +8,12 @@ const std::vector<Option> &options() {
         // Context::windowsServer is set (see windowsOnlyOptions).
         {"SessionMode",
          {{"windows.session_mode", "ANY", "", "", {"console", "virtual_display", "multi_session"}}}                                        },
+        {"Output",                         {{"windows.output", "INT", "^[0-9]+$", "must be a monitor index (0 = first)", {}}}             },
+        {"VirtualDisplaySize",
+         {{"windows.virtual_display.size", "ANY", "^[0-9]+x[0-9]+$", "must be WIDTHxHEIGHT, for example 1920x1080", {}}}                  },
+        {"VirtualDisplayGpu",              {{"windows.virtual_display.gpu", "ANY", "", "", {}}}                                            },
+        {"VirtualDisplayWatchdog",
+         {{"windows.virtual_display.watchdog_ms", "INT", "^[0-9]+$", "must be milliseconds (1000-60000)", {}}}                           },
         {"depth",                          {{"desktop.pixel_depth", "ANY", "", "", {"16", "24", "32"}}}                                    },
         {"noWebsocket",                    {{"network.protocol", "ANY", "", "", {"http", "vnc"}}}                                          },
         {"websocketPort",                  {{"network.websocket_port", "ANY", "^(auto|\\d+)$", "must be one a number or 'auto'", {}}}      },

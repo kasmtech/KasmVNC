@@ -65,6 +65,21 @@ bool DxgiCapture::init(int outputIndex)
 {
   shutdown();
   outputIndex_ = outputIndex;
+  deviceName_.clear();
+  return initAny();
+}
+
+bool DxgiCapture::initByName(const std::string &deviceName)
+{
+  shutdown();
+  outputIndex_ = -1;
+  deviceName_ = deviceName;
+  return initAny();
+}
+
+bool DxgiCapture::initAny()
+{
+  const int outputIndex = outputIndex_;
   attachToInputDesktop();
 
   if (initDxgi(outputIndex))
@@ -112,11 +127,29 @@ namespace {
     return TRUE;
   }
 
-  // Monitors with the primary first, matching DXGI's usual numbering.
-  bool findMonitor(int index, MONITORINFOEXW &out)
+  std::string narrowName(const wchar_t *name)
+  {
+    char buf[64];
+    if (!WideCharToMultiByte(CP_UTF8, 0, name, -1, buf, sizeof(buf), nullptr, nullptr))
+      return std::string();
+    return buf;
+  }
+
+  // By GDI name if one is given, else by index with the primary first,
+  // matching DXGI's usual numbering.
+  bool findMonitor(int index, const std::string &name, MONITORINFOEXW &out)
   {
     MonitorList list;
     EnumDisplayMonitors(nullptr, nullptr, collectMonitor, reinterpret_cast<LPARAM>(&list));
+    if (!name.empty()) {
+      for (const MONITORINFOEXW &m : list.monitors) {
+        if (_stricmp(narrowName(m.szDevice).c_str(), name.c_str()) == 0) {
+          out = m;
+          return true;
+        }
+      }
+      return false;
+    }
     std::stable_partition(list.monitors.begin(), list.monitors.end(),
                           [](const MONITORINFOEXW &m) { return (m.dwFlags & MONITORINFOF_PRIMARY) != 0; });
     if (index < 0 || index >= static_cast<int>(list.monitors.size()))
@@ -129,8 +162,9 @@ namespace {
 bool DxgiCapture::initGdi(int outputIndex)
 {
   MONITORINFOEXW mi;
-  if (!findMonitor(outputIndex, mi)) {
-    error_ = "no monitor with index " + std::to_string(outputIndex);
+  if (!findMonitor(outputIndex, deviceName_, mi)) {
+    error_ = deviceName_.empty() ? "no monitor with index " + std::to_string(outputIndex)
+                                 : "no monitor named " + deviceName_;
     return false;
   }
 
@@ -206,7 +240,7 @@ DxgiCapture::Result DxgiCapture::acquireGdi(unsigned timeoutMs, uint8_t *fb, int
 
   // Resolution or layout change
   MONITORINFOEXW mi;
-  if (!findMonitor(outputIndex_, mi) ||
+  if (!findMonitor(outputIndex_, deviceName_, mi) ||
       mi.rcMonitor.right - mi.rcMonitor.left != width_ || mi.rcMonitor.bottom - mi.rcMonitor.top != height_ ||
       mi.rcMonitor.left != origin_.x || mi.rcMonitor.top != origin_.y) {
     vlog.info("Display layout changed, restarting GDI capture");
@@ -375,7 +409,11 @@ bool DxgiCapture::initDxgi(int outputIndex)
       candidate->GetDesc(&desc);
       if (!desc.AttachedToDesktop)
         continue;
-      if (index++ == outputIndex) {
+      const bool match = deviceName_.empty()
+                           ? index == outputIndex
+                           : _stricmp(narrowName(desc.DeviceName).c_str(), deviceName_.c_str()) == 0;
+      index++;
+      if (match) {
         output = candidate;
         break;
       }
@@ -385,7 +423,8 @@ bool DxgiCapture::initDxgi(int outputIndex)
   }
 
   if (!output) {
-    error_ = "no desktop output with index " + std::to_string(outputIndex);
+    error_ = deviceName_.empty() ? "no desktop output with index " + std::to_string(outputIndex)
+                                 : "no desktop output named " + deviceName_;
     return false;
   }
 
@@ -459,8 +498,46 @@ bool DxgiCapture::createDuplication()
   }
 
   needFullFrame_ = true;
+  gdiSeeded_ = false;
   vlog.info("Duplicating %s (%dx%d at %d,%d)", outputName_.c_str(), width_, height_, origin_.x, origin_.y);
   return true;
+}
+
+bool DxgiCapture::seedFromGdi(uint8_t *fb, int fbStride, CaptureUpdate &update)
+{
+  HDC screen = GetDC(nullptr);
+  if (!screen)
+    return false;
+  HDC mem = CreateCompatibleDC(screen);
+  BITMAPINFO bi{};
+  bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+  bi.bmiHeader.biWidth = width_;
+  bi.bmiHeader.biHeight = -height_; // top-down
+  bi.bmiHeader.biPlanes = 1;
+  bi.bmiHeader.biBitCount = 32;
+  bi.bmiHeader.biCompression = BI_RGB;
+  void *bits = nullptr;
+  HBITMAP dib = mem ? CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+  bool ok = false;
+  if (dib) {
+    HGDIOBJ old = SelectObject(mem, dib);
+    ok = BitBlt(mem, 0, 0, width_, height_, screen, origin_.x, origin_.y, SRCCOPY) != FALSE;
+    GdiFlush();
+    if (ok) {
+      const auto *src = static_cast<const uint8_t *>(bits);
+      const size_t rowBytes = static_cast<size_t>(width_) * 4;
+      for (int y = 0; y < height_; y++)
+        memcpy(fb + static_cast<size_t>(y) * fbStride * 4, src + y * rowBytes, rowBytes);
+      update.changed.assign_union(rfb::Region(rfb::Rect(0, 0, width_, height_)));
+      vlog.debug("No frame yet from %s; copied it through GDI", outputName_.c_str());
+    }
+    SelectObject(mem, old);
+    DeleteObject(dib);
+  }
+  if (mem)
+    DeleteDC(mem);
+  ReleaseDC(nullptr, screen);
+  return ok;
 }
 
 DxgiCapture::Result DxgiCapture::acquire(unsigned timeoutMs, uint8_t *fb, int fbStride, CaptureUpdate &update)
@@ -487,8 +564,17 @@ DxgiCapture::Result DxgiCapture::acquire(unsigned timeoutMs, uint8_t *fb, int fb
   ComPtr<IDXGIResource> resource;
   HRESULT hr = dupl_->AcquireNextFrame(timeoutMs, &info, &resource);
 
-  if (hr == DXGI_ERROR_WAIT_TIMEOUT)
+  if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
+    // A new duplication of an indirect display (a virtual monitor) gets no
+    // frame until something on it redraws: an idle desktop stays black.
+    // Copy the output once through GDI; needFullFrame_ stays set, so the
+    // first real frame is still copied whole.
+    if (needFullFrame_ && !gdiSeeded_ && seedFromGdi(fb, fbStride, update)) {
+      gdiSeeded_ = true;
+      return Result::Updated;
+    }
     return Result::NoChange;
+  }
 
   if (hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_INVALID_CALL) {
     // Mode change, desktop switch or fullscreen transition

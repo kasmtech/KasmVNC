@@ -89,7 +89,9 @@ static IntParameter outputIndex("Output",
 static StringParameter sessionModeParam("SessionMode",
                                         "How the desktop is provided: console "
                                         "(share the physical console session), "
-                                        "virtual_display or multi_session "
+                                        "virtual_display (Kasm Virtual Display "
+                                        "driver, one monitor per client screen) "
+                                        "or multi_session "
                                         "(not implemented yet)",
                                         "console");
 
@@ -401,7 +403,7 @@ static void usage(const char* prog)
 {
   fprintf(stderr,
           "Usage: %s [-config a.yaml,b.yaml | -noconfig] [-Output N] "
-          "[-SessionMode console] "
+          "[-SessionMode console|virtual_display] "
           "[-<param> <value> ...]\n\n"
           "Without -config, these files are read in order when present:\n"
           "  <install dir>\\kasmvnc_defaults.yaml, kasmvnc_windows.yaml\n"
@@ -463,8 +465,9 @@ int main(int argc, char** argv)
     return 1;
   }
   if (!kasmwin::sessionModeImplemented(sessionMode)) {
-    vlog.error("Session mode %s is not implemented yet; only console is "
-               "available", kasmwin::sessionModeName(sessionMode));
+    vlog.error("Session mode %s is not implemented yet; console and "
+               "virtual_display are available",
+               kasmwin::sessionModeName(sessionMode));
     return 1;
   }
   vlog.info("Session mode: %s", kasmwin::sessionModeName(sessionMode));

@@ -3208,6 +3208,39 @@ sub  DefineConfigSettings {
     }),
     KasmVNC::ConfigSetting->new({
         configKey => KasmVNC::ConfigKey->new({
+          name => "windows.output",
+          validator => KasmVNC::PatternValidator->new({
+            pattern => qr/^\d+$/,
+            errorMessage => "must be a monitor index (0 = first)"
+          })
+        })
+    }),
+    KasmVNC::ConfigSetting->new({
+        configKey => KasmVNC::ConfigKey->new({
+          name => "windows.virtual_display.size",
+          validator => KasmVNC::PatternValidator->new({
+            pattern => qr/^\d+x\d+$/,
+            errorMessage => "must be WIDTHxHEIGHT, for example 1920x1080"
+          })
+        })
+    }),
+    KasmVNC::ConfigSetting->new({
+        configKey => KasmVNC::ConfigKey->new({
+          name => "windows.virtual_display.gpu",
+          type => KasmVNC::ConfigKey::ANY
+        })
+    }),
+    KasmVNC::ConfigSetting->new({
+        configKey => KasmVNC::ConfigKey->new({
+          name => "windows.virtual_display.watchdog_ms",
+          validator => KasmVNC::PatternValidator->new({
+            pattern => qr/^\d+$/,
+            errorMessage => "must be milliseconds (1000-60000)"
+          })
+        })
+    }),
+    KasmVNC::ConfigSetting->new({
+        configKey => KasmVNC::ConfigKey->new({
           name => "network.udp.turn_server",
           validator => KasmVNC::CallbackValidator->new({
             isValidCallback => sub {

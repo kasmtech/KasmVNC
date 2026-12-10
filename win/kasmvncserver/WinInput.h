@@ -26,9 +26,23 @@ namespace kasmwin {
     WinInput();
     ~WinInput();
 
-    // Position of the captured output on the virtual desktop. Pointer
-    // coordinates from clients are relative to this rectangle.
-    void setOutputRect(const rfb::Rect& r) { output = r; }
+    // One screen: a rectangle of the framebuffer and the position of its
+    // top-left corner on the Windows virtual desktop. Client coordinates
+    // go through the area that holds them, or the nearest one. Windows
+    // may place a monitor elsewhere than the client put its screen (it
+    // closes gaps and removes overlaps), so one offset is not enough.
+    struct Area {
+      rfb::Rect fb;
+      rfb::Point desktop;
+    };
+    void setAreas(const std::vector<Area>& a) { areas = a; }
+    // A single output at r on the virtual desktop (console mode).
+    void setOutputRect(const rfb::Rect& r) {
+      areas.assign(1, Area{rfb::Rect(0, 0, r.width(), r.height()), r.tl});
+    }
+
+    rfb::Point toDesktop(const rfb::Point& fb) const;
+    rfb::Point toFramebuffer(const rfb::Point& desktop) const;
 
     void pointerEvent(const rfb::Point& pos, int buttonMask,
                       bool skipClick, bool skipRelease,
@@ -56,7 +70,11 @@ namespace kasmwin {
     static INPUT unicodeInput(uint16_t unit, bool down);
     static bool send(std::vector<INPUT>& in);
 
-    rfb::Rect output;
+    // Moves fb into the nearest area and returns that area (NULL when
+    // there are none).
+    const Area* nearestArea(rfb::Point& fb) const;
+
+    std::vector<Area> areas;
     int lastButtons;
     // Keys currently held, keyed by (keycode or keysym). The value lists
     // the INPUTs that release it again.

@@ -88,7 +88,7 @@ CandidateDecision checkRemoteCandidate(size_t acceptedSoFar, size_t len, bool ic
 
 class TrailingIdrAccumulator {
 public:
-    static constexpr int MAX_SCREENS = 8;
+    static constexpr int MAX_SCREENS = 16;
     static constexpr int64_t WINDOW_NS = 2'000'000'000LL;
     static constexpr int MIN_AREA_PERCENT = 5;
 

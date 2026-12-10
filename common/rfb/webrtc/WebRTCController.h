@@ -73,7 +73,7 @@ namespace rfb {
     virtual network::ImageChannelStream *imageStream() = 0;
     virtual void attachWrtcTransport(uint8_t screenId, network::WebRTCMediaTransport *t) = 0;
     virtual bool hasWrtcTransport() const = 0;
-    virtual uint8_t takeCodecMismatch() = 0;
+    virtual WebRTCScreenMask takeCodecMismatch() = 0;
     virtual bool takeEncoderFailed() = 0;
     virtual void requestWatermark() = 0;
 
@@ -209,7 +209,7 @@ namespace rfb {
 
     void tickTrailingVideoIdr();
     bool inTrailingIdrTick{false};
-    rdr::U8 trailingIdrScreens{0};
+    WebRTCScreenMask trailingIdrScreens{0};
     webrtcpolicy::TrailingIdrAccumulator trailingIdrArea;
 
     void tickMaintenance();
@@ -255,7 +255,7 @@ namespace rfb {
     bool imageRequestDeferred = false;
 
     // Bit N is set for each screen N that exists in the current layout.
-    uint8_t activeScreenMask() const;
+    WebRTCScreenMask activeScreenMask() const;
 
     WebRTCHost &host;
     Timer trailingIdrTimer;

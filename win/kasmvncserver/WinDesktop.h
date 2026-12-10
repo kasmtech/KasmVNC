@@ -14,6 +14,16 @@
 //
 // Everything that touches VNCServerST happens on that one thread, exactly
 // like Xvnc's block handler.
+//
+// The framebuffer holds one or more outputs (monitors), each captured by its
+// own DxgiCapture straight into its rectangle of the framebuffer:
+//
+//   console          one output, the -Output N monitor, at 0,0
+//   virtual_display  one virtual monitor per client screen (Kasm Virtual
+//                    Display driver). The client owns the layout: screen id =
+//                    monitor id, each output sits where the client put the
+//                    screen, the framebuffer is the bounding box, and the
+//                    server reports exactly the layout the client asked for.
 
 #ifndef KASMWIN_WINDESKTOP_H
 #define KASMWIN_WINDESKTOP_H
@@ -21,6 +31,8 @@
 #include <atomic>
 #include <list>
 #include <memory>
+#include <string>
+#include <vector>
 
 #include <rfb/PixelBuffer.h>
 #include <rfb/SDesktop.h>
@@ -28,6 +40,7 @@
 
 #include "DxgiCapture.h"
 #include "SessionMode.h"
+#include "VirtualDisplay.h"
 #include "WinClipboard.h"
 #include "WinInput.h"
 
@@ -74,29 +87,55 @@ namespace kasmwin {
     void touchEvent(int x, int y, int type, uint32_t id) override;
 
   private:
+    // One captured monitor and where it sits in the framebuffer.
+    struct Output {
+      unsigned id = 0;             // screen id (virtual_display: monitor id)
+      rfb::Rect rect;              // in the framebuffer
+      rfb::Point desktopPos;       // virtual_display: where Windows put it
+      std::string gdiName;         // virtual_display: capture by name
+      std::unique_ptr<DxgiCapture> capture;
+      bool open = false;
+      DWORD lastRetry = 0;
+      bool cursorVisible = false;  // the pointer is on this output
+    };
+
     // Decides, among other things, whether clients may resize.
     const SessionMode sessionMode;
 
-    bool openCapture();
+    bool openOutput(Output& o);
+    void closeOutputs();
+    void reopenOutputs();
     void resizeFramebuffer(int w, int h);
     rfb::ScreenSet computeLayout() const;
+    void setInputRect();
     void pollSockets(int timeoutMs);
     void captureOnce(unsigned timeoutMs);
-    void applyCursor(const CaptureUpdate& u);
+    void applyCursor(const CaptureUpdate& u, Output& o);
     void drainWakeup();
     unsigned frameIntervalMs() const;
+
+    // virtual_display
+    void initVirtualDisplay();
+    bool applyVirtualLayout(int fbWidth, int fbHeight,
+                            const rfb::ScreenSet& layout);
+    unsigned int setVirtualScreenLayout(int fb_width, int fb_height,
+                                        const rfb::ScreenSet& layout);
 
     rfb::VNCServerST* server;
     std::list<network::SocketListener*> listeners;
     std::unique_ptr<rfb::ManagedPixelBuffer> pb;
     rfb::PixelFormat pf;
 
-    DxgiCapture capture;
-    int outputIndex;
-    bool captureOpen;
+    std::vector<Output> outputs;
+    size_t waitTurn;       // which output blocks in AcquireNextFrame
+    int outputIndex;       // console: the -Output monitor
+    // Windows desktop coordinates of framebuffer pixel 0,0
+    rfb::Point desktopOrigin;
+    std::unique_ptr<VirtualDisplay> vdisplay;
+    rfb::ScreenSet vlayout;  // virtual_display: the layout in effect
+
     bool running;          // clients connected (between start and stop)
     std::atomic<bool> stopRequested;
-    DWORD lastCaptureRetry;
 
     WinInput input;
     WinClipboard clipboard;

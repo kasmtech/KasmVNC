@@ -23,7 +23,8 @@ namespace launcher {
 #include "settings.inc"
 #include "timezone-links.inc"
     const std::set<std::string> &windowsOnlyOptions() {
-        static const std::set<std::string> names{"SessionMode"};
+        static const std::set<std::string> names{
+            "SessionMode", "Output", "VirtualDisplaySize", "VirtualDisplayGpu", "VirtualDisplayWatchdog"};
         return names;
     }
     namespace {
@@ -665,7 +666,8 @@ namespace launcher {
                 continue;
             if (name == "noWebsocket" && protocol != "vnc")
                 continue;
-            if (name == "SessionMode" && v.empty())
+            // An empty Windows setting means "use the server default".
+            if (windowsOnlyOptions().contains(name) && v.empty())
                 continue;
             if (name == "AlwaysShared" && v != "shared")
                 continue;

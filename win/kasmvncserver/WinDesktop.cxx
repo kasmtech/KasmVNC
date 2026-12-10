@@ -9,10 +9,12 @@
 #include "WinDesktop.h"
 
 #include <io.h>
+#include <stdio.h>
 #include <string.h>
 #include <vector>
 
 #include <network/TcpSocket.h>
+#include <rfb/Configuration.h>
 #include <rfb/LogWriter.h>
 #include <rfb/ServerCore.h>
 #include <rfb/VNCServerST.h>
@@ -31,26 +33,53 @@ extern "C" int wakeuppipe[2];
 static const rfb::PixelFormat bgrx(32, 24, false, true, 255, 255, 255,
                                    16, 8, 0);
 
+// session mode virtual_display
+static rfb::StringParameter virtualDisplaySize(
+  "VirtualDisplaySize",
+  "virtual_display: size of the first virtual monitor, used until a client "
+  "sends its own layout", "1920x1080");
+static rfb::StringParameter virtualDisplayGpu(
+  "VirtualDisplayGpu",
+  "virtual_display: GPU that renders the virtual monitors, as part of its "
+  "name (e.g. NVIDIA) or an adapter LUID HHHHHHHH:LLLLLLLL; empty keeps the "
+  "driver's choice", "");
+static rfb::IntParameter virtualDisplayWatchdog(
+  "VirtualDisplayWatchdog",
+  "virtual_display: milliseconds without a heartbeat after which the driver "
+  "removes the virtual monitors (the server sends one every quarter of it)",
+  5000, 1000, 60000);
+
 WinDesktop::WinDesktop(std::list<SocketListener*> listeners_,
                        const char* name, int outputIndex_,
                        SessionMode mode,
                        const rfb::video_encoders::EncoderProbe& probe)
   : sessionMode(mode), server(NULL), listeners(listeners_), pf(bgrx),
-    outputIndex(outputIndex_), captureOpen(false), running(false),
-    stopRequested(false), lastCaptureRetry(0),
+    waitTurn(0), outputIndex(outputIndex_), running(false),
+    stopRequested(false),
     clipboard(rfb::Server::DLP_Clip_Types), lastLeds(rfb::ledUnknown),
     cursorVisible(true)
 {
   // The framebuffer must exist before the server: clients get its size in
-  // ServerInit. Capture once to learn the output geometry.
-  if (!openCapture())
-    throw rdr::Exception("Cannot capture the desktop: %s",
-                         capture.lastError().c_str());
-
-  pb.reset(new rfb::ManagedPixelBuffer(pf, capture.width(), capture.height()));
-  input.setOutputRect(rfb::Rect(capture.origin().x, capture.origin().y,
-                                capture.origin().x + capture.width(),
-                                capture.origin().y + capture.height()));
+  // ServerInit.
+  if (sessionMode == SessionMode::VirtualDisplay) {
+    initVirtualDisplay();
+  } else {
+    // Capture once to learn the output geometry.
+    outputs.resize(1);
+    Output& o = outputs[0];
+    o.capture.reset(new DxgiCapture);
+    if (!openOutput(o))
+      throw rdr::Exception("Cannot capture the desktop: %s",
+                           o.capture->lastError().c_str());
+    pb.reset(new rfb::ManagedPixelBuffer(pf, o.capture->width(),
+                                         o.capture->height()));
+    o.rect = pb->getRect();
+    desktopOrigin = o.capture->origin();
+    vlog.info("Capturing %s (%dx%d at %d,%d)",
+              o.capture->outputName().c_str(), o.capture->width(),
+              o.capture->height(), desktopOrigin.x, desktopOrigin.y);
+  }
+  setInputRect();
 
   server = new rfb::VNCServerST(name, this, probe);
   server->setPixelBuffer(pb.get(), computeLayout());
@@ -61,10 +90,6 @@ WinDesktop::WinDesktop(std::list<SocketListener*> listeners_,
 
   if (!clipboard.start())
     vlog.error("Clipboard sharing is unavailable");
-
-  vlog.info("Capturing %s (%dx%d at %d,%d)", capture.outputName().c_str(),
-            capture.width(), capture.height(),
-            capture.origin().x, capture.origin().y);
 }
 
 WinDesktop::~WinDesktop()
@@ -76,25 +101,85 @@ WinDesktop::~WinDesktop()
     delete listeners.back();
     listeners.pop_back();
   }
-  capture.shutdown();
+  closeOutputs();
+  // Removes the virtual monitors; Windows brings back the displays it had.
+  vdisplay.reset();
 }
 
-bool WinDesktop::openCapture()
+bool WinDesktop::openOutput(Output& o)
 {
-  captureOpen = capture.init(outputIndex);
-  lastCaptureRetry = GetTickCount();
-  return captureOpen;
+  DxgiCapture& c = *o.capture;
+  bool ok = o.gdiName.empty() ? c.init(outputIndex) : c.initByName(o.gdiName);
+  o.lastRetry = GetTickCount();
+  if (ok && !o.gdiName.empty() &&
+      (c.width() != o.rect.width() || c.height() != o.rect.height())) {
+    // A capture larger than its place would write over its neighbours.
+    vlog.error("%s is %dx%d, not %dx%d yet; waiting", o.gdiName.c_str(),
+               c.width(), c.height(), o.rect.width(), o.rect.height());
+    c.shutdown();
+    ok = false;
+  }
+  o.open = ok;
+  return ok;
+}
+
+void WinDesktop::closeOutputs()
+{
+  for (Output& o : outputs) {
+    o.capture->shutdown();
+    o.open = false;
+    o.cursorVisible = false;
+  }
+}
+
+// A fresh duplication always delivers an initial frame, which DxgiCapture
+// copies in full. That replaces whatever went stale while paused.
+void WinDesktop::reopenOutputs()
+{
+  for (Output& o : outputs) {
+    o.capture->shutdown();
+    if (!openOutput(o))
+      vlog.info("Cannot capture %s yet: %s",
+                o.gdiName.empty() ? "the desktop" : o.gdiName.c_str(),
+                o.capture->lastError().c_str());
+  }
+  if (sessionMode != SessionMode::VirtualDisplay && outputs[0].open) {
+    DxgiCapture& c = *outputs[0].capture;
+    desktopOrigin = c.origin();
+    resizeFramebuffer(c.width(), c.height());
+    setInputRect();
+  }
 }
 
 rfb::ScreenSet WinDesktop::computeLayout() const
 {
+  if (sessionMode == SessionMode::VirtualDisplay)
+    return vlayout;
   rfb::ScreenSet layout;
   layout.add_screen(rfb::Screen(0, 0, 0, pb->width(), pb->height(), 0));
   return layout;
 }
 
+void WinDesktop::setInputRect()
+{
+  if (sessionMode == SessionMode::VirtualDisplay) {
+    // Each screen maps on its own: Windows may have moved a monitor away
+    // from where the client put it (no overlaps, no gaps).
+    std::vector<WinInput::Area> areas;
+    for (const Output& o : outputs)
+      areas.push_back(WinInput::Area{o.rect, o.desktopPos});
+    input.setAreas(areas);
+    return;
+  }
+  input.setOutputRect(rfb::Rect(desktopOrigin.x, desktopOrigin.y,
+                                desktopOrigin.x + pb->width(),
+                                desktopOrigin.y + pb->height()));
+}
+
+// console: the framebuffer follows the captured monitor's size.
 void WinDesktop::resizeFramebuffer(int w, int h)
 {
+  outputs[0].rect = rfb::Rect(0, 0, w, h);
   if (w == pb->width() && h == pb->height())
     return;
 
@@ -106,6 +191,130 @@ void WinDesktop::resizeFramebuffer(int w, int h)
   layout.add_screen(rfb::Screen(0, 0, 0, w, h, 0));
   server->setPixelBuffer(next, layout);
   pb.reset(next);
+}
+
+///////////////////////////////////////////////////////////////////////////
+// virtual_display
+
+void WinDesktop::initVirtualDisplay()
+{
+  vdisplay.reset(new VirtualDisplay);
+  if (!vdisplay->open((unsigned)(int)virtualDisplayWatchdog))
+    throw rdr::Exception("virtual_display: %s",
+                         vdisplay->lastError().c_str());
+
+  const char* gpu = virtualDisplayGpu;
+  if (gpu && *gpu && !vdisplay->setRenderAdapter(gpu))
+    vlog.error("%s; keeping the driver's render GPU",
+               vdisplay->lastError().c_str());
+
+  int w = 0, h = 0;
+  char tail = 0;
+  const char* size = virtualDisplaySize;
+  if (sscanf(size, "%dx%d%c", &w, &h, &tail) != 2 ||
+      w < (int)KVD_MIN_WIDTH || w > (int)KVD_MAX_WIDTH ||
+      h < (int)KVD_MIN_HEIGHT || h > (int)KVD_MAX_HEIGHT)
+    throw rdr::Exception("virtual_display: VirtualDisplaySize \"%s\" is not "
+                         "WIDTHxHEIGHT within %ux%u..%ux%u", size,
+                         KVD_MIN_WIDTH, KVD_MIN_HEIGHT, KVD_MAX_WIDTH,
+                         KVD_MAX_HEIGHT);
+
+  rfb::ScreenSet layout;
+  layout.add_screen(rfb::Screen(0, 0, 0, w, h, 0));
+  if (!applyVirtualLayout(w, h, layout))
+    throw rdr::Exception("virtual_display: cannot create the virtual "
+                         "monitor: %s", vdisplay->lastError().c_str());
+}
+
+// Makes the virtual monitors match the client's screens and puts each
+// output where the client put its screen. The framebuffer is replaced.
+bool WinDesktop::applyVirtualLayout(int fbWidth, int fbHeight,
+                                    const rfb::ScreenSet& layout)
+{
+  std::vector<VirtualDisplay::Request> want;
+  // Windows needs a primary at 0,0: the screen at the client's 0,0, else
+  // the lowest id (screens are sorted by id).
+  unsigned primary = layout.begin()->id;
+  bool atOrigin = false;
+  for (const rfb::Screen& s : layout) {
+    if (s.id >= KVD_MAX_MONITORS) {
+      vlog.error("Screen id %u is above the %u virtual monitors", s.id,
+                 KVD_MAX_MONITORS - 1);
+      return false;
+    }
+    want.push_back({ s.id, s.dimensions.tl.x, s.dimensions.tl.y,
+                     s.dimensions.width(), s.dimensions.height() });
+    if (!atOrigin && s.dimensions.tl.x == 0 && s.dimensions.tl.y == 0) {
+      primary = s.id;
+      atOrigin = true;
+    }
+  }
+
+  // The monitors are about to change under the duplications.
+  closeOutputs();
+
+  std::vector<VirtualDisplay::Placed> placed;
+  if (!vdisplay->apply(want, primary, placed)) {
+    vlog.error("Virtual display layout failed: %s",
+               vdisplay->lastError().c_str());
+    return false;
+  }
+
+  rfb::ManagedPixelBuffer* next = new rfb::ManagedPixelBuffer(pf, fbWidth,
+                                                              fbHeight);
+  // Gaps between screens stay black.
+  static const rdr::U32 black = 0;
+  next->fillRect(next->getRect(), &black);
+
+  outputs.clear();
+  outputs.resize(want.size());
+  for (size_t i = 0; i < want.size(); i++) {
+    Output& o = outputs[i];
+    o.id = want[i].id;
+    o.rect = rfb::Rect(want[i].x, want[i].y, want[i].x + want[i].width,
+                       want[i].y + want[i].height);
+    for (const VirtualDisplay::Placed& p : placed) {
+      if (p.id == o.id) {
+        o.gdiName = p.gdiName;
+        o.desktopPos = rfb::Point(p.x, p.y);
+      }
+    }
+    o.capture.reset(new DxgiCapture);
+    if (o.id == primary)
+      desktopOrigin = rfb::Point(-want[i].x, -want[i].y);
+  }
+  waitTurn = 0;
+  vlayout = layout;
+
+  if (server)
+    server->setPixelBuffer(next, layout);
+  pb.reset(next);
+  setInputRect();
+
+  if (running)
+    reopenOutputs();
+  return true;
+}
+
+unsigned int WinDesktop::setVirtualScreenLayout(int fb_width, int fb_height,
+                                                const rfb::ScreenSet& layout)
+{
+  if (fb_width == pb->width() && fb_height == pb->height() &&
+      layout == vlayout)
+    return rfb::resultSuccess;
+
+  char text[2048];
+  layout.print(text, sizeof(text));
+  vlog.info("Client layout %dx%d, %s", fb_width, fb_height, text);
+
+  if (applyVirtualLayout(fb_width, fb_height, layout))
+    return rfb::resultSuccess;
+
+  // Put back what was there; the client is then told the current layout.
+  rfb::ScreenSet previous = vlayout;
+  if (!applyVirtualLayout(pb->width(), pb->height(), previous))
+    vlog.error("Cannot restore the previous layout either");
+  return rfb::resultInvalid;
 }
 
 unsigned WinDesktop::frameIntervalMs() const
@@ -216,7 +425,7 @@ void WinDesktop::pollSockets(int timeoutMs)
   }
 }
 
-void WinDesktop::applyCursor(const CaptureUpdate& u)
+void WinDesktop::applyCursor(const CaptureUpdate& u, Output& o)
 {
   if (u.cursorShapeChanged && u.cursor.width > 0 && u.cursor.height > 0) {
     server->setCursor(u.cursor.width, u.cursor.height,
@@ -225,16 +434,24 @@ void WinDesktop::applyCursor(const CaptureUpdate& u)
   }
 
   if (u.cursorPosChanged) {
-    if (u.cursorVisible != cursorVisible) {
-      cursorVisible = u.cursorVisible;
+    // Each duplication reports the pointer as visible only while it is on
+    // that output: the pointer is shown if any output has it.
+    o.cursorVisible = u.cursorVisible;
+    bool visible = false;
+    for (const Output& other : outputs)
+      visible = visible || other.cursorVisible;
+    if (visible != cursorVisible) {
+      cursorVisible = visible;
       if (!cursorVisible) {
         // Hidden cursor (e.g. a video player): send a transparent one.
         static const rdr::U8 empty[4] = { 0, 0, 0, 0 };
         server->setCursor(1, 1, rfb::Point(0, 0), empty);
       }
     }
-    if (u.cursorPos.x != lastCursorPos.x || u.cursorPos.y != lastCursorPos.y) {
-      lastCursorPos = u.cursorPos;
+    rfb::Point pos = u.cursorPos.translate(o.rect.tl);
+    if ((u.cursorVisible || outputs.size() == 1) &&
+        (pos.x != lastCursorPos.x || pos.y != lastCursorPos.y)) {
+      lastCursorPos = pos;
       server->setCursorPos(lastCursorPos, false);
     }
   }
@@ -242,45 +459,85 @@ void WinDesktop::applyCursor(const CaptureUpdate& u)
 
 void WinDesktop::captureOnce(unsigned timeoutMs)
 {
-  if (!captureOpen) {
-    // Desktop switch, display off, etc. Retry once a second.
-    if (GetTickCount() - lastCaptureRetry < 1000 || !openCapture()) {
-      if (timeoutMs)
-        Sleep(timeoutMs);
-      return;
-    }
-    resizeFramebuffer(capture.width(), capture.height());
-    server->add_changed(pb->getRect());
-  }
+  const bool virtualMode = sessionMode == SessionMode::VirtualDisplay;
+  bool consoleResize = false;
+  bool waited = false;
 
   int stride;
   rdr::U8* fb = pb->getBufferRW(pb->getRect(), &stride);
-  CaptureUpdate update;
-  DxgiCapture::Result r = capture.acquire(timeoutMs, fb, stride, update);
-  pb->commitBufferRW(pb->getRect());
 
-  switch (r) {
-  case DxgiCapture::Result::NoChange:
-    break;
-  case DxgiCapture::Result::Reinitialized:
-    input.setOutputRect(rfb::Rect(capture.origin().x, capture.origin().y,
-                                  capture.origin().x + capture.width(),
-                                  capture.origin().y + capture.height()));
-    resizeFramebuffer(capture.width(), capture.height());
-    // The next acquire copies the whole screen.
-    break;
-  case DxgiCapture::Result::Failed:
-    vlog.error("Capture failed: %s", capture.lastError().c_str());
-    capture.shutdown();
-    captureOpen = false;
-    break;
-  case DxgiCapture::Result::Updated:
-    for (const CaptureUpdate::Move& m : update.moves)
-      server->add_copied(rfb::Region(m.dest), m.delta);
-    if (!update.changed.is_empty())
-      server->add_changed(update.changed);
-    applyCursor(update);
-    break;
+  // Every output is polled each round; one of them, in turn, blocks in
+  // AcquireNextFrame for the frame interval and the others only check.
+  const size_t n = outputs.size();
+  for (size_t k = 0; k < n; k++) {
+    Output& o = outputs[(waitTurn + k) % n];
+    DxgiCapture& c = *o.capture;
+
+    if (!o.open) {
+      // Desktop switch, display off, monitor still arriving, etc.
+      if (GetTickCount() - o.lastRetry < (virtualMode ? 250u : 1000u) ||
+          !openOutput(o))
+        continue;
+      server->add_changed(o.rect);
+      if (!virtualMode) {
+        // The framebuffer follows the monitor; resize after this round.
+        consoleResize = true;
+        continue;
+      }
+    }
+
+    // Each output writes straight into its own part of the framebuffer.
+    rdr::U8* base = fb + ((size_t)o.rect.tl.y * stride + o.rect.tl.x) * 4;
+    CaptureUpdate update;
+    DxgiCapture::Result r = c.acquire(waited ? 0 : timeoutMs, base, stride,
+                                      update);
+    waited = true;
+
+    switch (r) {
+    case DxgiCapture::Result::NoChange:
+      break;
+    case DxgiCapture::Result::Reinitialized:
+      // The next acquire copies the whole screen.
+      if (!virtualMode) {
+        consoleResize = true;
+      } else if (c.width() != o.rect.width() || c.height() != o.rect.height()) {
+        vlog.error("%s changed to %dx%d outside the client's layout",
+                   o.gdiName.c_str(), c.width(), c.height());
+        c.shutdown();
+        o.open = false;
+      }
+      break;
+    case DxgiCapture::Result::Failed:
+      vlog.error("Capture failed: %s", c.lastError().c_str());
+      c.shutdown();
+      o.open = false;
+      break;
+    case DxgiCapture::Result::Updated:
+      for (const CaptureUpdate::Move& m : update.moves)
+        server->add_copied(rfb::Region(m.dest.translate(o.rect.tl)), m.delta);
+      if (!update.changed.is_empty()) {
+        rfb::Region changed(update.changed);
+        changed.translate(o.rect.tl);
+        server->add_changed(changed);
+      }
+      applyCursor(update, o);
+      break;
+    }
+  }
+
+  pb->commitBufferRW(pb->getRect());
+  if (n)
+    waitTurn = (waitTurn + 1) % n;
+
+  if (!waited && timeoutMs)
+    Sleep(timeoutMs);
+
+  if (consoleResize && outputs[0].open) {
+    DxgiCapture& c = *outputs[0].capture;
+    desktopOrigin = c.origin();
+    resizeFramebuffer(c.width(), c.height());
+    setInputRect();
+    server->add_changed(pb->getRect());
   }
 }
 
@@ -325,15 +582,7 @@ void WinDesktop::start(rfb::VNCServer* /*vs*/)
 {
   vlog.debug("First client connected, starting capture");
   running = true;
-  // A fresh duplication always delivers an initial frame, which DxgiCapture
-  // copies in full. That replaces whatever went stale while paused.
-  capture.shutdown();
-  if (openCapture()) {
-    input.setOutputRect(rfb::Rect(capture.origin().x, capture.origin().y,
-                                  capture.origin().x + capture.width(),
-                                  capture.origin().y + capture.height()));
-    resizeFramebuffer(capture.width(), capture.height());
-  }
+  reopenOutputs();
 }
 
 void WinDesktop::stop()
@@ -341,9 +590,9 @@ void WinDesktop::stop()
   vlog.debug("Last client gone, pausing capture");
   running = false;
   input.releaseAll();
-  // Free the duplication (and its GPU resources) while nobody watches.
-  capture.shutdown();
-  captureOpen = false;
+  // Free the duplications (and their GPU resources) while nobody watches.
+  // virtual_display keeps the monitors, so windows stay where they are.
+  closeOutputs();
 }
 
 unsigned int WinDesktop::setScreenLayout(int fb_width, int fb_height,
@@ -358,13 +607,16 @@ unsigned int WinDesktop::setScreenLayout(int fb_width, int fb_height,
     return rfb::resultProhibited;
   }
 
+  if (sessionMode == SessionMode::VirtualDisplay)
+    return setVirtualScreenLayout(fb_width, fb_height, layout);
+
   if (layout.num_screens() != 1)
     return rfb::resultInvalid;
 
   MONITORINFOEXW mi;
   memset(&mi, 0, sizeof(mi));
   mi.cbSize = sizeof(mi);
-  POINT pt = { capture.origin().x, capture.origin().y };
+  POINT pt = { desktopOrigin.x, desktopOrigin.y };
   HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
   if (!GetMonitorInfoW(mon, &mi))
     return rfb::resultInvalid;
@@ -399,13 +651,7 @@ unsigned int WinDesktop::setScreenLayout(int fb_width, int fb_height,
 
   // DXGI reports ACCESS_LOST next; recreate now so the reply carries the
   // new size.
-  capture.shutdown();
-  if (openCapture()) {
-    input.setOutputRect(rfb::Rect(capture.origin().x, capture.origin().y,
-                                  capture.origin().x + capture.width(),
-                                  capture.origin().y + capture.height()));
-    resizeFramebuffer(capture.width(), capture.height());
-  }
+  reopenOutputs();
   return rfb::resultSuccess;
 }
 
@@ -451,8 +697,8 @@ rfb::Point WinDesktop::directMouseEventWithPosition(int dx, int dy,
   POINT cur;
   if (!GetCursorPos(&cur))
     cur.x = cur.y = 0;
-  rfb::Point rel(cur.x - capture.origin().x + dx,
-                 cur.y - capture.origin().y + dy);
+  rfb::Point rel = input.toFramebuffer(rfb::Point(cur.x, cur.y));
+  rel = rfb::Point(rel.x + dx, rel.y + dy);
   bool skipClick = false, skipRelease = false;
   server->getDLPRegionSkipFlags(rel, skipClick, skipRelease);
 

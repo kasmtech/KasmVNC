@@ -12,6 +12,7 @@ add_executable(kasmvncserver
   kasmvncserver/main.cxx
   kasmvncserver/WinDesktop.cxx
   kasmvncserver/DxgiCapture.cxx
+  kasmvncserver/VirtualDisplay.cxx
   kasmvncserver/WinInput.cxx
   kasmvncserver/WinClipboard.cxx
   kasmvncserver/CrashHandler.cxx
@@ -24,7 +25,8 @@ target_link_libraries(kasmvncserver
   yaml
   PNG::PNG
   OpenSSL::SSL OpenSSL::Crypto
-  d3d11 dxgi user32 gdi32 advapi32 shcore psapi ws2_32 iphlpapi dbghelp)
+  d3d11 dxgi user32 gdi32 advapi32 shcore psapi ws2_32 iphlpapi dbghelp
+  cfgmgr32 swdevice)
 
 # --- Password tool -----------------------------------------------------------
 
