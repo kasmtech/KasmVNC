@@ -261,7 +261,8 @@ struct LoadOutcome {
   std::string error;         // empty on success
   bool policyError = false;  // the error is an invalid policy value
   kasmwin::PolicyResult policy;
-  std::vector<std::string> lockedArgs;  // the policy-set arguments, re-applied last
+  std::vector<std::string> policyArgs;  // the policy-set arguments, re-applied last
+  std::set<std::string> lockedParameters;  // the policy parameters made immutable
 };
 
 // The launcher's validation prints to std::cerr. Collect it, so the
@@ -382,7 +383,7 @@ static bool yamlArgsInner(const std::vector<std::string>& cli,
     // A policy-set option is derived even if given on the command line.
     for (auto it = supplied.begin(); it != supplied.end();) {
       bool locked = false;
-      for (const std::string& p : outcome.policy.lockedParameters)
+      for (const std::string& p : outcome.policy.policyParameters)
         locked |= _stricmp(it->c_str() + (it->size() > 1 && (*it)[1] == '-' ? 2 : 1), p.c_str()) == 0;
       it = locked ? supplied.erase(it) : std::next(it);
     }
@@ -411,7 +412,7 @@ static bool yamlArgsInner(const std::vector<std::string>& cli,
     const std::vector<launcher::Argument> derived = launcher::arguments(config, ctx, supplied);
     for (const launcher::Argument& a : derived)
       out.push_back(a.value);
-    outcome.lockedArgs = kasmwin::argumentsFor(derived, outcome.policy.lockedParameters);
+    outcome.policyArgs = kasmwin::argumentsFor(derived, outcome.policy.policyParameters);
 
     // The launcher passes the TURN credential through a file.
     const launcher::Node& turn = config.get("network.udp.turn_credential");
@@ -593,8 +594,9 @@ static void resetServiceParameters()
 
 // YAML first, then the command line, then the Group Policy values again
 // on top, then the checks the YAML validation cannot make. With 'lock'
-// the policy-set parameters become immutable: nothing after this, the
-// browser client included, can change them. Returns false on a fatal
+// the policy-set parameters become immutable (see parametersToLock()):
+// nothing after this, the browser client included, can change them.
+// Returns false on a fatal
 // error, described in outcome.error.
 static bool loadConfiguration(const std::vector<std::string>& cli,
                               const char* prog,
@@ -605,7 +607,7 @@ static bool loadConfiguration(const std::vector<std::string>& cli,
   if (!yamlArgs(cli, fromYaml, outcome))
     return false;
   if (!applyArgs(fromYaml, true) || !applyArgs(cli, false) ||
-      !applyArgs(outcome.lockedArgs, true)) {
+      !applyArgs(outcome.policyArgs, true)) {
     if (!underService())
       fprintf(stderr, "Run %s -help for the parameter list.\n", prog);
     outcome.error = "Invalid parameter (see the log)";
@@ -614,8 +616,12 @@ static bool loadConfiguration(const std::vector<std::string>& cli,
   if (!outcome.policy.applied.empty())
     vlog.info("Group Policy (HKLM\\%s): %s", kasmwin::policyKey,
               outcome.policy.summary().c_str());
+  // With client overrides allowed, a policy-set rendering setting is only
+  // the initial value: the browser may still adjust it.
+  outcome.lockedParameters = kasmwin::parametersToLock(
+      outcome.policy.policyParameters, !rfb::Server::ignoreClientSettingsKasm);
   if (lock) {
-    for (const std::string& name : outcome.policy.lockedParameters) {
+    for (const std::string& name : outcome.lockedParameters) {
       VoidParameter* p = Configuration::getParam(name.c_str());
       if (p)
         p->setImmutable();
@@ -662,7 +668,7 @@ static void reportLoad(const LoadOutcome& outcome, bool ok)
   }
   if (!outcome.policy.applied.empty())
     kasmwin::events::policyApplied(outcome.policy.summary(),
-                                   joined(outcome.policy.lockedParameters));
+                                   joined(outcome.lockedParameters));
 }
 
 // Certificate checks for the Admin channel: missing or unreadable files,
@@ -767,7 +773,7 @@ static int serviceMain(const std::vector<std::string>& cli, const char* prog)
     config.loadError = outcome.error;
     config.policyError = outcome.policyError;
     config.policySummary = outcome.policy.summary();
-    config.lockedParameters = joined(outcome.policy.lockedParameters);
+    config.lockedParameters = joined(outcome.lockedParameters);
     if (!ok)
       return false;
     config.sessionMode = kasmwin::sessionModeName(mode);

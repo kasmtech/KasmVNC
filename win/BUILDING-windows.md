@@ -208,8 +208,9 @@ write the settings, and start the service:
 `kasmvnc-events.man` next to the exe, and `-UninstallService` unregisters it.
 Events go to Applications and Services Logs > KasmVNC > Admin and
 Operational. See [docs/event-log.md](docs/event-log.md) for the event IDs and
-forwarding. Group Policy (`HKLM\SOFTWARE\Policies\KasmVNC`) overrides the YAML
-and locks the settings it names against the browser client. The templates
+forwarding. Group Policy (`HKLM\SOFTWARE\Policies\KasmVNC`) overrides the YAML.
+A streaming setting it sets is only the starting value while browsers are
+allowed to change streaming settings; everything else it sets is locked. The templates
 are in the package's `policy` folder. See
 [docs/group-policy.md](docs/group-policy.md).
 

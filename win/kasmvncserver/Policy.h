@@ -17,9 +17,12 @@
 //
 // Policy values are written into the merged configuration before the YAML
 // validation runs, so they are checked by the same rules as YAML. The Xvnc
-// parameters they produce are then locked (made immutable): later layers,
-// the command line and the browser client cannot change them, whatever
-// runtime_configuration.allow_client_to_override_kasm_server_settings says.
+// parameters they produce win over the YAML and the command line, and are
+// then locked (made immutable) against the browser client, with one
+// exception: a rendering setting the client may adjust (frame rate,
+// quality, ...) stays adjustable while
+// runtime_configuration.allow_client_to_override_kasm_server_settings is
+// true. The policy then only sets its initial value.
 //
 // Platform-neutral, so the unit tests can run it on Linux against a fake
 // PolicySource. The registry-backed source is in PolicyRegistry.cxx.
@@ -87,8 +90,9 @@ namespace kasmwin {
     std::vector<AppliedPolicy> applied;  // in policyDefinitions() order
     std::vector<std::string> errors;     // one line per invalid value
     // Xvnc parameter names (launcher option names) the applied policies
-    // produce; these are locked.
-    std::set<std::string> lockedParameters;
+    // produce. They override the lower layers; parametersToLock() says
+    // which of them are also locked against the browser client.
+    std::set<std::string> policyParameters;
 
     bool ok() const { return errors.empty(); }
     // "Name=value, Name=value" for the log; "" when nothing is applied.
@@ -101,6 +105,17 @@ namespace kasmwin {
   // policy must not silently fall back to a weaker YAML value). The values
   // still go through Config::validate() afterwards.
   PolicyResult applyPolicies(const PolicySource& source, launcher::Config& config);
+
+  // True for a parameter the browser client may change at run time when
+  // client overrides are allowed (the rendering settings ConnParams takes
+  // from the client). Case-insensitive.
+  bool clientAdjustable(const std::string& parameter);
+
+  // The policy parameters to make immutable: all of them, except the
+  // client-adjustable ones while client overrides are allowed, which keep
+  // the policy value only as their initial value.
+  std::set<std::string> parametersToLock(const std::set<std::string>& policyParameters,
+                                         bool clientOverrideAllowed);
 
   // The launcher option (Xvnc parameter) a YAML key belongs to, or "".
   std::string parameterForYamlKey(const std::string& yamlKey);

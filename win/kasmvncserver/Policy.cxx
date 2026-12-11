@@ -8,6 +8,9 @@
 
 #include "Policy.h"
 
+#include <ctype.h>
+#include <string.h>
+
 namespace kasmwin {
 
   const char* const policyKey = "SOFTWARE\\Policies\\KasmVNC";
@@ -157,9 +160,41 @@ namespace kasmwin {
       result.applied.push_back({d.name, d.yamlKey, text});
       const std::string param = parameterForYamlKey(d.yamlKey);
       if (!param.empty())
-        result.lockedParameters.insert(param);
+        result.policyParameters.insert(param);
     }
     return result;
+  }
+
+  bool clientAdjustable(const std::string& parameter)
+  {
+    // Keep in step with ConnParams::setEncodings(): the Server:: parameters
+    // it sets from the client's pseudo-encodings.
+    static const char* const names[] = {
+      "FrameRate", "JpegVideoQuality", "WebpVideoQuality", "TreatLossless",
+      "DynamicQualityMin", "DynamicQualityMax", "VideoArea", "VideoTime",
+      "VideoOutTime", "VideoScaling", "GroupOfPicture", "VideoQualityCRFCQP",
+    };
+    for (const char* n : names) {
+      const size_t len = strlen(n);
+      if (parameter.size() != len)
+        continue;
+      size_t i = 0;
+      while (i < len && tolower((unsigned char)parameter[i]) == tolower((unsigned char)n[i]))
+        i++;
+      if (i == len)
+        return true;
+    }
+    return false;
+  }
+
+  std::set<std::string> parametersToLock(const std::set<std::string>& policyParameters,
+                                         bool clientOverrideAllowed)
+  {
+    std::set<std::string> out;
+    for (const std::string& p : policyParameters)
+      if (!clientOverrideAllowed || !clientAdjustable(p))
+        out.insert(p);
+    return out;
   }
 
   std::vector<std::string> argumentsFor(const std::vector<launcher::Argument>& args,

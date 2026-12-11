@@ -20,13 +20,24 @@ the same validation as the YAML. A policy value the YAML would reject is
 rejected the same way. A policy also beats a command-line option for the same
 setting, and `-noconfig` skips the YAML files but never the policy.
 
-**Locked settings.** Every server parameter set by a policy is locked for the
-life of the server. The browser client cannot change it, whatever
-`AllowClientOverride` (`runtime_configuration.allow_client_to_override_kasm_server_settings`)
-says. For example, with `MaxFrameRate` set to 30 a client asking for 60 fps
-gets 30, while settings no policy names still follow `AllowClientOverride`.
-The server log records each refused client value as "ignored due to ... a
-locked (policy) setting".
+**Client overrides.** The browser client can change only the streaming
+(rendering) settings: frame rate, image quality, video mode thresholds and
+scaling. `AllowClientOverride`
+(`runtime_configuration.allow_client_to_override_kasm_server_settings`)
+decides whether it may, for policy-set values too:
+
+- **Allowed** (the usual case): a streaming setting set by policy, such as
+  `MaxFrameRate`, is the starting value. Each browser can still change it
+  from its settings panel, as it can a YAML value.
+- **Not allowed** (kiosks and other locked-down deployments): the policy or
+  YAML value is enforced. The server log records each refused client value
+  as "ignored due to -IgnoreClientSettingsKasm, lacking perms or a locked
+  (policy) setting".
+
+Every other server parameter a policy sets (network, TLS, session,
+clipboard, logging, virtual display) is locked for the life of the server.
+The browser has no way to change these anyway; the lock also keeps any
+other run-time path from changing them.
 
 ## Settings
 
