@@ -383,6 +383,12 @@ namespace rfb {
     char kasmpasswdpath[4096];
     bool needsPermCheck;
 
+    // Permissions of a token-authenticated (WebAuthMethod jwt) websocket,
+    // fixed for the life of the connection; such users need not exist in
+    // the password file.
+    bool tokenSession = false;
+    bool tokenRead = false, tokenWrite = false, tokenOwner = false;
+
     time_t lastEventTime;
     time_t pointerEventTime;
     Point pointerEventPos;

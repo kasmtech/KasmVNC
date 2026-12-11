@@ -1,0 +1,350 @@
+/* Copyright (C) 2026 Kasm Technologies Corp
+ *
+ * This is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ */
+
+// Server side of JWT web authentication: configuration, key loading, the
+// JWK Set refresh thread and the C API in jwt.h. The token logic itself is
+// in JwtCore.cxx.
+
+#include "jwt.h"
+#include "JwtCore.h"
+
+#include <sys/stat.h>
+
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <ctime>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <mutex>
+#include <thread>
+
+#include <openssl/evp.h>
+#include <openssl/x509.h>
+
+#include <rdr/Exception.h>
+#include <rfb/LogWriter.h>
+#include <rfb/ServerCore.h>
+#include <rfb/webrtc/TurnConfig.h>
+#include <rfb/webrtc/TurnCredentials.h>
+
+namespace {
+
+    using Clock = std::chrono::steady_clock;
+
+    rfb::LogWriter vlog("JwtAuth");
+
+    // Issuer of the tokens this server signs itself; external keys are bound
+    // to JwtIssuer, so neither can sign for the other.
+    constexpr const char *SELF_ISSUER = "kasmvnc";
+
+    constexpr auto JWKS_REFRESH = std::chrono::minutes(15);
+    constexpr auto JWKS_RETRY = std::chrono::seconds(30);
+    constexpr auto JWKS_MIN_INTERVAL = std::chrono::seconds(60);
+    constexpr auto SESSION_HANDOVER = std::chrono::minutes(2);
+    constexpr size_t MAX_KEY_FILE = 1024 * 1024;
+
+    struct Session {
+        kasm_jwt_identity id;
+        Clock::time_point added;
+    };
+
+    struct State {
+        std::mutex mutex;
+        std::condition_variable wake;
+        bool configured = false;
+        bool enabled = false;
+
+        kasm::jwt::KeySet localKeys;     // JwtPublicKeyFile and our own key
+        kasm::jwt::KeySet remoteKeys;    // last good JwtJwksUrl fetch
+        kasm::jwt::Policy policy;
+
+        std::shared_ptr<EVP_PKEY> signingKey;
+        std::string signingKid;
+        long long lifetime = 3600;
+
+        std::string issuer, jwksUrl, jwksCaFile;
+        Clock::time_point lastFetch{};
+        bool fetchRequested = false;
+
+        std::map<std::string, Session> sessions;
+    };
+
+    State &state() {
+        static auto *s = new State();    // never destroyed: the refresh thread outlives main()
+        return *s;
+    }
+
+    std::string readKeyFile(const char *what, const std::string &path, bool secret) {
+        struct stat st;
+        if (stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode))
+            throw rdr::Exception("%s %s is not a readable file", what, path.c_str());
+#ifndef _WIN32
+        // A private key readable by other accounts can forge any login.
+        if (secret && (st.st_mode & (S_IRWXG | S_IRWXO)))
+            throw rdr::Exception("%s %s must not be accessible by group or others (chmod 600)", what, path.c_str());
+#else
+        (void) secret;    // the installer restricts the ACL of %ProgramData%\KasmVNC
+#endif
+        if (static_cast<size_t>(st.st_size) > MAX_KEY_FILE)
+            throw rdr::Exception("%s %s is larger than 1 MiB", what, path.c_str());
+        std::ifstream in(path, std::ios::binary);
+        if (!in)
+            throw rdr::Exception("%s %s cannot be read", what, path.c_str());
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    }
+
+    // Key id of our own signing key: base64url SHA-256 of its public key.
+    std::string keyId(EVP_PKEY *pkey) {
+        unsigned char *der = nullptr;
+        const int len = i2d_PUBKEY(pkey, &der);
+        if (len <= 0)
+            return "";
+        unsigned char digest[EVP_MAX_MD_SIZE];
+        unsigned int dlen = 0;
+        const bool ok = EVP_Digest(der, static_cast<size_t>(len), digest, &dlen, EVP_sha256(), nullptr) == 1;
+        OPENSSL_free(der);
+        return ok ? kasm::jwt::base64urlEncode(std::string_view(reinterpret_cast<char *>(digest), dlen)) : "";
+    }
+
+    void refreshLoop() {
+        State &s = state();
+        for (;;) {
+            std::string url, ca, issuer;
+            {
+                std::lock_guard<std::mutex> lock(s.mutex);
+                url = s.jwksUrl;
+                ca = s.jwksCaFile;
+                issuer = s.issuer;
+                s.fetchRequested = false;
+                s.lastFetch = Clock::now();
+            }
+            std::string reason;
+            const auto body = rfb::turn::httpsGet(url, ca, "application/json", reason);
+            kasm::jwt::KeySet fetched;
+            std::string err;
+            const bool ok = body && fetched.addJwks(*body, issuer, err) > 0;
+
+            std::unique_lock<std::mutex> lock(s.mutex);
+            if (ok) {
+                vlog.info("Loaded %zu signing key(s) from JwtJwksUrl", fetched.keys().size());
+                s.remoteKeys = std::move(fetched);
+            } else {
+                // Keep the last good keys: an issuer outage must not lock everyone out,
+                // and a key it withdraws disappears at the next good fetch.
+                vlog.error("JwtJwksUrl fetch failed (%s)%s", body ? err.c_str() : reason.c_str(),
+                    s.remoteKeys.empty() ? "; tokens of JwtIssuer cannot be verified yet" : "; keeping the previous keys");
+            }
+            const auto next = Clock::now() + (ok ? JWKS_REFRESH : JWKS_RETRY);
+            s.wake.wait_until(lock, next, [&] {
+                return s.fetchRequested && Clock::now() - s.lastFetch >= JWKS_MIN_INTERVAL;
+            });
+        }
+    }
+
+} // namespace
+
+namespace kasm::jwt {
+
+    void configureFromParameters() {
+        State &s = state();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        if (s.configured)
+            return;
+
+        const std::string method = static_cast<const char *>(rfb::Server::webAuthMethod);
+        if (method == "basic") {
+            s.configured = true;
+            return;
+        }
+        if (method != "jwt")
+            throw rdr::Exception("WebAuthMethod must be 'basic' or 'jwt', not '%s'", method.c_str());
+
+        s.issuer = static_cast<const char *>(rfb::Server::jwtIssuer);
+        s.jwksUrl = static_cast<const char *>(rfb::Server::jwtJwksUrl);
+        s.jwksCaFile = static_cast<const char *>(rfb::Server::jwtJwksCaFile);
+        const std::string publicKeyFile = static_cast<const char *>(rfb::Server::jwtPublicKeyFile);
+        const std::string signingKeyFile = static_cast<const char *>(rfb::Server::jwtSigningKeyFile);
+
+        s.policy.audience = static_cast<const char *>(rfb::Server::jwtAudience);
+        s.policy.leewaySeconds = rfb::Server::jwtClockSkew;
+        s.policy.defaultPerms = static_cast<const char *>(rfb::Server::jwtDefaultPermissions);
+        s.lifetime = rfb::Server::jwtTokenLifetime;
+
+        bool r, w, o;
+        if (s.policy.audience.empty())
+            throw rdr::Exception("WebAuthMethod jwt needs JwtAudience");
+        if (!s.policy.defaultPerms.empty() && !parsePerms(s.policy.defaultPerms, r, w, o))
+            throw rdr::Exception("JwtDefaultPermissions may contain only r, w and o");
+
+        const bool external = !publicKeyFile.empty() || !s.jwksUrl.empty();
+        if (external && s.issuer.empty())
+            throw rdr::Exception("JwtPublicKeyFile and JwtJwksUrl need JwtIssuer, the issuer their keys sign for");
+        if (!external && !s.issuer.empty())
+            throw rdr::Exception("JwtIssuer is set but neither JwtPublicKeyFile nor JwtJwksUrl gives its keys");
+        if (!external && signingKeyFile.empty())
+            throw rdr::Exception("WebAuthMethod jwt needs JwtPublicKeyFile, JwtJwksUrl or JwtSigningKeyFile");
+        if (s.issuer == SELF_ISSUER)
+            throw rdr::Exception("JwtIssuer '%s' is reserved for tokens this server issues", SELF_ISSUER);
+
+        if (!publicKeyFile.empty()) {
+            std::string err;
+            if (!s.localKeys.addText(readKeyFile("JwtPublicKeyFile", publicKeyFile, false), s.issuer, err))
+                throw rdr::Exception("JwtPublicKeyFile %s: %s", publicKeyFile.c_str(), err.c_str());
+            vlog.info("Loaded %zu key(s) for issuer %s from %s", s.localKeys.keys().size(), s.issuer.c_str(),
+                publicKeyFile.c_str());
+        }
+
+        if (!s.jwksUrl.empty()) {
+            if (!rfb::turn::parseHttpsEndpoint(s.jwksUrl))
+                throw rdr::Exception("JwtJwksUrl must be an https:// URL");
+        }
+
+        if (!signingKeyFile.empty()) {
+            std::string err;
+            s.signingKey = loadPrivateKey(readKeyFile("JwtSigningKeyFile", signingKeyFile, true), err);
+            if (!s.signingKey)
+                throw rdr::Exception("JwtSigningKeyFile %s: %s", signingKeyFile.c_str(), err.c_str());
+            auto pub = publicKeyOf(s.signingKey.get(), err);
+            if (!pub)
+                throw rdr::Exception("JwtSigningKeyFile %s: %s", signingKeyFile.c_str(), err.c_str());
+            s.signingKid = keyId(pub.get());
+            s.localKeys.addKey({s.signingKid, "", SELF_ISSUER, pub});
+            vlog.info("Issuing login tokens (lifetime %llds) signed with %s", s.lifetime, signingKeyFile.c_str());
+        }
+
+        if (!s.jwksUrl.empty())
+            std::thread(refreshLoop).detach();
+
+        s.enabled = true;
+        s.configured = true;
+        vlog.info("Web authentication: JWT (audience %s%s%s)", s.policy.audience.c_str(),
+            s.issuer.empty() ? "" : ", issuer ", s.issuer.c_str());
+    }
+
+} // namespace kasm::jwt
+
+extern "C" {
+
+int kasm_jwt_enabled(void) {
+    State &s = state();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    return s.enabled;
+}
+
+int kasm_jwt_login_enabled(void) {
+    State &s = state();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    return s.enabled && s.signingKey;
+}
+
+int kasm_jwt_verify(const char *token, size_t len, struct kasm_jwt_identity *id, const char **reason) {
+    State &s = state();
+    kasm::jwt::KeySet keys;
+    kasm::jwt::Policy policy;
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        if (!s.enabled) {
+            *reason = "JWT authentication is not enabled";
+            return 0;
+        }
+        keys = s.localKeys;
+        for (const auto &k : s.remoteKeys.keys())
+            keys.addKey(k);
+        policy = s.policy;
+    }
+
+    kasm::jwt::Claims claims;
+    const auto result = kasm::jwt::verify(std::string_view(token, len), keys, policy, std::time(nullptr), claims);
+    if (result != kasm::jwt::Result::ok) {
+        *reason = kasm::jwt::describe(result);
+        if (result == kasm::jwt::Result::unknown_key) {
+            // The issuer may have rotated its keys: refetch (rate limited).
+            std::lock_guard<std::mutex> lock(s.mutex);
+            if (!s.jwksUrl.empty()) {
+                s.fetchRequested = true;
+                s.wake.notify_all();
+            }
+        }
+        return 0;
+    }
+
+    memset(id, 0, sizeof(*id));
+    snprintf(id->user, sizeof(id->user), "%s", claims.subject.c_str());
+    id->read = claims.read;
+    id->write = claims.write;
+    id->owner = claims.owner;
+    id->expires = claims.expires;
+    *reason = "";
+    return 1;
+}
+
+size_t kasm_jwt_issue(const char *user, int read, int write, int owner, char *out, size_t outlen,
+    long long *lifetime) {
+    State &s = state();
+    std::shared_ptr<EVP_PKEY> key;
+    std::string kid, audience;
+    long long life;
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        if (!s.enabled || !s.signingKey)
+            return 0;
+        key = s.signingKey;
+        kid = s.signingKid;
+        audience = s.policy.audience;
+        life = s.lifetime;
+    }
+    if (!kasm::jwt::subjectValid(user)) {
+        vlog.error("Cannot issue a token for user '%s': token user names may use only "
+                   "A-Z a-z 0-9 . _ - @ + (at most 64)", user);
+        return 0;
+    }
+    std::string perms;
+    if (read || write || owner)
+        perms += 'r';
+    if (write)
+        perms += 'w';
+    if (owner)
+        perms += 'o';
+    if (perms.empty())
+        return 0;    // a user with no rights gets no token
+    const std::string token =
+        kasm::jwt::sign(key.get(), kid, SELF_ISSUER, audience, user, perms, std::time(nullptr), life);
+    if (token.empty() || token.size() + 1 > outlen)
+        return 0;
+    memcpy(out, token.c_str(), token.size() + 1);
+    *lifetime = life;
+    return token.size();
+}
+
+void kasm_jwt_session_put(const char *identity, const struct kasm_jwt_identity *id) {
+    State &s = state();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    const auto now = Clock::now();
+    for (auto it = s.sessions.begin(); it != s.sessions.end();) {
+        if (now - it->second.added > SESSION_HANDOVER)
+            it = s.sessions.erase(it);
+        else
+            ++it;
+    }
+    s.sessions[identity] = {*id, now};
+}
+
+int kasm_jwt_session_take(const char *identity, struct kasm_jwt_identity *id) {
+    State &s = state();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    const auto it = s.sessions.find(identity);
+    if (it == s.sessions.end())
+        return 0;
+    *id = it->second.id;
+    s.sessions.erase(it);
+    return 1;
+}
+
+} // extern "C"

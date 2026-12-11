@@ -16,6 +16,9 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <string.h>
+#ifndef _WIN32
+#include <strings.h>
+#endif
 #include <dirent.h>
 #include <inttypes.h>
 #include <sys/types.h>
@@ -34,6 +37,7 @@
 #include <openssl/sha.h> /* sha1 hash */
 #include "websocket.h"
 #include "jsonescape.h"
+#include "cJSON.h"
 #include <network/Blacklist.h>
 #include <network/audit.h>
 #include "datelog.h"
@@ -1029,6 +1033,292 @@ static void send400(ws_ctx_t *ws_ctx, const char * const origip, const char * co
     weblog(400, wsthread_handler_id, 0, origip, ip, "-", 1, "-", strlen(buf));
 }
 
+static void send_response(ws_ctx_t *ws_ctx, const unsigned code, const char *status,
+                          const char *more_headers, const char *ctype, const char *body,
+                          const char *user, const char *origip, const char *ip,
+                          const char *path) {
+    char buf[WS_MAX_BUF_SIZE];
+    const size_t body_len = body ? strlen(body) : 0;
+    const int n = snprintf(buf, sizeof(buf), "HTTP/1.1 %u %s\r\n"
+                 "Server: KasmVNC/4.0\r\n"
+                 "Connection: close\r\n"
+                 "Content-type: %s\r\n"
+                 "Content-length: %zu\r\n"
+                 "Cache-Control: no-store\r\n"
+                 "%s"
+                 "%s"
+                 "\r\n", code, status, ctype, body_len, more_headers ? more_headers : "",
+                 extra_headers ? extra_headers : "");
+    if (n < 0 || (size_t) n >= sizeof(buf))
+        return;
+    ws_send(ws_ctx, buf, n);
+    if (body_len)
+        ws_send(ws_ctx, body, body_len);
+    weblog(code, wsthread_handler_id, 0, origip, ip, user, 1, path, n + body_len);
+}
+
+static void send401bearer(ws_ctx_t *ws_ctx, const char *origip, const char *ip,
+                          const char *path) {
+    // No Basic challenge: a browser would otherwise show its own login box.
+    send_response(ws_ctx, 401, "Unauthorized",
+                  "WWW-Authenticate: Bearer realm=\"KasmVNC\"\r\n", "text/plain",
+                  "401 Unauthorized", "-", origip, ip, path);
+}
+
+/* The request target without the query string, e.g. "/api/auth/login". */
+static void request_path(const char *req, char *out, const size_t cap) {
+    out[0] = '\0';
+    const char *start = strchr(req, ' ');
+    if (!start)
+        return;
+    start++;
+    size_t len = strcspn(start, " ?\r\n");
+    if (len >= cap)
+        len = cap - 1;
+    memcpy(out, start, len);
+    out[len] = '\0';
+}
+
+/* Value of a request header (case-insensitive name, without the colon),
+ * trimmed; NULL if absent. Only the header block is searched. */
+static const char *header_value(const char *req, const char *name, size_t *len) {
+    const char *end = strstr(req, "\r\n\r\n");
+    const size_t name_len = strlen(name);
+    const char *line = strstr(req, "\r\n");
+    while (end && line && line < end) {
+        line += 2;
+        if (!strncasecmp(line, name, name_len) && line[name_len] == ':') {
+            const char *v = line + name_len + 1;
+            while (*v == ' ' || *v == '\t')
+                v++;
+            const char *e = strstr(v, "\r\n");
+            if (!e)
+                return NULL;
+            while (e > v && (e[-1] == ' ' || e[-1] == '\t'))
+                e--;
+            *len = e - v;
+            return v;
+        }
+        line = strstr(line, "\r\n");
+    }
+    return NULL;
+}
+
+/* "Authorization: Bearer <token>" (RFC 6750 section 2.1). */
+static const char *bearer_token(const char *req, size_t *len) {
+    size_t hl;
+    const char *v = header_value(req, "Authorization", &hl);
+    if (!v || hl <= 7 || strncasecmp(v, "Bearer ", 7))
+        return NULL;
+    v += 7;
+    hl -= 7;
+    while (hl && *v == ' ') {
+        v++;
+        hl--;
+    }
+    if (!hl)
+        return NULL;
+    *len = hl;
+    return v;
+}
+
+/* A "kasmvnc.jwt.<token>" entry of Sec-WebSocket-Protocol. */
+static const char *subprotocol_token(const char *protocols, size_t *len) {
+    const size_t plen = strlen(KASM_JWT_SUBPROTOCOL);
+    const char *p = protocols;
+    while (*p) {
+        while (*p == ' ' || *p == ',')
+            p++;
+        const char *e = p;
+        while (*e && *e != ',')
+            e++;
+        const char *t = e;
+        while (t > p && t[-1] == ' ')
+            t--;
+        if ((size_t) (t - p) > plen && !strncmp(p, KASM_JWT_SUBPROTOCOL, plen)) {
+            *len = t - p - plen;
+            return p + plen;
+        }
+        p = e;
+    }
+    return NULL;
+}
+
+/* The subprotocol to answer with: the first entry that is not a token. */
+static void choose_protocol(const char *protocols, char *out, const size_t cap) {
+    const size_t plen = strlen(KASM_JWT_SUBPROTOCOL);
+    const char *p = protocols;
+    out[0] = '\0';
+    while (*p) {
+        while (*p == ' ' || *p == ',')
+            p++;
+        const char *e = p;
+        while (*e && *e != ',')
+            e++;
+        const char *t = e;
+        while (t > p && t[-1] == ' ')
+            t--;
+        const size_t n = t - p;
+        if (n && !(n > plen && !strncmp(p, KASM_JWT_SUBPROTOCOL, plen))) {
+            if (n < cap) {
+                memcpy(out, p, n);
+                out[n] = '\0';
+            }
+            return;
+        }
+        p = e;
+    }
+}
+
+/* Checks a password against KasmPasswordFile. Returns 1 and the user's
+ * permissions if it matches. An unknown user costs a hash as well, so the
+ * response time does not reveal which user names exist. */
+static int check_kasmpasswd(const char *user, const char *pw, unsigned char *read,
+                            unsigned char *write, unsigned char *owner) {
+    static const char dummy[] =
+        "$5$kasmvncdummysalt$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    int ok = 0, found = 0;
+    if (!settings.passwdfile)
+        return 0;
+    struct kasmpasswd_t *set = readkasmpasswd(settings.passwdfile);
+    for (unsigned i = 0; i < set->num; i++) {
+        if (!strcmp(set->entries[i].user, user)) {
+            found = 1;
+            if (kasmpasswd_verify(pw, set->entries[i].password)) {
+                ok = 1;
+                *read = set->entries[i].read;
+                *write = set->entries[i].write;
+                *owner = set->entries[i].owner;
+            }
+            break;
+        }
+    }
+    if (!found)
+        kasmpasswd_verify(pw, dummy);
+    free(set->entries);
+    free(set);
+    return ok;
+}
+
+/* Verifies a token and logs/audits a refusal. Returns 1 on success. */
+static int jwt_check(const char *token, const size_t len, struct kasm_jwt_identity *id,
+                     const char *ip) {
+    const char *reason = "";
+    if (len > 8192) {
+        reason = "token too long";
+    } else if (kasm_jwt_verify(token, len, id, &reason)) {
+        return 1;
+    }
+    wserr("Authentication attempt failed, JWT refused: %s\n", reason);
+    kasm_audit(KASM_AUDIT_AUTH_FAILED, ip, "", reason);
+    bl_addFailure(ip);
+    return 0;
+}
+
+/* GET /api/auth/info: tells the web client how to authenticate. Needs no
+ * credentials in jwt mode; in basic mode the request has passed Basic auth. */
+static void auth_info(ws_ctx_t *ws_ctx, const char *ip, const char *origip, const char *path) {
+    char body[128];
+    if (kasm_jwt_enabled())
+        snprintf(body, sizeof(body), "{\"method\": \"jwt\", \"login\": %s}",
+                 kasm_jwt_login_enabled() ? "true" : "false");
+    else
+        snprintf(body, sizeof(body), "{\"method\": \"basic\", \"login\": false}");
+    send_response(ws_ctx, 200, "OK", NULL, "application/json", body, "-", origip, ip, path);
+}
+
+/* POST /api/auth/login {"username": ..., "password": ...}: checks a
+ * KasmPasswordFile user and returns a token this server signs. */
+static void auth_login(ws_ctx_t *ws_ctx, const char *req, const char *ip,
+                       const char *origip, const char *path) {
+    char out[8192 + 256], token[8192];
+    size_t clen;
+
+    if (strncmp(req, "POST ", 5)) {
+        send_response(ws_ctx, 405, "Method Not Allowed", "Allow: POST\r\n", "text/plain",
+                      "405 Method Not Allowed", "-", origip, ip, path);
+        return;
+    }
+    if (!kasm_jwt_login_enabled()) {
+        send_response(ws_ctx, 404, "Not Found", NULL, "text/plain", "404 Not Found",
+                      "-", origip, ip, path);
+        return;
+    }
+    // Only JSON: a cross-site form cannot send it without a CORS preflight.
+    const char *ctype = header_value(req, "Content-Type", &clen);
+    if (!ctype || clen < 16 || strncasecmp(ctype, "application/json", 16)) {
+        send_response(ws_ctx, 415, "Unsupported Media Type", NULL, "text/plain",
+                      "415 Unsupported Media Type", "-", origip, ip, path);
+        return;
+    }
+
+    const char *body = strstr(req, "\r\n\r\n");
+    cJSON *json = body ? cJSON_Parse(body + 4) : NULL;
+    const cJSON *juser = cJSON_GetObjectItemCaseSensitive(json, "username");
+    const cJSON *jpw = cJSON_GetObjectItemCaseSensitive(json, "password");
+    int printable = cJSON_IsString(juser);
+    for (const char *c = printable ? juser->valuestring : ""; *c; c++)
+        if ((unsigned char) *c < 0x20 || *c == 0x7f)
+            printable = 0;    // the name goes into log lines
+    if (!printable || !cJSON_IsString(jpw) || !juser->valuestring[0] ||
+        strlen(juser->valuestring) > KASM_JWT_MAX_SUBJECT || strlen(jpw->valuestring) > 256) {
+        cJSON_Delete(json);
+        send_response(ws_ctx, 400, "Bad Request", NULL, "text/plain", "400 Bad Request",
+                      "-", origip, ip, path);
+        return;
+    }
+
+    char user[KASM_JWT_MAX_SUBJECT + 1];
+    strcpy(user, juser->valuestring);
+    unsigned char read = 0, write = 0, owner = 0;
+    const int ok = check_kasmpasswd(user, jpw->valuestring, &read, &write, &owner);
+    // Scrub the password from the parser's copy before freeing it.
+    memset(jpw->valuestring, 0, strlen(jpw->valuestring));
+    cJSON_Delete(json);
+
+    long long lifetime = 0;
+    if (!ok || !kasm_jwt_issue(user, read, write, owner, token, sizeof(token), &lifetime)) {
+        wserr("Login failed for user %s\n", user);
+        kasm_audit(KASM_AUDIT_AUTH_FAILED, ip, user,
+                   ok ? "user has no permissions" : "unknown user or wrong password");
+        bl_addFailure(ip);
+        send_response(ws_ctx, 401, "Unauthorized", NULL, "application/json",
+                      "{\"error\": \"invalid_credentials\"}", user, origip, ip, path);
+        return;
+    }
+
+    kasm_audit(KASM_AUDIT_AUTH_SUCCEEDED, ip, user, "login token issued");
+    snprintf(out, sizeof(out),
+             "{\"token\": \"%s\", \"token_type\": \"Bearer\", \"expires_in\": %lld}",
+             token, lifetime);
+    memset(token, 0, sizeof(token));
+    send_response(ws_ctx, 200, "OK", NULL, "application/json", out, user, origip, ip, path);
+    memset(out, 0, sizeof(out));
+}
+
+/* Reads the rest of a request body announced by Content-Length, so POST
+ * handlers see all of it. Returns the new total length. */
+static ssize_t read_body(ws_ctx_t *ws_ctx, char *req, const size_t cap, ssize_t total) {
+    size_t vlen;
+    const char *hdr_end = strstr(req, "\r\n\r\n");
+    const char *v = header_value(req, "Content-Length", &vlen);
+    if (!hdr_end || !v || !isdigit((unsigned char) v[0]))
+        return total;
+    const unsigned long want = strtoul(v, NULL, 10);
+    const size_t head = hdr_end + 4 - req;
+    if (want > cap - 1 - head)
+        return total;    // too large for the request buffer; handlers refuse it
+    unsigned tries;
+    for (tries = 0; tries < 50 && (size_t) total < head + want; tries++) {
+        const ssize_t n = ws_recv(ws_ctx, req + total, cap - 1 - total);
+        if (n <= 0)
+            break;
+        total += n;
+        req[total] = '\0';
+    }
+    return total;
+}
+
 static uint8_t ownerapi_post(ws_ctx_t *ws_ctx, const char *in, const char * const user,
                              const char * const ip, const char * const origip) {
     char buf[WS_MAX_BUF_SIZE], path[PATH_MAX];
@@ -1196,6 +1486,15 @@ static uint8_t ownerapi_post(ws_ctx_t *ws_ctx, const char *in, const char * cons
         weblog(200, wsthread_handler_id, 0, origip, ip, user, 0, path, strlen(buf));
 
         ret = 1;
+    } else entry("/api/send_full_frame") {
+        write(wakeuppipe[1], "", 1);
+        send_response(ws_ctx, 200, "OK", NULL, "text/plain", "200 OK", user, origip, ip, path);
+        ret = 1;
+    } else entry("/api/clear_clipboard") {
+        settings.clearClipboardCb(settings.messager);
+        write(wakeuppipe[1], "", 1);
+        send_response(ws_ctx, 200, "OK", NULL, "text/plain", "200 OK", user, origip, ip, path);
+        ret = 1;
     }
 
     #undef entry
@@ -1325,151 +1624,14 @@ static uint8_t ownerapi(ws_ctx_t *ws_ctx, const char *in, const char * const use
             handler_msg("Invalid params to screenshot\n");
             goto nope;
         }
-    } else entry("/api/create_user") {
-        char decname[1024] = "", decpw[1024] = "";
-        uint8_t read = 0, write = 0, owner = 0;
-
-        param = parse_get(args, "name", &len);
-        if (len) {
-            memcpy(buf, param, len);
-            buf[len] = '\0';
-            percent_decode(buf, decname, 0);
-        }
-
-        param = parse_get(args, "password", &len);
-        if (len) {
-            memcpy(buf, param, len);
-            buf[len] = '\0';
-            percent_decode(buf, decpw, 0);
-
-            char hash[PASSWORD_LEN];
-            kasmpasswd_hash(decpw, hash);
-            strcpy(decpw, hash);
-        }
-
-        param = parse_get(args, "read", &len);
-        if (len && isalpha(param[0])) {
-            if (!strncmp(param, "true", len))
-                read = 1;
-        }
-
-        param = parse_get(args, "write", &len);
-        if (len && isalpha(param[0])) {
-            if (!strncmp(param, "true", len))
-                write = 1;
-        }
-
-        param = parse_get(args, "owner", &len);
-        if (len && isalpha(param[0])) {
-            if (!strncmp(param, "true", len))
-                owner = 1;
-        }
-
-        if (!decname[0] || !decpw[0])
-            goto nope;
-
-        if (!settings.adduserCb(settings.messager, decname, decpw, read, write, owner)) {
-            handler_msg("Invalid params to create_user\n");
-            goto nope;
-        }
-
-        sprintf(buf, "HTTP/1.1 200 OK\r\n"
-                 "Server: KasmVNC/4.0\r\n"
-                 "Connection: close\r\n"
-                 "Content-type: text/plain\r\n"
-                 "Content-length: 6\r\n"
-                 "%s"
-                 "\r\n"
-                 "200 OK", extra_headers ? extra_headers : "");
-        ws_send(ws_ctx, buf, strlen(buf));
-        weblog(200, wsthread_handler_id, 0, origip, ip, user, 1, origpath, strlen(buf));
-
-        ret = 1;
-    } else entry("/api/remove_user") {
-        char decname[1024] = "";
-
-        param = parse_get(args, "name", &len);
-        if (len) {
-            memcpy(buf, param, len);
-            buf[len] = '\0';
-            percent_decode(buf, decname, 0);
-        }
-
-        if (!decname[0])
-            goto nope;
-
-        if (!settings.removeCb(settings.messager, decname)) {
-            handler_msg("Invalid params to remove_user\n");
-            goto nope;
-        }
-
-        sprintf(buf, "HTTP/1.1 200 OK\r\n"
-                 "Server: KasmVNC/4.0\r\n"
-                 "Connection: close\r\n"
-                 "Content-type: text/plain\r\n"
-                 "Content-length: 6\r\n"
-                 "%s"
-                 "\r\n"
-                 "200 OK", extra_headers ? extra_headers : "");
-        ws_send(ws_ctx, buf, strlen(buf));
-        weblog(200, wsthread_handler_id, 0, origip, ip, user, 1, origpath, strlen(buf));
-
-        ret = 1;
-    } else entry("/api/update_user") {
-        char decname[1024] = "";
-
-        param = parse_get(args, "name", &len);
-        if (len) {
-            memcpy(buf, param, len);
-            buf[len] = '\0';
-            percent_decode(buf, decname, 0);
-        }
-
-        if (!decname[0])
-            goto nope;
-
-	uint64_t mask = 0;
-        uint8_t myread = 0;
-        param = parse_get(args, "read", &len);
-        if (len && isalpha(param[0])) {
-            mask |= USER_UPDATE_READ_MASK;
-            if (!strncmp(param, "true", len))
-                myread = 1;
-        }
-
-        uint8_t mywrite = 0;
-        param = parse_get(args, "write", &len);
-        if (len && isalpha(param[0])) {
-            mask |= USER_UPDATE_WRITE_MASK;
-            if (!strncmp(param, "true", len))
-                mywrite = 1;
-        }
-
-        uint8_t myowner = 0;
-        param = parse_get(args, "owner", &len);
-        if (len && isalpha(param[0])) {
-            mask |= USER_UPDATE_OWNER_MASK;
-            if (!strncmp(param, "true", len))
-                myowner = 1;
-        }
-
-        if (!settings.updateUserCb(settings.messager, decname, mask, "",
-                                   myread, mywrite, myowner)) {
-            handler_msg("Invalid params to update_user\n");
-            goto nope;
-        }
-
-        sprintf(buf, "HTTP/1.1 200 OK\r\n"
-                 "Server: KasmVNC/4.0\r\n"
-                 "Connection: close\r\n"
-                 "Content-type: text/plain\r\n"
-                 "Content-length: 6\r\n"
-                 "%s"
-                 "\r\n"
-                 "200 OK", extra_headers ? extra_headers : "");
-        ws_send(ws_ctx, buf, strlen(buf));
-        weblog(200, wsthread_handler_id, 0, origip, ip, user, 1, origpath, strlen(buf));
-
+    } else if (!strcmp(path, "/api/create_user") || !strcmp(path, "/api/remove_user") ||
+               !strcmp(path, "/api/update_user")) {
+        // These change accounts, so they take POST with a JSON body only: a
+        // GET can be triggered cross-site by a link or an <img>, and its
+        // query string (with the password) ends up in logs and history.
+        handler_msg("Refused GET %s, POST only\n", path);
+        send_response(ws_ctx, 405, "Method Not Allowed", "Allow: POST\r\n", "text/plain",
+                      "405 Method Not Allowed", user, origip, ip, origpath);
         ret = 1;
     } else entry("/api/get_bottleneck_stats") {
         char statbuf[4096];
@@ -1876,6 +2038,9 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
         usleep(10);
     }
 
+    if (!strncmp(handshake, "POST ", 5))
+        offset = read_body(ws_ctx, handshake, sizeof(handshake), offset);
+
     // Proxied?
     char origip[64];
     memcpy(origip, ip, 64);
@@ -1919,9 +2084,17 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
         return NULL;
     }
 
+    char reqpath[1024];
+    request_path(handshake, reqpath, sizeof(reqpath));
+    const uint8_t is_api = !strncmp(reqpath, "/api/", 5);
+
+    // WebAuthMethod jwt: tokens guard the websocket and /api/ (below); the
+    // web client's static files and /api/auth/ need none.
+    const int jwt_mode = kasm_jwt_enabled();
+
     unsigned char owner = 0;
     char inuser[USERNAME_LEN] = "-";
-    if (!settings.disablebasicauth) {
+    if (!jwt_mode && !settings.disablebasicauth) {
         const char *hdr = strcasestr(handshake, "Authorization: Basic ");
         if (!hdr) {
             bl_addFailure(ip);
@@ -2009,8 +2182,38 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
     if (!parse_handshake(ws_ctx, handshake)) {
         handler_emsg("Invalid WS request, maybe a HTTP one\n");
 
-        if (strstr(handshake, "/api/")) {
+        if (is_api) {
             handler_emsg("HTTP request under /api/\n");
+
+            if (!strcmp(reqpath, "/api/auth/info")) {
+                auth_info(ws_ctx, ip, origip, reqpath);
+                goto done;
+            }
+            if (!strcmp(reqpath, "/api/auth/login")) {
+                if (jwt_mode)
+                    auth_login(ws_ctx, handshake, ip, origip, reqpath);
+                else
+                    send_response(ws_ctx, 404, "Not Found", NULL, "text/plain", "404 Not Found",
+                                  inuser, origip, ip, reqpath);
+                goto done;
+            }
+
+            if (jwt_mode) {
+                size_t toklen;
+                const char *tok = bearer_token(handshake, &toklen);
+                struct kasm_jwt_identity id;
+                if (!tok) {
+                    wserr("Authentication attempt failed, API request without a Bearer token\n");
+                    kasm_audit(KASM_AUDIT_AUTH_FAILED, ip, "", "no token");
+                    bl_addFailure(ip);
+                }
+                if (!tok || !jwt_check(tok, toklen, &id, ip)) {
+                    send401bearer(ws_ctx, origip, ip, reqpath);
+                    goto done;
+                }
+                strcpy(inuser, id.user);
+                owner = id.owner;
+            }
 
             if (owner) {
                 if (ownerapi(ws_ctx, handshake, inuser, ip, origip))
@@ -2039,11 +2242,35 @@ done:
 
     headers = ws_ctx->headers;
 
-    response_protocol = strtok(headers->protocols, ",");
-    if (!response_protocol || !strlen(response_protocol)) {
+    if (jwt_mode) {
+        // A header from a proxy or a non-browser client wins over the
+        // subprotocol entry a browser uses.
+        size_t toklen;
+        const char *tok = bearer_token(handshake, &toklen);
+        if (!tok)
+            tok = subprotocol_token(headers->protocols, &toklen);
+        if (!tok) {
+            wserr("Authentication attempt failed, websocket without a token\n");
+            kasm_audit(KASM_AUDIT_AUTH_FAILED, ip, "", "no token");
+            bl_addFailure(ip);
+        }
+        if (!tok || !jwt_check(tok, toklen, &ws_ctx->jwt, ip)) {
+            send401bearer(ws_ctx, origip, ip, reqpath);
+            free_ws_ctx(ws_ctx);
+            return NULL;
+        }
+        ws_ctx->jwt_auth = 1;
+        strcpy(ws_ctx->user, ws_ctx->jwt.user);
+        strcpy(inuser, ws_ctx->jwt.user);
+    }
+
+    char chosen[64];
+    choose_protocol(headers->protocols, chosen, sizeof(chosen));
+    response_protocol = chosen;
+    if (!chosen[0]) {
         ws_ctx->opcode = OPCODE_BINARY;
         response_protocol = "null";
-    } else if (!strcmp(response_protocol, "base64")) {
+    } else if (!strcmp(chosen, "base64")) {
       ws_ctx->opcode = OPCODE_TEXT;
     } else {
         ws_ctx->opcode = OPCODE_BINARY;
@@ -2051,7 +2278,9 @@ done:
 
     // One audit record per websocket session, not per static file: the
     // browser sends the same credentials with every HTTP request.
-    if (!settings.disablebasicauth)
+    if (jwt_mode)
+        kasm_audit(KASM_AUDIT_AUTH_SUCCEEDED, ip, inuser, "token");
+    else if (!settings.disablebasicauth)
         kasm_audit(KASM_AUDIT_AUTH_SUCCEEDED, ip, inuser, "");
 
     handler_msg("using protocol HyBi/IETF 6455\n");

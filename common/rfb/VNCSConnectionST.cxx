@@ -20,6 +20,7 @@
 #include <network/GetAPI.h>
 #include <network/TcpSocket.h>
 #include <network/audit.h>
+#include <network/jwt.h>
 
 #include <rfb/ComparingUpdateTracker.h>
 #include <rfb/Encoder.h>
@@ -128,6 +129,19 @@ VNCSConnectionST::VNCSConnectionST(
         if (const auto us = auditAddress.rfind('_'); us != std::string::npos)
             auditAddress.resize(us);
         kasm_audit(KASM_AUDIT_CLIENT_CONNECTED, auditAddress.c_str(), user, "");
+    }
+
+    {
+        // websockify.c registered the token's permissions under the same
+        // internal peer name this connection arrived with.
+        CharArray peer(sock->getPeerAddress());
+        struct kasm_jwt_identity id;
+        if (peer.buf && kasm_jwt_session_take(peer.buf, &id)) {
+            tokenSession = true;
+            tokenRead = id.read;
+            tokenWrite = id.write;
+            tokenOwner = id.owner;
+        }
     }
 
     bool read, write, owner;
@@ -1432,6 +1446,17 @@ bool VNCSConnectionST::isShiftPressed()
 bool VNCSConnectionST::getPerms(bool &read, bool &write, bool &owner) const
 {
   bool found = false;
+  if (tokenSession) {
+    read = tokenRead || tokenWrite || tokenOwner;
+    write = tokenWrite;
+    owner = tokenOwner;
+    return true;
+  }
+  if (kasm_jwt_enabled()) {
+    // Every web client brings a token in this mode; anything else gets nothing.
+    read = write = owner = false;
+    return false;
+  }
   if (disablebasicauth) {
     // We're running without basicauth
     read = true;

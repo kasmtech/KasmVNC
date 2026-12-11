@@ -73,6 +73,25 @@ security:
   brute_force_protection:
     blacklist_threshold: 5
     blacklist_timeout: 10
+  authentication:
+    # basic: HTTP Basic against server.advanced.kasm_password_file, for every
+    #        request.
+    # jwt:   a signed JSON Web Token for the websocket and /api/ (static web
+    #        client files need none). Tokens come from an issuer such as Kasm
+    #        Workspaces (issuer + public_key_file and/or jwks_url), from this
+    #        server's login page (signing_key_file), or both.
+    method: basic
+    jwt:
+      # issuer: https://workspaces.example.com
+      # public_key_file: /etc/kasmvnc/jwt-issuer.pem
+      # jwks_url: https://workspaces.example.com/.well-known/jwks.json
+      # jwks_ca_file: /etc/kasmvnc/issuer-ca.pem
+      audience: kasmvnc
+      clock_skew_seconds: 60
+      # Permissions for a token without a kasmvnc_perms claim; empty refuses it.
+      default_permissions: rw
+      # signing_key_file: ${HOME}/.vnc/jwt-signing.pem
+      token_lifetime_seconds: 3600
 
 data_loss_prevention:
   visible_region:

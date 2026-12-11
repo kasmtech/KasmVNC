@@ -232,6 +232,9 @@ void proxy_handler(ws_ctx_t *ws_ctx) {
 
         handler_msg("connecting to VNC target\n");
 
+        if (ws_ctx->jwt_auth)
+            kasm_jwt_session_put(identity, &ws_ctx->jwt);
+
         const int wsock = kasm_internal_connect(identity);
         if (wsock < 0) {
             wserr("Could not connect to target: error %d\n", WSAGetLastError());
@@ -268,6 +271,10 @@ void proxy_handler(ws_ctx_t *ws_ctx) {
         return;
     }
     myaddr.sun_path[0] = '\0';
+
+    // The server reads this name back as the peer address (TcpSocket.cxx).
+    if (ws_ctx->jwt_auth)
+        kasm_jwt_session_put(myaddr.sun_path + 1, &ws_ctx->jwt);
 
     int tsock = socket(AF_UNIX, SOCK_STREAM, 0);
     if (tsock == -1) {

@@ -341,6 +341,38 @@ rfb::StringParameter rfb::Server::kasmPasswordFile
  "Password file for BasicAuth, created with the kasmvncpasswd utility.",
  "~/.kasmpasswd");
 
+rfb::StringParameter rfb::Server::webAuthMethod("WebAuthMethod",
+    "How web clients authenticate: 'basic' (HTTP Basic against KasmPasswordFile, "
+    "for every request) or 'jwt' (a signed JSON Web Token for the websocket and "
+    "the /api/ endpoints; the web client's static files need none). See JwtIssuer.",
+    "basic");
+rfb::StringParameter rfb::Server::jwtPublicKeyFile("JwtPublicKeyFile",
+    "File with the public keys (PEM keys or certificates, or a JWK Set) that sign "
+    "tokens of JwtIssuer.", "");
+rfb::StringParameter rfb::Server::jwtJwksUrl("JwtJwksUrl",
+    "https:// URL of a JWK Set with the public keys that sign tokens of JwtIssuer. "
+    "Fetched at startup and every 15 minutes, and again (at most once a minute) "
+    "when a token names an unknown key.", "");
+rfb::StringParameter rfb::Server::jwtJwksCaFile("JwtJwksCaFile",
+    "PEM CA bundle that verifies JwtJwksUrl's certificate instead of the system roots.", "");
+rfb::StringParameter rfb::Server::jwtIssuer("JwtIssuer",
+    "The 'iss' that tokens signed by JwtPublicKeyFile or JwtJwksUrl must carry.", "");
+rfb::StringParameter rfb::Server::jwtAudience("JwtAudience",
+    "The 'aud' every token must carry, including tokens this server issues.", "kasmvnc");
+rfb::IntParameter rfb::Server::jwtClockSkew("JwtClockSkew",
+    "Seconds of clock difference allowed when checking a token's exp, nbf and iat.",
+    60, 0, 300);
+rfb::StringParameter rfb::Server::jwtDefaultPermissions("JwtDefaultPermissions",
+    "Permissions (r, w, o as in kasmvncpasswd) for a token without a kasmvnc_perms "
+    "claim. Empty refuses such tokens.", "rw");
+rfb::StringParameter rfb::Server::jwtSigningKeyFile("JwtSigningKeyFile",
+    "PEM private key (RSA, EC P-256/384/521 or Ed25519). When set, POST "
+    "/api/auth/login checks a KasmPasswordFile user's password and returns a "
+    "token signed with this key, for the web client's login page.", "");
+rfb::IntParameter rfb::Server::jwtTokenLifetime("JwtTokenLifetime",
+    "Seconds a token issued by /api/auth/login stays valid for new connections.",
+    3600, 60, 86400);
+
 rfb::StringParameter rfb::Server::publicIP("publicIP",
     "The server's public IP. WebRTC advertises each host ICE candidate with this "
     "address as well (NAT 1:1), so a server behind a port-forwarding NAT is "

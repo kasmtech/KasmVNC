@@ -338,6 +338,35 @@ namespace rfb::turn {
         return std::nullopt;
     }
 
+    std::optional<std::string> httpsGet(const std::string &url, const std::string &caFile,
+        const std::string &wantedType, std::string &failureReason) {
+        try {
+            const auto endpoint = parseHttpsEndpoint(url);
+            if (!endpoint)
+                throw FetchError{"invalid_endpoint"};
+            const bool defaultPort = endpoint->port == 443;
+            const std::string hostHeader = (endpoint->host.find(':') != std::string::npos ? "[" + endpoint->host + "]"
+                                                                                           : endpoint->host) +
+                                           (defaultPort ? "" : ":" + std::to_string(endpoint->port));
+            const std::string request = "GET " + endpoint->target + " HTTP/1.1\r\n" + "Host: " + hostHeader + "\r\n" +
+                                        "Accept: " + wantedType + "\r\n" + "Connection: close\r\n\r\n";
+            const auto raw = exchange(*endpoint, request, caFile, false, Clock::now() + REQUEST_DEADLINE);
+            const auto response = parseHttpResponse(raw, MAX_RESPONSE_BYTES);
+            if (!response)
+                throw FetchError{"invalid_http_response"};
+            if (response->status != 200)
+                throw FetchError{"http_error http_status=" + std::to_string(response->status)};
+            if (contentType(*response) != wantedType)
+                throw FetchError{"invalid_content_type"};
+            return response->body;
+        } catch (const FetchError &e) {
+            failureReason = e.reason;
+        } catch (const std::exception &) {
+            failureReason = "internal_error";
+        }
+        return std::nullopt;
+    }
+
     CredentialSource &CredentialSource::instance() {
         static auto *source = new CredentialSource();
         return *source;

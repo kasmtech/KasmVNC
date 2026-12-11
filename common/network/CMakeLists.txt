@@ -10,6 +10,8 @@ set(NETWORK_SOURCES
         TcpSocket.cxx
         cJSON.c
         jsonescape.c
+        JwtAuth.cxx
+        JwtCore.cxx
         websocket.c
         websockify.c
 

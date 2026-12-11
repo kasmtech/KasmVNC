@@ -77,6 +77,16 @@ namespace rfb {
         static StringParameter driNode;
         static IntParameter udpFullFrameFrequency;
         static StringParameter kasmPasswordFile;
+        static StringParameter webAuthMethod;
+        static StringParameter jwtPublicKeyFile;
+        static StringParameter jwtJwksUrl;
+        static StringParameter jwtJwksCaFile;
+        static StringParameter jwtIssuer;
+        static StringParameter jwtAudience;
+        static IntParameter jwtClockSkew;
+        static StringParameter jwtDefaultPermissions;
+        static StringParameter jwtSigningKeyFile;
+        static IntParameter jwtTokenLifetime;
         static StringParameter publicIP;
         static StringParameter stunServer;
         static StringParameter turnServer;

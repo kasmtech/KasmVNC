@@ -637,6 +637,9 @@ WebsocketListener::WebsocketListener(const struct sockaddr *listenaddr,
   vnc_sockaddr_t sa;
   int sock;
 
+  // Refuse to listen without the web authentication that was configured.
+  kasm::jwt::configureFromParameters();
+
   if ((sock = socket (listenaddr->sa_family, SOCK_STREAM, 0)) < 0)
     throw SocketException("unable to create listening socket", errorNumber);
 

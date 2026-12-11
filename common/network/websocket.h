@@ -1,6 +1,7 @@
 #include <openssl/ssl.h>
 #include <stdint.h>
 #include "kasmpasswd.h"
+#include "jwt.h"
 
 #define BUFSIZE 65536
 #define DBUFSIZE (BUFSIZE * 3) / 4 - 20
@@ -21,13 +22,20 @@ Sec-WebSocket-Protocol: %s\r\n\
 #define OPCODE_TEXT    0x01
 #define OPCODE_BINARY  0x02
 
+/* Prefix of the Sec-WebSocket-Protocol entry that carries a JWT. Browsers
+ * cannot set an Authorization header on a websocket; a subprotocol entry
+ * keeps the token out of the URL and so out of access logs. */
+#define KASM_JWT_SUBPROTOCOL "kasmvnc.jwt."
+#define KASM_WS_MAX_PROTOCOLS (1024 + 8192 + 16)
+
 typedef struct {
     char path[1024+1];
     char host[1024+1];
     char origin[1024+1];
     char version[1024+1];
     char connection[1024+1];
-    char protocols[1024+1];
+    /* Room for a token offered as a "kasmvnc.jwt.<token>" subprotocol. */
+    char protocols[KASM_WS_MAX_PROTOCOLS+1];
     char key1[1024+1];
 } headers_t;
 
@@ -44,6 +52,11 @@ typedef struct {
 
     char      user[USERNAME_LEN];
     char      ip[64];
+
+    /* Set when a JWT authenticated the websocket; jwt holds its subject
+     * and permissions for the RFB connection (see jwt.h). */
+    unsigned char jwt_auth;
+    struct kasm_jwt_identity jwt;
 } ws_ctx_t;
 
 struct wspass_t {

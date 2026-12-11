@@ -1,8 +1,11 @@
 # Authentication and Windows single sign-on (design proposal)
 
-Status: **proposal, not implemented**. Written 2026-12-11 for FOUND-24 on
-`feature/FOUND-24_windows_support` (base `afe06d38`). Nothing in sections 4 to
-10 exists in the code yet. Claims about Windows APIs and other products cite a
+Status: **proposal, partly implemented**. Written 2026-12-11 for FOUND-24 on
+`feature/FOUND-24_windows_support` (base `afe06d38`). Implemented on
+`claude/win-auth-sso`: the `jwt` method, phase 1
+([section 4.3](#43-jwt-implemented-phase-1)), and `POST`-only account
+endpoints ([section 4.5](#45-session-layer-shared-by-every-method)). The rest
+of sections 4 to 10 does not exist in the code yet. Claims about Windows APIs and other products cite a
 source in [Sources](#sources) as `[Sn]`. Anything not tested is marked
 **unverified**. Anything that is an inference rather than documented behaviour
 is marked **(inference)**.
@@ -18,14 +21,26 @@ and signs in a second time. This happens in both `console` and
 **Recommendation.**
 
 1. Add `security.authentication.method` with three values: `basic` (the
-   default, today's behaviour), `jwt` and `windows`. Back it with a session
-   layer shared by all methods: a short-lived, server-side session behind an
-   `HttpOnly` `__Host-` cookie. Also add a WebSocket `Origin` check for every
-   method, `basic` included.
-2. Build `jwt` first, in shared code. It is the method for Kasm Workspaces and
-   other platforms, and it applies to Linux Xvnc too. Use asymmetric
-   algorithms only, require `iss`, `aud`, `exp` and a server binding, and take
-   keys from pinned PEM keys or a JWKS URL.
+   default, today's behaviour), `jwt` and `windows`. A server-side session
+   layer for all methods remains a later option. Origin checks and HTTP
+   header hardening stay with the front-end proxy (your decision).
+2. **Done (phase 1):** `jwt`, in shared code, so Linux Xvnc has it too. Only
+   the websocket and the `/api/` handlers need a token. Two workflows: the
+   client connects with a token from an issuer such as Kasm Workspaces, or
+   the bundled page shows a login form and KasmVNC issues the token itself.
+   Asymmetric algorithms only; `iss`, `aud`, `exp` and `sub` required; keys
+   from a PEM/JWKS file or a JWKS URL.
+
+   *What a JWKS URL is:* an HTTPS address where an issuer publishes its
+   current **public** signing keys as a JSON Web Key Set (RFC 7517 [S32]),
+   conventionally `https://<issuer>/.well-known/jwks.json`. Each key has an
+   id (`kid`) that the issuer puts in every token's header, so a verifier
+   fetches the set, picks the key by `kid` and checks the signature. The
+   issuer can rotate keys by publishing the new one beside the old, with no
+   change on each KasmVNC server. For Workspaces this means one new,
+   unauthenticated endpoint on the Workspaces API that returns the public
+   half of the key it signs KasmVNC tokens with. Only public keys are
+   published; the private key never leaves Workspaces.
 3. For SSO into Windows, write a **KasmVNC credential provider** that the
    SYSTEM service feeds over an ACL-restricted named pipe with a one-time
    ticket. It submits a normal Windows logon or unlock on the console. Phase
@@ -252,96 +267,124 @@ recreates the double login. Prefer `managed_account` or `certificate`.
 | WebAuthn | KasmVNC | yes | no | both | none | M | phase 4, second factor |
 | SAML | IdP | the IdP's | no | both | IdP | L | no |
 
-### 4.3 JWT profile
+### 4.3 JWT (implemented, phase 1)
 
-KasmVNC accepts a JWT from two places. **Bootstrap** is the primary one;
-**proxy header** suits a platform that already reverse-proxies all KasmVNC
-traffic, such as Workspaces:
+**Status: implemented** on `claude/win-auth-sso` in shared code, so Linux Xvnc
+and the Windows server both have it. This replaces the earlier proposal
+(bootstrap POST, server cookie, `typ`, `server_id`), following your review on
+2026-12-11:
 
-1. **Bootstrap (one-time).** The platform makes the browser `POST` a form to
-   `https://<kasmvnc>/api/auth/jwt` (form_post, so the token never appears in a
-   URL, and `weblog` logs URLs). KasmVNC verifies the token, requires a `jti`,
-   records it as used until `exp` (single use), and answers `303` to `/` with
-   its own session cookie (4.5).
-2. **Proxy header.** `Authorization: Bearer <jwt>` on every request,
-   including the WebSocket upgrade. `jti` is not single-use here because the
-   proxy re-sends the token. Lifetimes must be short, and the peer must be in
-   `trusted_proxies`.
+- In a Kasm Workspaces deployment, NGINX authenticates every proxied request
+  by its JWT. Header hardening (Origin, CSP and the like) is the
+  implementer's job at the front-end proxy, as in the Workspaces hardening
+  guide. KasmVNC therefore adds **no Origin check**.
+- Only the websocket and the `/api/` handlers need a token. The web client's
+  static files need none, so the login page can load.
+- KasmVNC can **issue** tokens itself (when it has a signing key), **verify**
+  tokens from another issuer such as Workspaces, or both.
+- Workspaces integration details come later. Phase 1 supports a key file and
+  a JWKS URL, and the claim profile can be adjusted afterwards.
 
-Tokens in a query string are refused, because they would end up in access
-logs and `Referer` headers.
+**Two workflows.**
 
-Validation (fail closed: any failure gives 401 and audit event 2011 with a
-reason):
+1. **Issuer-provided token (Workspaces).** The client connects to the
+   websocket with a token produced by the issuer. Accepted from:
+   - `Authorization: Bearer <token>` on the upgrade request, which a proxy
+     such as NGINX can inject or a non-browser client can send;
+   - a `Sec-WebSocket-Protocol` entry `kasmvnc.jwt.<token>`, for browsers,
+     because the WebSocket API cannot set headers. kasmweb offers
+     `["binary", "kasmvnc.jwt.<token>"]`; the server always answers with a
+     non-token entry (`binary`), so the token is never echoed;
+   - for the bundled web client, the issuer opens the page as
+     `…/index.html#jwt=<token>`. The fragment is never sent to a server (no
+     access logs); kasmweb removes it from the address bar and keeps the token
+     in `sessionStorage` for the tab.
 
-- **Algorithms.** The `alg` value must be in a configured list chosen from
-  `RS256`, `PS256`, `ES256`, `ES384` or `EdDSA`. `none`, every `HS*`, and any
-  `alg` not in the list are refused before any key is looked up. The key's
-  type must match `alg`, which prevents an RSA public key being used as an
-  HMAC secret [S30]. Keys are selected by `kid`.
-- **Header.** `typ` must equal `kasmvnc+jwt` (explicit typing per [S30] §3.11,
-  so an ID token or access token issued for something else cannot be
-  replayed here). `crit`, `jku`, `x5u` and embedded `jwk` are refused: keys
-  come only from configuration.
-- **Claims** [S31]:
-  - `iss`: exact match.
-  - `aud`: must contain the configured audience.
-  - `exp` is required, as is `nbf` or `iat`. Clock skew is at most
-    `max_clock_skew_seconds` (default 60, maximum 300).
-  - `exp - iat` must not exceed `max_token_lifetime_seconds` (default 300).
-  - `sub` is required.
-  - `kasmvnc_server` must equal this server's configured `server_id`. This is
-    the binding to one server or session, so a token for host A does not open
-    host B even if both trust the same issuer.
-- **Identity claims.** These claim names are configurable:
-  - `username`: default `preferred_username`, falling back to `sub`. It
-    appears in audit events and in RFB as the user. The characters are
-    restricted to `[A-Za-z0-9._@-]` and the length to `USERNAME_LEN`.
-  - `kasmvnc_role`: `owner`, `write` or `view`. If it is missing the role is
-    `view`, the least privilege.
-  - `windows_account` (optional): `DOMAIN\user`, a UPN, or `.\user`, used only
-    by SSO. If it is missing there is no SSO.
-- **Keys.**
-  - `public_keys_file`: PEM keys, or a JWKS file, in `%ProgramData%\KasmVNC`
-    (ACL SY/BA) or `/etc/kasmvnc`. Simplest and offline. Rotation means
-    pushing the file.
-  - Or `jwks_url`: HTTPS only, validated with the system store or
-    `jwks_ca_file`. Cached by `kid`, refreshed every `jwks_refresh_seconds`
-    (default 3600), at most once a minute when an unknown `kid` appears, and
-    the last good set is kept if a fetch fails [S32].
-  - Both may be set. Event 1051 when a fetch fails.
-- **Revocation.**
-  - Short lifetimes are the main control.
-  - The owner API adds `POST /api/auth/revoke` (by `sub`, `jti` or `sid`),
-    which ends matching KasmVNC sessions and RFB connections at once.
-  - Optional `revocation_list_url` (a signed JWT whose payload lists revoked
-    `sid` values) can come later.
-- **Refresh for long sessions.**
-  - An established WebSocket is not cut off at `exp`, exactly as today with
-    Basic.
-  - The KasmVNC session cookie covers kasmweb's automatic reconnects until
-    `session.max_lifetime_seconds`. After that the user goes back through the
-    platform.
-  - Optional `max_connection_seconds` forces re-authentication even on a live
-    connection.
+   Tokens in a query string are not accepted.
+2. **KasmVNC login page.** With `jwt.signing_key_file` set, kasmweb asks
+   `GET /api/auth/info` (no credentials needed), shows a sign-in form, and
+   posts `{"username", "password"}` as `application/json` to
+   `POST /api/auth/login`. KasmVNC checks the user against
+   `kasm_password_file` and answers
+   `{"token", "token_type": "Bearer", "expires_in"}` with
+   `Cache-Control: no-store`. The client then connects to the websocket with
+   that token (workflow 1). JSON only, so a cross-site form cannot post it
+   without a CORS preflight. Failures count toward the brute-force blacklist
+   and are audited. An unknown user costs a password hash too, so timing does
+   not reveal user names.
 
-**How this compares with Workspaces on Linux.**
+**Owner API.** `/api/*` (other than `/api/auth/*`) needs
+`Authorization: Bearer` with a token carrying owner permission (`o`).
+Subprotocol tokens are not accepted there.
+
+**Verification** (`common/network/JwtCore.cxx`; any failure gives 401
+`WWW-Authenticate: Bearer`, an audit record with the reason and a blacklist
+failure):
+
+- **Algorithms:** RS256/384/512, PS256/384/512, ES256/384/512 and EdDSA
+  (Ed25519) only. `none` and every `HS*` are refused before any key is
+  tried, so a public key can never become an HMAC secret [S30]. The key type
+  and size must suit `alg` (RSA at least 2048 bits; ES256 needs P-256, and so
+  on). A JWKS key's own `alg`, `use` and `key_ops` are honoured. A token with
+  `crit` is refused.
+- **Keys select by `kid`.** Keys without a `kid` are tried as well.
+- **Issuer binding.** Every key is bound to one issuer: keys from
+  `public_key_file` and `jwks_url` to `jwt.issuer`, KasmVNC's own signing key
+  to the reserved issuer `kasmvnc`. So the external issuer cannot mint
+  KasmVNC's login tokens, and KasmVNC's key cannot speak for the external
+  issuer.
+- **Claims:**
+  - `iss` must equal the issuer of the key that verified the signature.
+  - `aud` (string or array) must contain `jwt.audience` (default `kasmvnc`).
+  - `exp` is required; `nbf` and `iat`, if present, must not be in the
+    future. All allow `clock_skew_seconds` (default 60, maximum 300).
+  - `sub` is required: 1–64 characters of `A-Z a-z 0-9 . _ - @ +`. It
+    becomes the session user name.
+  - `kasmvnc_perms`: `r`, `w`, `o` as in kasmvncpasswd (owner and write imply
+    read). Without it, `jwt.default_permissions` applies (default `rw`; empty
+    refuses such tokens).
+- **Strict encoding:** base64url without padding, canonical trailing bits;
+  duplicate JSON members refused; 8 KiB maximum.
+- **Keys:**
+  - `public_key_file`: PEM public keys or certificates, or a JWK Set.
+  - `jwks_url`: https only, verified against the system roots or
+    `jwks_ca_file`. Fetched at start in the background and every 15 minutes,
+    and again (at most once a minute) when a token names an unknown key. The
+    last good set is kept when a fetch fails [S32].
+  - Both may be set.
+- **Fail closed at start:** an unknown method, `jwt` without any key source,
+  `public_key_file`/`jwks_url` without `issuer`, `issuer` without keys, the
+  reserved issuer `kasmvnc`, a signing key readable by group or others
+  (Linux), an unusable key file or a non-https JWKS URL all stop the server.
+
+**Permissions to the RFB connection.** `websockify.c` registers the token's
+permissions under the internal connection name (`user@address_sec.usec`);
+`VNCSConnectionST` takes them when the connection arrives and keeps them for
+its lifetime. Token users need not exist in `kasm_password_file`. In `jwt`
+mode a connection without a token gets no rights.
+
+**Lifetime.** An open websocket is not cut off at `exp`, exactly as with
+Basic today. Reconnects use the stored token while it is valid; after that
+kasmweb shows the login form again, or (without a login endpoint) tells the
+user to reopen the session from the issuer. Issued tokens last
+`token_lifetime_seconds` (default 3600).
+
+**Not in phase 1** (from the earlier proposal): a server-side session cookie,
+single-use `jti`, a `server_id` binding, revocation, and the `typ` check.
+Workspaces tokens decide whether these are needed.
+
+**How this compares with Workspaces on Linux today.**
 
 - The public session images' `vnc_startup.sh` writes `kasm_user` (`-wo`,
   write and owner) and `kasm_viewer` (`-r`) into `~/.kasmpasswd` from
-  `$VNC_PW`. The same secret is passed as `--auth-token` to the upload, audio
-  and gamepad services [S40].
+  `$VNC_PW` [S40].
 - Kasm's troubleshooting documentation says the last NGINX in the path
-  injects an `Authorization` header with a unique token that the client
-  never sees, and that KasmVNC then logs "BasicAuth matched" [S41].
-- So Workspaces uses `basic`, with the platform's proxy holding a per-session
-  secret.
-- **Not verifiable from public sources:** that the token is exactly
-  `kasm_user:$VNC_PW`, and how the platform generates it. Confirm with the
+  injects an `Authorization` header that the client never sees, and that
+  KasmVNC then logs "BasicAuth matched" [S41].
+- The Bearer-header form of `jwt` can replace that header, and removes the
+  long-lived per-session password from the design. The claim names
+  (`kasmvnc_perms`) and the issuer/audience values are to be agreed with the
   Workspaces team.
-- **(inference)** The proxy-header mode of `jwt` is a drop-in replacement for
-  that header. It would remove the long-lived per-session password, and the
-  password's exposure on process command lines, from the design.
 
 ### 4.4 `windows` method
 
@@ -426,12 +469,19 @@ session:
   page or platform, which is acceptable and avoids persisting session secrets.
 - Every HTTP request and WebSocket upgrade then authenticates by the cookie.
   Basic stays available as today when `method: basic`.
-- **Origin check (all methods).** The WebSocket upgrade and every `POST`
-  require `Origin` to equal the server's own origin or one of
-  `allowed_origins`. Any other origin gets 403 and event 2011 with reason
-  "origin". Owner API endpoints that change state become `POST`-only. The
-  `GET` forms stay only behind `legacy_get_api: true`, default `false` for new
-  installs; this is a compatibility decision for you.
+- **Origin check and HTTP header hardening: left to the implementer
+  (decided 2026-12-11).** KasmVNC does not check `Origin`. In Kasm
+  Workspaces the NGINX front end authenticates every proxied request by its
+  JWT and is hardened per the Workspaces hardening guide to the deployment's
+  domain. Operators who expose KasmVNC directly set the header policy at
+  their own proxy. The `jwt` method needs no cookie, so it has no
+  cross-site-request exposure of its own: a token is only sent by script.
+- **Owner API over GET (done).** `create_user`, `remove_user` and
+  `update_user` now answer 405 (`Allow: POST`) to `GET`, in every method;
+  the `POST` forms are unchanged. `clear_clipboard` and `send_full_frame`
+  gained a `POST` form but **still accept `GET`**, because they change no
+  account data and existing Workspaces callers may use `GET`. Making them
+  `POST`-only is your call (open question in section 13).
 - **Logout.** `POST /api/auth/logout` deletes the session and, if SSO is on,
   applies `windows.sso.on_disconnect`.
 
@@ -454,6 +504,29 @@ Today the role is re-read from kasmpasswd by name. Proposal:
 ## 5. Configuration schema
 
 ### 5.1 YAML
+
+**Implemented (phase 1).** Keys in `unix/vncserver-native/settings.inc`,
+`unix/kasmvnc_defaults.yaml` and the Perl `vncserver`; the matching Xvnc /
+`kasmvncserver.exe` parameters are in `common/rfb/ServerCore.cxx`:
+
+```yaml
+security:
+  authentication:
+    method: basic                 # basic | jwt   (-WebAuthMethod)
+    jwt:
+      # public_key_file: /etc/kasmvnc/jwt-issuer.pem   # PEM keys/certificates or a JWK Set (-JwtPublicKeyFile)
+      # jwks_url: https://issuer.example.com/.well-known/jwks.json   (-JwtJwksUrl)
+      # jwks_ca_file: /etc/kasmvnc/issuer-ca.pem       # default: system roots (-JwtJwksCaFile)
+      # issuer: https://issuer.example.com             # required with a key file or JWKS URL (-JwtIssuer)
+      audience: kasmvnc                                # (-JwtAudience)
+      clock_skew_seconds: 60                           # 0-300 (-JwtClockSkew)
+      default_permissions: rw                          # for tokens without kasmvnc_perms (-JwtDefaultPermissions)
+      # signing_key_file: /etc/kasmvnc/jwt-signing.pem # enables POST /api/auth/login (-JwtSigningKeyFile)
+      token_lifetime_seconds: 3600                     # 60-86400 (-JwtTokenLifetime)
+```
+
+The rest of this section is the full design, kept for later phases; its
+`jwt` block is superseded by the keys above.
 
 Under `security` to sit beside `brute_force_protection`. The SSO part lives in
 `windows` because it means nothing on Linux.
@@ -532,6 +605,11 @@ Defaults reproduce today's behaviour: `basic`, SSO `off`. The two new checks
 existing installs.
 
 ### 5.2 Group Policy (`HKLM\SOFTWARE\Policies\KasmVNC`)
+
+**Phase 1 status.** No policies yet: the phase 1 `jwt` keys are recorded as
+`deferred` in `win/admx/policy-coverage.yaml` until the Workspaces
+integration settles them, and `signing_key_file` as `not_applicable` (a
+private key path for a per-machine secret). The table below is the plan.
 
 Added to `Policy.cxx`, `KasmVNC.admx` and `policy-coverage.yaml`, locked like
 every non-streaming policy:
@@ -841,9 +919,10 @@ procedure in section 11 records this.
 
 | Change | Shared code | Linux effect |
 |---|---|---|
-| Session layer, cookie, Origin check, POST-only owner API, `trusted_proxies` | `websocket.c` | Yes. Linux Xvnc gets them. The Origin check and `legacy_get_api: false` change behaviour for Linux users of the GET API and must be in the release notes. The Perl `vncserver` and `vncserver-native` need the YAML keys |
-| `jwt` (and later `oidc`) | `websocket.c` plus new `common/network/jwt.{c,h}` (OpenSSL + cJSON) | Yes, identical. Workspaces on Linux could adopt it |
-| Identity record to RFB (4.6) | `websockify.c`, `VNCSConnectionST`, `internalsock_win32.c` | Yes. Replaces the abstract-socket-name parsing with an in-process map |
+| POST-only `create_user`/`remove_user`/`update_user` (done) | `websocket.c` | Yes. A `GET` to these now gets 405 on Linux too; must be in the release notes |
+| Session layer, cookie, `trusted_proxies` (not built) | `websocket.c` | Yes, when built. Origin check dropped: left to the implementer |
+| `jwt` phase 1 (done) | `websocket.c`, `common/network/JwtCore.{h,cxx}`, `JwtAuth.cxx`, `jwt.h` (OpenSSL + cJSON) | Yes, identical: same parameters, YAML keys in `vncserver-native` and the Perl `vncserver`. Workspaces on Linux can adopt it |
+| Token permissions to RFB (done) | `websockify.c`, `VNCSConnectionST` | Yes. A mutex-protected in-process map keyed by the connection's internal name, on both platforms |
 | `windows` method | service and worker on Windows | No. Linux refuses the value. A `pam` method using `common/rfb/pam.c` could follow, if wanted |
 | SSO / credential provider | Windows only | No equivalent needed: a Linux Xvnc session already runs as its Unix user, with no console logon screen |
 | Audit fields | `audit.h` | Linux has no Event Log sink today. The fields are added to the record, so a future syslog/journald sink gets them |
@@ -906,8 +985,8 @@ Before any of that, take a system image, given the 12-11 boot failure.
 
 | Phase | Scope | Exit criteria |
 |---|---|---|
-| 0 | Fix the three weaknesses in 2.3 (Origin check, `trusted_proxies`, POST-only owner API behind `legacy_get_api`) | Unit tests; the Linux spec suite; Workspaces compatibility confirmed |
-| 1 | Session layer, `jwt` (bootstrap + header), identity record to RFB, events 2010–2014, 1051–1052, policies, Linux parity | Unit tests for every validation rule, including the `alg` confusion, `none`, wrong `typ`, expired, skew, replay and wrong `server_id` cases; a Workspaces-style test issuer in the functional tests |
+| 0 | **Done:** POST-only account endpoints. Dropped: Origin check (implementer's proxy). Open: `trusted_proxies`; `GET` for `clear_clipboard`/`send_full_frame` | Unit tests (done); the Linux spec suite; Workspaces compatibility confirmed |
+| 1 | **Done (first part):** `jwt` with key file and JWKS URL, both workflows (issuer token; KasmVNC login and issuing), token permissions to RFB, Linux parity. **Later:** Workspaces claim profile, session layer if needed, events 2010–2014 / 1051–1052, policies | Unit tests for every validation rule (done: alg confusion, `none`, `crit`, expiry, skew, issuer binding, audience, subject, permissions, JWKS parsing, handshake and login); Windows build in CI; a Workspaces-style test issuer in the functional tests |
 | 2 | `windows` method, login page, groups, throttle; the credential provider with SSO `password` (logon + unlock), pipes, events 2050–2055, 1050; MSI pieces | The PoC passed; laptop tests for logon, unlock, other user, disconnect lock, expired password; a domain lab test before release |
 | 3 | `managed_account`; `oidc` | An Entra or Keycloak test tenant |
 | 4 | WebAuthn second factor | Required for owners when enabled |
@@ -915,15 +994,16 @@ Before any of that, take a system image, given the 12-11 boot failure.
 
 ## 13. Open questions for you
 
-1. **Default posture change.** May phase 0 turn on the Origin check and turn
-   off the GET forms of the owner API by default, on Linux as well? This
-   affects any integration that calls `/api/create_user` by GET. Workspaces
-   is the one to check.
-2. **Workspaces.** Should `jwt` be designed with the Workspaces team as its
-   first issuer? Who owns the claim names and the `server_id` binding?
-3. **Order.** `jwt` first (platform use), or `windows` plus the credential
-   provider first (standalone use, which is where the double login hurts)?
-   This document recommends `jwt` first because it is shared and lower risk.
+1. **Default posture change.** *Answered 2026-12-11:* no Origin check
+   (implementer's job); `GET` on the account endpoints is refused (done).
+   Still open: should `/api/clear_clipboard` and `/api/send_full_frame` also
+   refuse `GET`? Workspaces is the caller to check.
+2. **Workspaces.** *Answered:* Workspaces is the first external issuer, keys
+   from a file or a JWKS URL, integration details in a later phase. Still
+   open: the claim names (`kasmvnc_perms`), issuer and audience values, and
+   whether Workspaces passes the token by `Authorization` header from NGINX
+   or by the `#jwt=` page fragment.
+3. **Order.** *Answered:* `jwt` first.
 4. **Other user signed in.** Is `deny` the right default, or should
    owners be able to take over?
 5. **On disconnect.** Is `lock` after 60 s the right default for
