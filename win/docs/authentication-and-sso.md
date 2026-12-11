@@ -480,8 +480,8 @@ session:
   `update_user` now answer 405 (`Allow: POST`) to `GET`, in every method;
   the `POST` forms are unchanged. `clear_clipboard` and `send_full_frame`
   gained a `POST` form but **still accept `GET`**, because they change no
-  account data and existing Workspaces callers may use `GET`. Making them
-  `POST`-only is your call (open question in section 13).
+  account data and existing Workspaces callers may use `GET`. Decided
+  2026-12-11: keep `GET` for these two for now.
 - **Logout.** `POST /api/auth/logout` deletes the session and, if SSO is on,
   applies `windows.sso.on_disconnect`.
 
@@ -985,7 +985,7 @@ Before any of that, take a system image, given the 12-11 boot failure.
 
 | Phase | Scope | Exit criteria |
 |---|---|---|
-| 0 | **Done:** POST-only account endpoints. Dropped: Origin check (implementer's proxy). Open: `trusted_proxies`; `GET` for `clear_clipboard`/`send_full_frame` | Unit tests (done); the Linux spec suite; Workspaces compatibility confirmed |
+| 0 | **Done:** POST-only account endpoints. Dropped: Origin check (implementer's proxy). Kept: `GET` for `clear_clipboard`/`send_full_frame`. Open: `trusted_proxies` | Unit tests (done); the Linux spec suite; Workspaces compatibility confirmed |
 | 1 | **Done (first part):** `jwt` with key file and JWKS URL, both workflows (issuer token; KasmVNC login and issuing), token permissions to RFB, Linux parity. **Later:** Workspaces claim profile, session layer if needed, events 2010–2014 / 1051–1052, policies | Unit tests for every validation rule (done: alg confusion, `none`, `crit`, expiry, skew, issuer binding, audience, subject, permissions, JWKS parsing, handshake and login); Windows build in CI; a Workspaces-style test issuer in the functional tests |
 | 2 | `windows` method, login page, groups, throttle; the credential provider with SSO `password` (logon + unlock), pipes, events 2050–2055, 1050; MSI pieces | The PoC passed; laptop tests for logon, unlock, other user, disconnect lock, expired password; a domain lab test before release |
 | 3 | `managed_account`; `oidc` | An Entra or Keycloak test tenant |
@@ -996,8 +996,8 @@ Before any of that, take a system image, given the 12-11 boot failure.
 
 1. **Default posture change.** *Answered 2026-12-11:* no Origin check
    (implementer's job); `GET` on the account endpoints is refused (done).
-   Still open: should `/api/clear_clipboard` and `/api/send_full_frame` also
-   refuse `GET`? Workspaces is the caller to check.
+   `/api/clear_clipboard` and `/api/send_full_frame` keep `GET` for now
+   (decided 2026-12-11).
 2. **Workspaces.** *Answered:* Workspaces is the first external issuer, keys
    from a file or a JWKS URL, integration details in a later phase. Still
    open: the claim names (`kasmvnc_perms`), issuer and audience values, and
