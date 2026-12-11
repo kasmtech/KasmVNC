@@ -82,6 +82,15 @@ Not covered by policy, on purpose:
 - **Allowed client networks.** The websocket server has no address filter
   today. Use Windows Firewall rules (which Group Policy can also deploy).
 
+Every other `kasmvnc.yaml` setting has a recorded decision in
+[`win/admx/policy-coverage.yaml`](../admx/policy-coverage.yaml): `secret`
+(never a policy), `not_applicable` (per-machine detail or tuning) or
+`deferred` (a candidate for a future policy, such as watermarks and the
+other DLP settings). The unit tests fail if a new setting has no decision.
+To add a policy: add it to `policyDefinitions()` in `Policy.cxx`, to
+`KasmVNC.admx` and `en-US/KasmVNC.adml`, to the table above, and remove its
+line from the coverage file.
+
 ## When policy takes effect
 
 **Service: live.** The service watches the policy key

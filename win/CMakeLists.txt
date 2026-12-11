@@ -75,7 +75,8 @@ install(FILES
 
 # Group Policy templates: copy to PolicyDefinitions (or the central store),
 # or import into Intune. See win/docs/group-policy.md.
-install(DIRECTORY ${CMAKE_SOURCE_DIR}/win/admx/ DESTINATION policy)
+install(DIRECTORY ${CMAKE_SOURCE_DIR}/win/admx/ DESTINATION policy
+  PATTERN "policy-coverage.yaml" EXCLUDE)  # review record, not a template
 
 # The web client, built from the kasmweb submodule (npm run build).
 set(KASMVNC_WWW_DIR "${CMAKE_SOURCE_DIR}/kasmweb/dist" CACHE PATH

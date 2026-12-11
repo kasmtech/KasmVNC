@@ -165,6 +165,17 @@ namespace kasmwin {
     return result;
   }
 
+  const std::set<std::string>& linuxOnlyOptions()
+  {
+    static const std::set<std::string> names = {
+      "geometry", "depth", "fp", "auth", "hw3d", "drinode", "UnixRelay",
+      "FreeKeyMappings", "AvoidShiftNumLock", "RawKeyboard", "RemapKeys",
+      "SetPrimary", "SendPrimary", "rfbunixpath", "rfbunixmode", "rfbauth",
+      "rfbport", "rfbwait", "AllowOverride", "noWebsocket", "QueryConnectTimeout",
+    };
+    return names;
+  }
+
   bool clientAdjustable(const std::string& parameter)
   {
     // Keep in step with ConnParams::setEncodings(): the Server:: parameters

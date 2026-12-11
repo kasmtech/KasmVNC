@@ -116,14 +116,6 @@ static StringParameter sessionModeParam("SessionMode",
 
 extern StringParameter httpDir;
 
-// Launcher options that only mean something to Xvnc on Linux.
-static const std::set<std::string> linuxOnly = {
-  "geometry", "depth", "fp", "auth", "hw3d", "drinode", "UnixRelay",
-  "FreeKeyMappings", "AvoidShiftNumLock", "RawKeyboard", "RemapKeys",
-  "SetPrimary", "SendPrimary", "rfbunixpath", "rfbunixmode", "rfbauth",
-  "rfbport", "rfbwait", "AllowOverride", "noWebsocket", "QueryConnectTimeout",
-};
-
 static volatile kasmwin::WinDesktop* g_desktop = NULL;
 
 ///////////////////////////////////////////////////////////////////////////
@@ -192,7 +184,7 @@ static bool applyArgs(const std::vector<std::string>& args, bool fromYaml)
 
     VoidParameter* p = Configuration::getParam(name.c_str());
     if (!p) {
-      bool skip = linuxOnly.count(name) != 0;
+      bool skip = kasmwin::linuxOnlyOptions().count(name) != 0;
       if (!skip)
         vlog.error("Unknown parameter %s", name.c_str());
       // Skip its value too, if it has one.

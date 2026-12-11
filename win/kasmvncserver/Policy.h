@@ -106,6 +106,11 @@ namespace kasmwin {
   // still go through Config::validate() afterwards.
   PolicyResult applyPolicies(const PolicySource& source, launcher::Config& config);
 
+  // Launcher options (Xvnc parameters) that only mean something to Xvnc on
+  // Linux. The Windows server skips them with a warning instead of
+  // rejecting the configuration, and they need no Group Policy decision.
+  const std::set<std::string>& linuxOnlyOptions();
+
   // True for a parameter the browser client may change at run time when
   // client overrides are allowed (the rendering settings ConnParams takes
   // from the client). Case-insensitive.
