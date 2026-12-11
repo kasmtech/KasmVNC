@@ -264,8 +264,10 @@ void VNCSConnectionST::processMessages()
       if (pendingSyncFence)
         syncFence = true;
 
-      if (!processMsg())
+      if (!processMsg()) {
+        syncFence = false;
         break;
+      }
 
       if (syncFence) {
         writer()->writeFence(fenceFlags, fenceDataLen, fenceData);
