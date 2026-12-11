@@ -96,24 +96,18 @@ namespace rdr {
     }
 
     inline void setRestorePoint() {
-#ifdef RFB_INSTREAM_CHECK
       if (restorePoint != NULL)
         throw Exception("Nested use of input stream restore point");
-#endif
       restorePoint = ptr;
     }
     inline void clearRestorePoint() {
-#ifdef RFB_INSTREAM_CHECK
       if (restorePoint == NULL)
         throw Exception("Incorrect clearing of input stream restore point");
-#endif
       restorePoint = NULL;
     }
     inline void gotoRestorePoint() {
-#ifdef RFB_INSTREAM_CHECK
       if (restorePoint == NULL)
         throw Exception("Incorrect activation of input stream restore point");
-#endif
       ptr = restorePoint;
       clearRestorePoint();
     }
