@@ -509,8 +509,53 @@ server support. For each such change, decide and state in the MR one of:
 - it needs a Windows-side counterpart — implement it, or open a follow-up
   ticket and link it;
 - it is Linux-only (X11/Wayland/unix-socket specific) — say why. If it adds a
-  YAML option, add it to the `linuxOnly` set in `win/kasmvncserver/main.cxx` so
-  Windows warns about it instead of rejecting the config.
+  YAML option, add it to `linuxOnlyOptions()` in `win/kasmvncserver/Policy.cxx`
+  so Windows warns about it instead of rejecting the config.
+
+### Windows Group Policy
+
+`kasmvncserver.exe` reads Group Policy from `HKLM\SOFTWARE\Policies\KasmVNC`
+(templates: `win/admx/KasmVNC.admx` + `en-US/KasmVNC.adml`; code:
+`win/kasmvncserver/Policy.cxx`). Each policy maps to one existing YAML key and
+goes through the same YAML validation. Details for admins are in
+[`win/docs/group-policy.md`](win/docs/group-policy.md).
+
+- **Layering:** policy > `%ProgramData%\KasmVNC\kasmvnc.yaml` and the command
+  line > `kasmvnc_windows.yaml` > `kasmvnc_defaults.yaml`.
+- **Client overrides:** browsers normally may change the streaming settings
+  (frame rate, quality, video thresholds, scaling); only kiosk-style
+  deployments turn that off. So a policy-set streaming setting is only the
+  starting value while `allow_client_to_override_kasm_server_settings`
+  (policy `AllowClientOverride`) is true, and is enforced when it is false.
+  Every other policy-set parameter is locked (immutable). The
+  client-adjustable list is `clientAdjustable()` in `Policy.cxx`; keep it in
+  step with `ConnParams::setEncodings()`.
+- **Live reload, fail closed:** the service watches the policy key and
+  restarts the worker only if the effective configuration changed. An invalid
+  policy never falls back to the YAML value; the service runs no worker until
+  it is fixed (event 1004).
+- **Never put a secret in a policy.** Group Policy objects in SYSVOL are
+  readable by every domain user; certificate policies take file paths.
+- **Every YAML key needs a Group Policy decision.**
+  `win/admx/policy-coverage.yaml` records, for each key without a policy,
+  `secret`, `not_applicable` or `deferred` with a reason; Linux-only keys
+  (`linuxOnlyOptions()`) need no entry. The `PolicyCoverage` unit tests fail
+  when a key has no decision, an entry is stale, or a secret gets a policy.
+  When you add a YAML key, add a policy (Policy.cxx, ADMX, ADML,
+  `group-policy.md`) or a line in that file, in the same MR.
+
+### Windows Event Log
+
+Provider `KasmVNC` (manifest `win/kasmvncserver/events/kasmvnc-events.man`,
+compiled with mc.exe into the exe, registered by `-InstallService`). Channels
+`KasmVNC/Admin` (service, configuration, policy, certificates) and
+`KasmVNC/Operational` (audit: connections, web auth success/failure,
+sessions, clipboard blocks), readable by Event Log Readers so forwarding
+agents need no admin rights. Event IDs are a stable interface: never renumber
+or reuse one; add new IDs and document them in
+[`win/docs/event-log.md`](win/docs/event-log.md). Never log passwords,
+headers, tokens or clipboard/file contents. Shared code reports through the
+platform-neutral hook in `common/network/audit.h` (a no-op on Linux).
 
 Do not break the Windows build with Linux-only APIs in shared code; guard them
 or provide a `win/compat` shim. The `windows_x64_build` CI job (GitLab.com
@@ -532,6 +577,18 @@ Full setting reference: <https://www.kasmweb.com/kasmvnc/docs/latest/configurati
 
 Many encoding settings are client-overridable unless
 `runtime_configuration.allow_client_to_override_kasm_server_settings: false`.
+
+**Every server setting needs a YAML key.** When you add a CLI argument (an
+Xvnc / `kasmvncserver.exe` parameter) that users or admins are meant to set,
+add a matching YAML key in the native launcher
+(`unix/vncserver-native/settings.inc`), its default in
+`unix/kasmvnc_defaults.yaml`, validation, and documentation; keep the legacy
+Perl wrapper (`unix/KasmVNC/*.pm`) in step while it ships. YAML is the
+supported configuration interface, and on Windows it is also what Group
+Policy maps to, so a CLI-only setting cannot be managed centrally. Adding the
+key then needs a Group Policy decision (see
+[Windows Group Policy](#windows-group-policy)). Internal or debug-only
+parameters may stay CLI-only; say so in the MR.
 
 ## Legacy / do-not-touch
 

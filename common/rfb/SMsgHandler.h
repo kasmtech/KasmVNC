@@ -62,6 +62,8 @@ namespace rfb {
     virtual void clearBinaryClipboard();
     virtual void addBinaryClipboard(const char mime[], const rdr::U8 *data,
                                     const rdr::U32 len, const rdr::U32 id);
+    // DLP refused clipboard data the client sent (for the audit log).
+    virtual void clientClipboardRefused(const char* /*reason*/, rdr::U32 /*len*/) {}
 
     virtual void sendStats(const bool toClient = true) = 0;
     virtual void sendNetworkStats() = 0;

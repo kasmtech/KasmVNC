@@ -20,6 +20,8 @@
 
 #include <rfb/LogWriter.h>
 
+#include "EventLog.h"
+#include "PolicyRegistry.h"
 #include "ServicePolicy.h"
 #include "VirtualDisplay.h"
 #include "WinDesktop.h"
@@ -307,6 +309,14 @@ int kasmwin::installService()
     LocalFree(sd);
   }
 
+  // The Event Log provider and its channels (Applications and Services
+  // Logs > KasmVNC). The service works without them, so only warn.
+  std::string eventError;
+  if (events::installManifest(eventError))
+    printf("Registered the KasmVNC event channels (KasmVNC/Admin, KasmVNC/Operational).\n");
+  else
+    fprintf(stderr, "Warning: cannot register the event channels: %s\n", eventError.c_str());
+
   const std::string data = narrow(serviceDataDir());
   printf("Installed the %ls service (automatic start, LocalSystem).\n\n"
          "Configuration, certificate, passwords and logs: %s\n"
@@ -357,6 +367,11 @@ int kasmwin::uninstallService()
     fprintf(stderr, "%s\n", lastErrorText("DeleteService").c_str());
     return 1;
   }
+  // The logged events stay readable in their .evtx files; Event Viewer
+  // just cannot format their messages once the provider is gone.
+  std::string eventError;
+  if (!events::uninstallManifest(eventError))
+    fprintf(stderr, "Warning: cannot unregister the event channels: %s\n", eventError.c_str());
   printf("Removed the %ls service. %s was left in place.\n", serviceName,
          narrow(serviceDataDir()).c_str());
   return 0;
@@ -437,11 +452,13 @@ namespace {
 
   class Supervisor {
   public:
-    explicit Supervisor(ServiceConfig& c) : config(c) {}
+    Supervisor(ServiceConfig& c, bool loaded) : config(c), configOk(loaded) {}
     ~Supervisor() { cleanup(); }
 
     bool init();
     void run(HANDLE stopEvent, HANDLE wakeEvent);
+    // Admin events for the configuration just loaded.
+    void reportConfig();
 
   private:
     bool startWorker(DWORD session);
@@ -449,10 +466,17 @@ namespace {
     void reapWorker();
     void handleSas();
     void openVirtualDisplay();
+    void reloadPolicy();
+    bool waitPolicySettled(HANDLE stopEvent);
     HANDLE openWorkerLog();
     void cleanup();
 
     ServiceConfig& config;
+    // A configuration (YAML or policy) that does not load runs no worker
+    // until a policy change makes it load: fail closed.
+    bool configOk;
+    bool stopping = false;  // stopWorker() in progress: the exit is expected
+    PolicyWatcher policyWatcher;
     HANDLE job = nullptr;
     HANDLE workerStop = nullptr;
     HANDLE sasEvent = nullptr;
@@ -488,10 +512,94 @@ namespace {
     }
 
     DWORD policy = softwareSasPolicy();
-    if (!sasAllowedForServices(policy))
+    if (!sasAllowedForServices(policy)) {
       vlog.info("SoftwareSASGeneration is %lu: Windows will ignore Ctrl+Alt+Del from the "
                 "browser until it is 1 or 3", policy);
+      events::sasPolicyBlocks(policy);
+    }
+
+    // Group Policy applies live: a change reloads the configuration.
+    if (!policyWatcher.arm())
+      vlog.error("Cannot watch HKLM\\%s; policy changes apply at the next service start",
+                 policyKey);
     return true;
+  }
+
+  void Supervisor::reportConfig()
+  {
+    if (!configOk) {
+      vlog.error("Configuration not loaded: %s", config.loadError.c_str());
+      if (config.policyError)
+        events::policyInvalid(config.loadError);
+      else
+        events::configurationError(config.loadError);
+      return;
+    }
+    events::policyApplied(config.policySummary, config.lockedParameters);
+  }
+
+  // Group Policy writes values one at a time, and a refresh may delete
+  // the key before writing it again. Wait until the key has been quiet
+  // for 2 s (at most 10 s) so one refresh reloads once, and a half-written
+  // policy is never applied. Returns false if the service is stopping.
+  bool Supervisor::waitPolicySettled(HANDLE stopEvent)
+  {
+    const ULONGLONG start = GetTickCount64();
+    for (;;) {
+      HANDLE w[2] = { stopEvent, policyWatcher.event() };
+      const DWORD r = WaitForMultipleObjects(w[1] ? 2 : 1, w, FALSE, 2000);
+      if (r == WAIT_OBJECT_0)
+        return false;
+      if (r != WAIT_OBJECT_0 + 1)
+        return true;  // quiet for 2 s
+      policyWatcher.arm();
+      if (GetTickCount64() - start >= 10000)
+        return true;
+    }
+  }
+
+  // A policy change (or a Group Policy refresh that rewrote the same
+  // values). Only a real change in the effective policy, or in whether the
+  // configuration loads, restarts the worker; the worker reads the new
+  // configuration as it starts. Changes in kasmvnc.yaml alone still need a
+  // service restart.
+  void Supervisor::reloadPolicy()
+  {
+    const bool wasOk = configOk;
+    const std::string oldPolicy = config.policySummary, oldError = config.loadError;
+    const std::string oldMode = config.sessionMode, oldSize = config.virtualDisplaySize,
+                      oldGpu = config.virtualDisplayGpu;
+    const unsigned oldWatchdog = config.watchdogMs;
+
+    const bool ok = config.load();
+    if (ok == wasOk && config.policySummary == oldPolicy && config.loadError == oldError &&
+        config.sessionMode == oldMode && config.virtualDisplaySize == oldSize &&
+        config.virtualDisplayGpu == oldGpu && config.watchdogMs == oldWatchdog)
+      return;
+
+    vlog.info("Group Policy changed; reloading the configuration");
+    events::policyChanged();
+    stopWorker("policy changed");
+    restartBackoff.succeeded();
+    configOk = ok;
+    reportConfig();
+    if (!ok) {
+      if (vdisplay) {
+        vlog.info("Removing the virtual monitors");
+        vdisplay.reset();
+      }
+      return;
+    }
+    if (config.sessionMode != oldMode) {
+      vlog.info("Session mode changed from %s to %s", oldMode.c_str(), config.sessionMode.c_str());
+      events::sessionModeChanged(oldMode.c_str(), config.sessionMode.c_str());
+    }
+    if (vdisplay && (!config.virtualDisplay || config.virtualDisplaySize != oldSize ||
+                     config.virtualDisplayGpu != oldGpu || config.watchdogMs != oldWatchdog)) {
+      vlog.info("Recreating the virtual monitors with the new settings");
+      vdisplay.reset();
+    }
+    displayBackoff.succeeded();
   }
 
   void Supervisor::cleanup()
@@ -513,7 +621,7 @@ namespace {
   // lays it out (SetDisplayConfig works only there).
   void Supervisor::openVirtualDisplay()
   {
-    if (!config.virtualDisplay || vdisplay)
+    if (!configOk || !config.virtualDisplay || vdisplay)
       return;
     const ULONGLONG now = GetTickCount64();
     if (!displayBackoff.due(now))
@@ -531,6 +639,9 @@ namespace {
       vlog.error("%s; keeping the driver's render GPU", vd->lastError().c_str());
     ok = ok && vd->ensureMonitor(0, w, h);
     if (!ok) {
+      // One Admin event per streak of failures, not one per retry.
+      if (displayBackoff.failures() == 0)
+        events::virtualDisplayUnavailable(vd->lastError());
       displayBackoff.failed(now);
       vlog.error("Virtual display: %s (retrying in %llu ms)", vd->lastError().c_str(),
                  (unsigned long long)displayBackoff.remaining(now));
@@ -539,6 +650,9 @@ namespace {
     displayBackoff.succeeded();
     vdisplay = std::move(vd);
     vlog.info("Virtual display ready: monitor 0 at %dx%d", w, h);
+    char size[32];
+    snprintf(size, sizeof(size), "%dx%d", w, h);
+    events::virtualDisplayReady(size);
   }
 
   HANDLE Supervisor::openWorkerLog()
@@ -567,13 +681,18 @@ namespace {
     HANDLE log = nullptr;
     LPPROC_THREAD_ATTRIBUTE_LIST attrs = nullptr;
     bool ok = false;
+    std::string why;
+    auto fail = [&](const std::string& message) {
+      vlog.error("%s", message.c_str());
+      why = message;
+    };
 
     do {
       if (!OpenProcessToken(GetCurrentProcess(),
                             TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT |
                               TOKEN_ADJUST_SESSIONID,
                             &self)) {
-        vlog.error("%s", lastErrorText("OpenProcessToken").c_str());
+        fail(lastErrorText("OpenProcessToken"));
         break;
       }
       // SYSTEM, minus every privilege but SeChangeNotify: the worker
@@ -581,11 +700,11 @@ namespace {
       // display driver, not its privileges.
       if (!CreateRestrictedToken(self, DISABLE_MAX_PRIVILEGE, 0, nullptr, 0, nullptr, 0, nullptr,
                                  &restricted)) {
-        vlog.error("%s", lastErrorText("CreateRestrictedToken").c_str());
+        fail(lastErrorText("CreateRestrictedToken"));
         break;
       }
       if (!SetTokenInformation(restricted, TokenSessionId, &session, sizeof(session))) {
-        vlog.error("%s", lastErrorText("SetTokenInformation(TokenSessionId)").c_str());
+        fail(lastErrorText("SetTokenInformation(TokenSessionId)"));
         break;
       }
       if (!CreateEnvironmentBlock(&env, restricted, FALSE))
@@ -602,7 +721,7 @@ namespace {
       if (!attrs || !InitializeProcThreadAttributeList(attrs, 1, 0, &size) ||
           !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit.data(),
                                      inherit.size() * sizeof(HANDLE), nullptr, nullptr)) {
-        vlog.error("%s", lastErrorText("UpdateProcThreadAttribute").c_str());
+        fail(lastErrorText("UpdateProcThreadAttribute"));
         break;
       }
 
@@ -631,7 +750,7 @@ namespace {
                                 CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT |
                                   EXTENDED_STARTUPINFO_PRESENT,
                                 env, dir.c_str(), &si.StartupInfo, &pi)) {
-        vlog.error("%s", lastErrorText("CreateProcessAsUser").c_str());
+        fail(lastErrorText("CreateProcessAsUser"));
         break;
       }
       if (!AssignProcessToJobObject(job, pi.hProcess))
@@ -644,8 +763,12 @@ namespace {
       workerSession = session;
       workerStarted = GetTickCount64();
       vlog.info("Started worker %lu in console session %lu", pi.dwProcessId, session);
+      events::workerStarted(pi.dwProcessId, session);
       ok = true;
     } while (false);
+    // Repeated failures are backed off by the caller; report the first.
+    if (!ok && restartBackoff.failures() == 0)
+      events::workerStartFailed(why);
 
     if (attrs) {
       DeleteProcThreadAttributeList(attrs);
@@ -664,12 +787,14 @@ namespace {
       return;
     vlog.info("Stopping worker %lu (%s)", worker.dwProcessId, why);
     SetEvent(workerStop);
+    stopping = true;
     if (WaitForSingleObject(worker.hProcess, 5000) != WAIT_OBJECT_0) {
       vlog.error("Worker %lu did not exit; terminating it", worker.dwProcessId);
       TerminateProcess(worker.hProcess, 1);
       WaitForSingleObject(worker.hProcess, 5000);
     }
     reapWorker();
+    stopping = false;
   }
 
   void Supervisor::reapWorker()
@@ -684,10 +809,15 @@ namespace {
     // A worker that dies right away (bad configuration, port in use)
     // is restarted with growing delays; one that ran for a while, or
     // ended with its session, at once.
+    const ULONGLONG now = GetTickCount64();
     if (ran < 10000 && code != 0)
-      restartBackoff.failed(GetTickCount64());
+      restartBackoff.failed(now);
     else
       restartBackoff.succeeded();
+    // An exit the service did not ask for, with an error code: a crash
+    // (0xC...), a fatal error, or a configuration the worker rejected.
+    if (code != 0 && !stopping)
+      events::workerFailed(worker.dwProcessId, code, ran / 1000, restartBackoff.remaining(now));
     CloseHandle(worker.hProcess);
     worker = PROCESS_INFORMATION();
   }
@@ -703,9 +833,11 @@ namespace {
     }
     const DWORD policy = softwareSasPolicy();
     vlog.info("Sending Ctrl+Alt+Del (SoftwareSASGeneration %lu)", policy);
-    if (!sasAllowedForServices(policy))
+    const bool allowed = sasAllowedForServices(policy);
+    if (!allowed)
       vlog.info("Windows ignores it unless SoftwareSASGeneration is 1 or 3");
     sendSAS(FALSE);
+    events::ctrlAltDelRequested(policy, allowed ? "sent" : "sent, but Windows ignores it");
   }
 
   void Supervisor::run(HANDLE stopEvent, HANDLE wakeEvent)
@@ -715,13 +847,18 @@ namespace {
 
       const DWORD console = WTSGetActiveConsoleSessionId();
       const ULONGLONG now = GetTickCount64();
-      switch (decideWorker(worker.hProcess != nullptr, workerSession, console)) {
+      // Without a loadable configuration no worker runs (fail closed).
+      const WorkerAction action = configOk
+        ? decideWorker(worker.hProcess != nullptr, workerSession, console)
+        : (worker.hProcess ? WorkerAction::Stop : WorkerAction::None);
+      switch (action) {
       case WorkerAction::None:
         break;
       case WorkerAction::Stop:
-        stopWorker("no console session");
+        stopWorker(configOk ? "no console session" : "invalid configuration");
         break;
       case WorkerAction::Restart:
+        events::workerSessionChanged(workerSession, console);
         stopWorker("the console moved to another session");
         restartBackoff.succeeded();
         [[fallthrough]];
@@ -734,14 +871,24 @@ namespace {
       DWORD timeout = 2000;
       if (!worker.hProcess && restartBackoff.remaining(now) && restartBackoff.remaining(now) < timeout)
         timeout = (DWORD)restartBackoff.remaining(now);
-      HANDLE waits[4] = { stopEvent, wakeEvent, sasEvent, worker.hProcess };
-      DWORD n = worker.hProcess ? 4 : 3;
+      HANDLE waits[5] = { stopEvent, wakeEvent, sasEvent, policyWatcher.event(), worker.hProcess };
+      // Without a policy watcher event, slot 3 repeats the wake event.
+      if (!waits[3])
+        waits[3] = wakeEvent;
+      DWORD n = worker.hProcess ? 5 : 4;
       DWORD r = WaitForMultipleObjects(n, waits, FALSE, timeout);
       if (r == WAIT_OBJECT_0)
         break;
       if (r == WAIT_OBJECT_0 + 2)
         handleSas();
-      if (r == WAIT_OBJECT_0 + 3)
+      if (r == WAIT_OBJECT_0 + 3 && waits[3] != wakeEvent) {
+        // Re-arm first, so a change during the reload is not missed.
+        policyWatcher.arm();
+        if (!waitPolicySettled(stopEvent))
+          break;
+        reloadPolicy();
+      }
+      if (r == WAIT_OBJECT_0 + 4)
         reapWorker();
     }
   }
@@ -778,6 +925,7 @@ namespace {
     case SERVICE_CONTROL_SESSIONCHANGE: {
       const WTSSESSION_NOTIFICATION* n = (const WTSSESSION_NOTIFICATION*)data;
       vlog.info("Session %lu: %s", n ? n->dwSessionId : 0, sessionEventName(type));
+      events::windowsSessionEvent(n ? n->dwSessionId : 0, sessionEventName(type));
       SetEvent(g_wakeEvent);
       return NO_ERROR;
     }
@@ -802,23 +950,27 @@ namespace {
     if (!secureDataDir(error))
       vlog.error("Cannot secure %s: %s", narrow(serviceDataDir()).c_str(), error.c_str());
 
-    if (!g_config->load()) {
-      vlog.error("Invalid configuration; the service stops");
-      reportStatus(SERVICE_STOPPED, ERROR_BAD_CONFIGURATION);
-      return;
-    }
+    // An invalid configuration does not stop the service: it runs no
+    // worker and waits for a policy change that fixes it (or a restart
+    // after kasmvnc.yaml is fixed), with the reason in the Admin channel.
+    const bool loaded = g_config->load();
+    if (!loaded)
+      vlog.error("Invalid configuration; no worker runs until it is fixed");
 
     {
-      Supervisor supervisor(*g_config);
+      Supervisor supervisor(*g_config, loaded);
       if (!supervisor.init()) {
         reportStatus(SERVICE_STOPPED, ERROR_SERVICE_SPECIFIC_ERROR);
         return;
       }
       reportStatus(SERVICE_RUNNING);
-      vlog.info("Service running (%s)", g_config->virtualDisplay ? "virtual_display" : "console");
+      vlog.info("Service running (%s)", g_config->sessionMode.c_str());
+      events::serviceStarted(g_config->sessionMode.c_str(), __DATE__ " " __TIME__);
+      supervisor.reportConfig();
       supervisor.run(g_stopEvent, g_wakeEvent);
       vlog.info("Service stopping");
     }
+    events::serviceStopped();
     reportStatus(SERVICE_STOPPED);
   }
 }

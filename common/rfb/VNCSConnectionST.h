@@ -289,6 +289,7 @@ namespace rfb {
                                          int x, int y, int w, int h);
     virtual void handleClipboardAnnounce(bool available);
     virtual void handleClipboardAnnounceBinary(const unsigned num, const char mimes[][32]);
+    void clientClipboardRefused(const char* reason, rdr::U32 len) override;
     virtual void webrtcSignal(rdr::U8 kind, rdr::U8 screenId, const char *payload, size_t len) override;
     virtual void subscribeUnixRelay(const char *name);
     virtual void unixRelay(const char *name, const rdr::U8 *buf, const unsigned len);
@@ -396,6 +397,13 @@ namespace rfb {
 
     CharArray closeReason;
     time_t startTime;
+
+    // Security audit (network/audit.h): the client's address without the
+    // internal socket suffix, and whether a "clipboard disabled" refusal
+    // was already reported for this connection, per direction.
+    std::string auditAddress;
+    bool auditedSendDisabled = false, auditedAcceptDisabled = false;
+    void auditClipboard(int direction, const char* reason, unsigned long long bytes);
 
     std::vector<CopyPassRect> copypassed;
 

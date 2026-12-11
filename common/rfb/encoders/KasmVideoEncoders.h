@@ -217,5 +217,28 @@ namespace rfb {
                     return pseudoEncodingStreamingModeJpegWebp;
             }
         }
+
+        // The encoder the server streams with when the client may not choose
+        // one (allow_client_to_override_kasm_server_settings is off, or the
+        // client lacks the right to change settings): the first of the
+        // server's available encoders, in probe priority order, that the
+        // client said it can decode. client_codecs is the client's
+        // VideoEncoders request: codec families (pseudoEncodingStreamingMode
+        // AVC/HEVC/AV1) or specific encodings. Returns unavailable (image
+        // mode) when nothing matches.
+        static EncoderConfig server_choice(const EncoderConfigs &available,
+                                           const std::vector<int32_t> &client_codecs) {
+            for (const auto &config: available) {
+                const auto family = to_streaming_mode(config.encoder);
+                if (family == pseudoEncodingStreamingModeJpegWebp)
+                    continue;
+                for (const auto codec: client_codecs) {
+                    if (codec == family || codec == to_encoding(config.encoder))
+                        return config;
+                }
+            }
+
+            return EncoderConfig{Encoder::unavailable};
+        }
     };
 } // namespace rfb

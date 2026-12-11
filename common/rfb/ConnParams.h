@@ -158,6 +158,8 @@ namespace rfb {
     bool kasmPassed[KASM_NUM_SETTINGS];
       KasmVideoEncoders::EncoderConfig encoder_config{KasmVideoEncoders::Encoder::unavailable};
       KasmVideoEncoders::EncoderConfigs available_encoders;
+      // Codecs the client can decode, from its VideoEncoders request.
+      std::vector<int32_t> client_video_codecs;
 
       bool deferEncoderConfig{false};
       KasmVideoEncoders::EncoderConfig pendingEncoderConfig{KasmVideoEncoders::Encoder::unavailable};

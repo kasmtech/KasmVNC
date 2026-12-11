@@ -31,6 +31,7 @@
 #include <openssl/bio.h>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
+#include <openssl/x509v3.h>
 
 #include <network/TcpSocket.h>
 #include <network/iceip.h>
@@ -49,8 +50,13 @@
 
 #include "../../unix/vncserver-native/config.h"
 #include "CrashHandler.h"
+#include "EventLog.h"
+#include "Policy.h"
+#include "PolicyRegistry.h"
 #include "Service.h"
 #include "WinDesktop.h"
+
+#include <sstream>
 
 namespace fs = std::filesystem;
 using namespace rfb;
@@ -109,14 +115,6 @@ static StringParameter sessionModeParam("SessionMode",
                                         "console");
 
 extern StringParameter httpDir;
-
-// Launcher options that only mean something to Xvnc on Linux.
-static const std::set<std::string> linuxOnly = {
-  "geometry", "depth", "fp", "auth", "hw3d", "drinode", "UnixRelay",
-  "FreeKeyMappings", "AvoidShiftNumLock", "RawKeyboard", "RemapKeys",
-  "SetPrimary", "SendPrimary", "rfbunixpath", "rfbunixmode", "rfbauth",
-  "rfbport", "rfbwait", "AllowOverride", "noWebsocket", "QueryConnectTimeout",
-};
 
 static volatile kasmwin::WinDesktop* g_desktop = NULL;
 
@@ -186,7 +184,7 @@ static bool applyArgs(const std::vector<std::string>& args, bool fromYaml)
 
     VoidParameter* p = Configuration::getParam(name.c_str());
     if (!p) {
-      bool skip = linuxOnly.count(name) != 0;
+      bool skip = kasmwin::linuxOnlyOptions().count(name) != 0;
       if (!skip)
         vlog.error("Unknown parameter %s", name.c_str());
       // Skip its value too, if it has one.
@@ -250,11 +248,66 @@ static fs::path machineConfig()
          "kasmvnc.yaml";
 }
 
-// Loads kasmvnc.yaml layers with the launcher and returns the derived
-// arguments. Parameters the user gave on the command line suppress their
-// YAML equivalents, as on Linux.
+// What the last configuration load found, for the caller to report.
+struct LoadOutcome {
+  std::string error;         // empty on success
+  bool policyError = false;  // the error is an invalid policy value
+  kasmwin::PolicyResult policy;
+  std::vector<std::string> policyArgs;  // the policy-set arguments, re-applied last
+  std::set<std::string> lockedParameters;  // the policy parameters made immutable
+};
+
+// The launcher's validation prints to std::cerr. Collect it, so the
+// service (which has no console) can log it and put it in the Event Log.
+struct CerrCapture {
+  std::ostringstream text;
+  std::streambuf* saved;
+  CerrCapture() : saved(std::cerr.rdbuf(text.rdbuf())) {}
+  ~CerrCapture() { std::cerr.rdbuf(saved); }
+};
+
+static std::string trimmed(std::string s)
+{
+  while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' '))
+    s.pop_back();
+  return s;
+}
+
+static bool yamlArgsInner(const std::vector<std::string>& cli,
+                          std::vector<std::string>& out, LoadOutcome& outcome);
+
+// Loads kasmvnc.yaml layers with the launcher, puts Group Policy on top
+// (Policy.h) and returns the derived arguments. Parameters the user gave
+// on the command line suppress their YAML equivalents, as on Linux, but
+// not the policy-set ones.
 static bool yamlArgs(const std::vector<std::string>& cli,
-                     std::vector<std::string>& out)
+                     std::vector<std::string>& out, LoadOutcome& outcome)
+{
+  bool ok;
+  std::string captured;
+  {
+    CerrCapture capture;
+    ok = yamlArgsInner(cli, out, outcome);
+    captured = trimmed(capture.text.str());
+  }
+  if (!captured.empty()) {
+    std::istringstream lines(captured);
+    std::string line;
+    while (std::getline(lines, line))
+      if (!line.empty()) {
+        if (ok)
+          vlog.info("%s", line.c_str());
+        else
+          vlog.error("%s", line.c_str());
+      }
+  }
+  if (!ok && outcome.error.empty())
+    outcome.error = captured.empty() ? "invalid configuration" : captured;
+  return ok;
+}
+
+static bool yamlArgsInner(const std::vector<std::string>& cli,
+                          std::vector<std::string>& out, LoadOutcome& outcome)
 {
   // The service has no user: %ProgramData%\KasmVNC\kasmvnc.yaml is the
   // last layer, and the one the launcher treats as the user's.
@@ -270,10 +323,10 @@ static bool yamlArgs(const std::vector<std::string>& cli,
     if (cli[i] == "-noconfig")
       noconfig = true;
   }
-  if (noconfig)
-    return true;
 
-  if (!configList.empty()) {
+  // -noconfig skips the YAML files, never the policy.
+  if (noconfig) {
+  } else if (!configList.empty()) {
     size_t start = 0;
     while (start <= configList.size()) {
       size_t comma = configList.find(',', start);
@@ -303,11 +356,38 @@ static bool yamlArgs(const std::vector<std::string>& cli,
     config.load(files, userConfig);
     config.environment(false, true);
 
+    // Policy is the top layer, applied after the environment so its
+    // values are taken literally (no ${...} interpolation).
+    outcome.policy = kasmwin::applyPolicies(kasmwin::RegistryPolicySource(), config);
+    if (!outcome.policy.ok()) {
+      outcome.policyError = true;
+      for (const std::string& e : outcome.policy.errors) {
+        vlog.error("%s", e.c_str());
+        outcome.error += (outcome.error.empty() ? "" : "\n") + e;
+      }
+      return false;
+    }
+
     std::set<std::string> supplied;
     for (const std::string& a : cli)
       if (!a.empty() && a[0] == '-')
         supplied.insert(a.substr(0, a.find('=')));
-    config.validate(true, true, launcher::cliParameters(cli));
+    // A policy-set option is derived even if given on the command line.
+    for (auto it = supplied.begin(); it != supplied.end();) {
+      bool locked = false;
+      for (const std::string& p : outcome.policy.policyParameters)
+        locked |= _stricmp(it->c_str() + (it->size() > 1 && (*it)[1] == '-' ? 2 : 1), p.c_str()) == 0;
+      it = locked ? supplied.erase(it) : std::next(it);
+    }
+    try {
+      config.validate(true, true, launcher::cliParameters(cli));
+    } catch (launcher::Exit&) {
+      // Name the policy if one of its values is what failed.
+      if (!outcome.policy.applied.empty())
+        std::cerr << "Group Policy values in effect (HKLM\\" << kasmwin::policyKey
+                  << "): " << outcome.policy.summary() << "\n";
+      throw;
+    }
 
     char host[256] = "windows";
     gethostname(host, sizeof(host));
@@ -321,8 +401,10 @@ static bool yamlArgs(const std::vector<std::string>& cli,
       ? (dataDir() / "turn-credential").string()
       : (fs::path(envOr("USERPROFILE", ".")) / ".vnc" / "turn-credential").string();
 
-    for (const launcher::Argument& a : launcher::arguments(config, ctx, supplied))
+    const std::vector<launcher::Argument> derived = launcher::arguments(config, ctx, supplied);
+    for (const launcher::Argument& a : derived)
       out.push_back(a.value);
+    outcome.policyArgs = kasmwin::argumentsFor(derived, outcome.policy.policyParameters);
 
     // The launcher passes the TURN credential through a file.
     const launcher::Node& turn = config.get("network.udp.turn_credential");
@@ -338,6 +420,7 @@ static bool yamlArgs(const std::vector<std::string>& cli,
     return false;
   } catch (std::exception& e) {
     vlog.error("Configuration error: %s", e.what());
+    outcome.error = std::string("Configuration error: ") + e.what();
     return false;
   }
   return true;
@@ -483,19 +566,58 @@ static void setConfigEnvironment()
     _putenv_s("KASMVNC_INSTALL_DIR", exeDir().generic_string().c_str());
 }
 
-// YAML first, then the command line on top, then the checks the YAML
-// validation cannot make. Returns false on a fatal error.
+// Parameters the service process reads. A reload (policy change) starts
+// them from their defaults, so a removed policy or YAML key does not
+// leave its old value behind.
+static void resetServiceParameters()
+{
+  for (const char* name : { "SessionMode", "VirtualDisplaySize", "VirtualDisplayGpu",
+                            "VirtualDisplayWatchdog" }) {
+    VoidParameter* p = Configuration::getParam(name);
+    if (!p)
+      continue;
+    char* def = p->getDefaultStr();
+    if (def) {
+      p->setParam(def);
+      delete[] def;
+    }
+  }
+}
+
+// YAML first, then the command line, then the Group Policy values again
+// on top, then the checks the YAML validation cannot make. With 'lock'
+// the policy-set parameters become immutable (see parametersToLock()):
+// nothing after this, the browser client included, can change them.
+// Returns false on a fatal
+// error, described in outcome.error.
 static bool loadConfiguration(const std::vector<std::string>& cli,
                               const char* prog,
-                              kasmwin::SessionMode& sessionMode)
+                              kasmwin::SessionMode& sessionMode,
+                              LoadOutcome& outcome, bool lock)
 {
   std::vector<std::string> fromYaml;
-  if (!yamlArgs(cli, fromYaml))
+  if (!yamlArgs(cli, fromYaml, outcome))
     return false;
-  if (!applyArgs(fromYaml, true) || !applyArgs(cli, false)) {
+  if (!applyArgs(fromYaml, true) || !applyArgs(cli, false) ||
+      !applyArgs(outcome.policyArgs, true)) {
     if (!underService())
       fprintf(stderr, "Run %s -help for the parameter list.\n", prog);
+    outcome.error = "Invalid parameter (see the log)";
     return false;
+  }
+  if (!outcome.policy.applied.empty())
+    vlog.info("Group Policy (HKLM\\%s): %s", kasmwin::policyKey,
+              outcome.policy.summary().c_str());
+  // With client overrides allowed, a policy-set rendering setting is only
+  // the initial value: the browser may still adjust it.
+  outcome.lockedParameters = kasmwin::parametersToLock(
+      outcome.policy.policyParameters, !rfb::Server::ignoreClientSettingsKasm);
+  if (lock) {
+    for (const std::string& name : outcome.lockedParameters) {
+      VoidParameter* p = Configuration::getParam(name.c_str());
+      if (p)
+        p->setImmutable();
+    }
   }
 
   // The command line bypasses the YAML validation, so check the mode here.
@@ -503,15 +625,111 @@ static bool loadConfiguration(const std::vector<std::string>& cli,
     vlog.error("Invalid value %s for %s: must be console, virtual_display "
                "or multi_session", (const char*)sessionModeParam,
                sessionModeParam.getName());
+    outcome.error = std::string("Invalid session mode ") + (const char*)sessionModeParam;
     return false;
   }
   if (!kasmwin::sessionModeImplemented(sessionMode)) {
     vlog.error("Session mode %s is not implemented yet; console and "
                "virtual_display are available",
                kasmwin::sessionModeName(sessionMode));
+    outcome.error = std::string("Session mode ") + kasmwin::sessionModeName(sessionMode) +
+                    " is not implemented yet";
     return false;
   }
   return true;
+}
+
+static std::string joined(const std::set<std::string>& names)
+{
+  std::string out;
+  for (const std::string& n : names)
+    out += (out.empty() ? "" : ", ") + n;
+  return out;
+}
+
+// Interactive server: report what was loaded (the service reports for
+// its workers, see Service.cxx).
+static void reportLoad(const LoadOutcome& outcome, bool ok)
+{
+  if (!ok) {
+    if (outcome.policyError)
+      kasmwin::events::policyInvalid(outcome.error);
+    else
+      kasmwin::events::configurationError(outcome.error);
+    return;
+  }
+  if (!outcome.policy.applied.empty())
+    kasmwin::events::policyApplied(outcome.policy.summary(),
+                                   joined(outcome.lockedParameters));
+}
+
+// Certificate checks for the Admin channel: missing or unreadable files,
+// expiry, self-signed. Never logs key material.
+static void checkCertificate()
+{
+  const std::string certPath = (const char*)cert;
+  std::string keyPath = (const char*)certkey;
+  if (keyPath.empty())
+    keyPath = certPath;
+  if (certPath.empty()) {
+    if (sslonly)
+      kasmwin::events::certificateError("(none)", "TLS is required but no certificate is configured");
+    return;
+  }
+
+  BIO* in = BIO_new_file(certPath.c_str(), "rb");
+  X509* x = in ? PEM_read_bio_X509(in, NULL, NULL, NULL) : NULL;
+  BIO_free(in);
+  if (!x) {
+    kasmwin::events::certificateError(certPath, "the file is missing or holds no PEM certificate");
+    return;
+  }
+  in = BIO_new_file(keyPath.c_str(), "rb");
+  // A NULL callback with an empty passphrase: no prompt, and an encrypted
+  // key simply fails to load.
+  EVP_PKEY* key = in ? PEM_read_bio_PrivateKey(in, NULL, NULL, (void*)"") : NULL;
+  BIO_free(in);
+  if (!key)
+    kasmwin::events::certificateError(keyPath, "no unencrypted PEM private key could be read");
+  else if (X509_check_private_key(x, key) != 1)
+    kasmwin::events::certificateError(keyPath, "the private key does not match the certificate");
+  EVP_PKEY_free(key);
+
+  int days = 0, secs = 0;
+  const ASN1_TIME* notAfter = X509_get0_notAfter(x);
+  char until[64] = "";
+  BIO* mem = BIO_new(BIO_s_mem());
+  if (mem) {
+    ASN1_TIME_print(mem, notAfter);
+    int n = BIO_read(mem, until, sizeof(until) - 1);
+    until[n > 0 ? n : 0] = '\0';
+    BIO_free(mem);
+  }
+  if (ASN1_TIME_diff(&days, &secs, NULL, notAfter)) {
+    if (days < 0 || (days == 0 && secs <= 0))
+      kasmwin::events::certificateError(certPath, std::string("the certificate expired on ") + until);
+    else if (days < 30)
+      kasmwin::events::certificateExpiring(certPath, (uint32_t)days, until);
+  }
+  if (X509_check_issued(x, x) == X509_V_OK)
+    kasmwin::events::certificateSelfSigned(certPath);
+  X509_free(x);
+}
+
+// The level of the Log parameter ("*:stdout:30" -> 30), for the service's
+// own file log.
+static int configuredLogLevel()
+{
+  VoidParameter* p = Configuration::getParam("Log");
+  char* v = p ? p->getValueStr() : NULL;
+  int level = 30;
+  if (v) {
+    const char* colon = strrchr(v, ':');
+    if (colon && colon[1])
+      level = atoi(colon + 1);
+    delete[] v;
+  }
+  return level < 0 ? 0 : level > 100 ? 100 : level;
 }
 
 // -RunAsService: log to %ProgramData%\KasmVNC\logs\service.log.
@@ -529,15 +747,28 @@ static int serviceMain(const std::vector<std::string>& cli, const char* prog)
   }
   vlog.info("KasmVNC service starting (built %s %s)", __DATE__, __TIME__);
 
+  kasmwin::events::open();
   kasmwin::ServiceConfig config;
   config.load = [&]() {
-    kasmwin::SessionMode mode;
-    const bool ok = loadConfiguration(cli, prog, mode);
+    resetServiceParameters();
+    kasmwin::SessionMode mode = kasmwin::SessionMode::Console;
+    LoadOutcome outcome;
+    // Not locked: this process only reads the settings, and reloads them
+    // when the policy changes.
+    const bool ok = loadConfiguration(cli, prog, mode, outcome, false);
     // The YAML's logging settings (-Log) are for the worker, whose stderr
-    // the service sends to kasmvncserver.log. This process keeps its file.
-    LogWriter::setLogParams("*:file:30");
+    // the service sends to kasmvncserver.log. This process keeps its file,
+    // at the configured level.
+    char logParams[32];
+    snprintf(logParams, sizeof(logParams), "*:file:%d", ok ? configuredLogLevel() : 30);
+    LogWriter::setLogParams(logParams);
+    config.loadError = outcome.error;
+    config.policyError = outcome.policyError;
+    config.policySummary = outcome.policy.summary();
+    config.lockedParameters = joined(outcome.lockedParameters);
     if (!ok)
       return false;
+    config.sessionMode = kasmwin::sessionModeName(mode);
     config.virtualDisplay = mode == kasmwin::SessionMode::VirtualDisplay;
     kasmwin::VirtualDisplaySettings v = kasmwin::virtualDisplaySettings();
     config.virtualDisplaySize = v.size;
@@ -545,7 +776,9 @@ static int serviceMain(const std::vector<std::string>& cli, const char* prog)
     config.watchdogMs = v.watchdogMs;
     return true;
   };
-  return kasmwin::runService(config);
+  const int rc = kasmwin::runService(config);
+  kasmwin::events::close();
+  return rc;
 }
 
 int main(int argc, char** argv)
@@ -626,8 +859,17 @@ int main(int argc, char** argv)
     }).detach();
   }
 
+  // Connections, authentication and clipboard refusals go to the
+  // KasmVNC/Operational event channel (network/audit.h).
+  kasmwin::events::open();
+
   kasmwin::SessionMode sessionMode;
-  if (!loadConfiguration(cli, argv[0], sessionMode))
+  LoadOutcome loaded;
+  const bool loadedOk = loadConfiguration(cli, argv[0], sessionMode, loaded, true);
+  // The service already reported this configuration for its worker.
+  if (runMode == RunMode::Interactive)
+    reportLoad(loaded, loadedOk);
+  if (!loadedOk)
     return 1;
   vlog.info("Session mode: %s", kasmwin::sessionModeName(sessionMode));
 
@@ -657,6 +899,7 @@ int main(int argc, char** argv)
   }
 
   ensureCertificate();
+  checkCertificate();
   ensureVncPasswordFile();
   getPublicIP();
 
@@ -672,6 +915,9 @@ int main(int argc, char** argv)
     vlog.info("Listening for websocket connections on %s interface(s), port %d",
               localhostOnly ? "local" : (const char*)interfaceParam,
               (int)websocketPort);
+    kasmwin::events::listening(localhostOnly ? "local" : (const char*)interfaceParam,
+                               (uint32_t)(int)websocketPort,
+                               sslonly ? "required" : "optional");
 
     std::vector<std::string_view> codecs;
     const char* codecArg = Server::videoCodec;
@@ -713,6 +959,7 @@ int main(int argc, char** argv)
     return 1;
   }
 
+  kasmwin::events::close();
   WSACleanup();
   return 0;
 }

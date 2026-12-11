@@ -40,12 +40,12 @@ static LogWriter vlog("CP");
 static void clientparlog(const char name[], const bool applied) {
   vlog.debug("Client sent config param %s, %s",
              name,
-             applied ? "applied" : "ignored due to -IgnoreClientSettingsKasm/lacking perms");
+             applied ? "applied" : "ignored due to -IgnoreClientSettingsKasm, lacking perms or a locked (policy) setting");
 }
 static void clientparlog(const char name[], int val, const bool applied) {
   vlog.debug("Client sent config param %s %d, %s",
              name, val,
-             applied ? "applied" : "ignored due to -IgnoreClientSettingsKasm/lacking perms");
+             applied ? "applied" : "ignored due to -IgnoreClientSettingsKasm, lacking perms or a locked (policy) setting");
 }
 
 ConnParams::ConnParams() :
@@ -179,6 +179,7 @@ void ConnParams::setEncodings(int nEncodings, const rdr::S32* encodings)
 
   const bool canChangeSettings = !shandler || shandler->canChangeKasmSettings();
   const bool can_apply = !rfb::Server::ignoreClientSettingsKasm && canChangeSettings;
+  bool clientSentStreamingMode = false;
 
   for (int i = nEncodings-1; i >= 0; i--) {
     switch (encodings[i]) {
@@ -312,62 +313,62 @@ void ConnParams::setEncodings(int nEncodings, const rdr::S32* encodings)
     if (encodings[i] >= pseudoEncodingJpegVideoQualityLevel0 && encodings[i] <= pseudoEncodingJpegVideoQualityLevel9) {
         if (can_apply)
             Server::jpegVideoQuality.setParam(encodings[i] - pseudoEncodingJpegVideoQualityLevel0);
-        clientparlog("jpegVideoQuality", encodings[i] - pseudoEncodingJpegVideoQualityLevel0, can_apply);
+        clientparlog("jpegVideoQuality", encodings[i] - pseudoEncodingJpegVideoQualityLevel0, can_apply && !Server::jpegVideoQuality.isImmutable());
     }
 
     if (encodings[i] >= pseudoEncodingWebpVideoQualityLevel0 && encodings[i] <= pseudoEncodingWebpVideoQualityLevel9) {
         if (can_apply)
             Server::webpVideoQuality.setParam(encodings[i] - pseudoEncodingWebpVideoQualityLevel0);
-        clientparlog("webpVideoQuality", encodings[i] - pseudoEncodingWebpVideoQualityLevel0, can_apply);
+        clientparlog("webpVideoQuality", encodings[i] - pseudoEncodingWebpVideoQualityLevel0, can_apply && !Server::webpVideoQuality.isImmutable());
     }
 
     if (encodings[i] >= pseudoEncodingTreatLosslessLevel0 && encodings[i] <= pseudoEncodingTreatLosslessLevel10) {
         if (can_apply)
             Server::treatLossless.setParam(encodings[i] - pseudoEncodingTreatLosslessLevel0);
-        clientparlog("treatLossless", encodings[i] - pseudoEncodingTreatLosslessLevel0, can_apply);
+        clientparlog("treatLossless", encodings[i] - pseudoEncodingTreatLosslessLevel0, can_apply && !Server::treatLossless.isImmutable());
     }
 
     if (encodings[i] >= pseudoEncodingDynamicQualityMinLevel0 && encodings[i] <= pseudoEncodingDynamicQualityMinLevel9) {
         if (can_apply)
             Server::dynamicQualityMin.setParam(encodings[i] - pseudoEncodingDynamicQualityMinLevel0);
-        clientparlog("dynamicQualityMin", encodings[i] - pseudoEncodingDynamicQualityMinLevel0, can_apply);
+        clientparlog("dynamicQualityMin", encodings[i] - pseudoEncodingDynamicQualityMinLevel0, can_apply && !Server::dynamicQualityMin.isImmutable());
     }
 
     if (encodings[i] >= pseudoEncodingDynamicQualityMaxLevel0 && encodings[i] <= pseudoEncodingDynamicQualityMaxLevel9) {
         if (can_apply)
             Server::dynamicQualityMax.setParam(encodings[i] - pseudoEncodingDynamicQualityMaxLevel0);
-      clientparlog("dynamicQualityMax", encodings[i] - pseudoEncodingDynamicQualityMaxLevel0, can_apply);
+      clientparlog("dynamicQualityMax", encodings[i] - pseudoEncodingDynamicQualityMaxLevel0, can_apply && !Server::dynamicQualityMax.isImmutable());
     }
 
     if (encodings[i] >= pseudoEncodingVideoAreaLevel1 && encodings[i] <= pseudoEncodingVideoAreaLevel100) {
         if (can_apply)
             Server::videoArea.setParam(encodings[i] - pseudoEncodingVideoAreaLevel1 + 1);
-        clientparlog("videoArea", encodings[i] - pseudoEncodingVideoAreaLevel1 + 1, can_apply);
+        clientparlog("videoArea", encodings[i] - pseudoEncodingVideoAreaLevel1 + 1, can_apply && !Server::videoArea.isImmutable());
     }
 
     if (encodings[i] >= pseudoEncodingVideoTimeLevel0 && encodings[i] <= pseudoEncodingVideoTimeLevel100) {
         if (can_apply)
             Server::videoTime.setParam(encodings[i] - pseudoEncodingVideoTimeLevel0);
-        clientparlog("videoTime", encodings[i] - pseudoEncodingVideoTimeLevel0, can_apply);
+        clientparlog("videoTime", encodings[i] - pseudoEncodingVideoTimeLevel0, can_apply && !Server::videoTime.isImmutable());
     }
 
     if (encodings[i] >= pseudoEncodingVideoOutTimeLevel1 && encodings[i] <= pseudoEncodingVideoOutTimeLevel100) {
         if (can_apply)
             Server::videoOutTime.setParam(encodings[i] - pseudoEncodingVideoOutTimeLevel1 + 1);
-        clientparlog("videoOutTime", encodings[i] - pseudoEncodingVideoOutTimeLevel1 + 1, can_apply);
+        clientparlog("videoOutTime", encodings[i] - pseudoEncodingVideoOutTimeLevel1 + 1, can_apply && !Server::videoOutTime.isImmutable());
     }
 
     if (encodings[i] >= pseudoEncodingFrameRateLevel10 && encodings[i] <= pseudoEncodingFrameRateLevel120) {
         const auto new_frame_rate = encodings[i] - pseudoEncodingFrameRateLevel10 + 10;
         if (can_apply)
             Server::frameRate.setParam(new_frame_rate);
-        clientparlog("frameRate", new_frame_rate, can_apply);
+        clientparlog("frameRate", new_frame_rate, can_apply && !Server::frameRate.isImmutable());
     }
 
     if (encodings[i] >= pseudoEncodingVideoScalingLevel0 && encodings[i] <= pseudoEncodingVideoScalingLevel9) {
         if (can_apply)
             Server::videoScaling.setParam(encodings[i] - pseudoEncodingVideoScalingLevel0);
-        clientparlog("videoScaling", encodings[i] - pseudoEncodingVideoScalingLevel0, can_apply);
+        clientparlog("videoScaling", encodings[i] - pseudoEncodingVideoScalingLevel0, can_apply && !Server::videoScaling.isImmutable());
     }
 
       //        encs.push(encodings.pseudoEncodingStreamingMode + this.streamMode);
@@ -381,7 +382,7 @@ void ConnParams::setEncodings(int nEncodings, const rdr::S32* encodings)
     if (encodings[i] >= pseudoEncodingGOP1 && encodings[i] <= pseudoEncodingGOP60) {
         if (can_apply)
             Server::groupOfPicture.setParam(encodings[i] - pseudoEncodingGOP1);
-        clientparlog("groupOfPicture", encodings[i] - pseudoEncodingGOP1, can_apply);
+        clientparlog("groupOfPicture", encodings[i] - pseudoEncodingGOP1, can_apply && !Server::groupOfPicture.isImmutable());
     }
 
     if (encodings[i] >= pseudoEncodingStreamingVideoQualityLevel0 && encodings[i] <= pseudoEncodingStreamingVideoQualityLevel63) {
@@ -389,7 +390,7 @@ void ConnParams::setEncodings(int nEncodings, const rdr::S32* encodings)
         const auto value = config.quality.max - encodings[i] + pseudoEncodingStreamingVideoQualityLevel0;
         if (can_apply)
             Server::videoQualityCRFCQP.setParam(value);
-        clientparlog("videoQualityCRFCQP", value, can_apply);
+        clientparlog("videoQualityCRFCQP", value, can_apply && !Server::videoQualityCRFCQP.isImmutable());
     }
 
     if (encodings[i] >= pseudoEncodingStreamingModeAV1QSV && encodings[i] <= pseudoEncodingStreamingModeJpegWebp) {
@@ -405,10 +406,24 @@ void ConnParams::setEncodings(int nEncodings, const rdr::S32* encodings)
                 encoder_config = cfg;
         }
         clientparlog("Encoder", encodings[i], can_apply);
+        clientSentStreamingMode = true;
     }
 
     if (encodings[i] > 0)
       encodings_.insert(encodings[i]);
+  }
+
+  // The client's encoder choice was ignored: the server picks instead, so
+  // that locked settings still stream video when a codec is configured.
+  if (clientSentStreamingMode && !can_apply && Server::videoCodec[0]) {
+    const auto cfg = KasmVideoEncoders::server_choice(available_encoders, client_video_codecs);
+    auto &target = deferEncoderConfig ? pendingEncoderConfig : encoder_config;
+    if (target.encoder != cfg.encoder)
+      vlog.info("Client may not choose the encoder; server chose %s",
+                cfg.encoder == KasmVideoEncoders::Encoder::unavailable
+                  ? "image mode"
+                  : KasmVideoEncoders::to_string(cfg.encoder));
+    target = cfg;
   }
 
   recomputeCopyRect();
