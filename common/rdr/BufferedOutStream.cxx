@@ -127,11 +127,38 @@ void BufferedOutStream::overrun(size_t needed)
 
   // We'll need to allocate more buffer space...
 
-  if (totalNeeded > MAX_BUF_SIZE)
+  if (needed > MAX_BUF_SIZE)
     throw Exception("BufferedOutStream overrun: requested size of "
                     "%lu bytes exceeds maximum of %lu bytes",
-                    (long unsigned)totalNeeded,
+                    (long unsigned)needed,
                     (long unsigned)MAX_BUF_SIZE);
+
+  // A single message can be larger than the buffer limit (KasmVNC's binary
+  // clipboard allows 128 MiB), and the peer may not keep up with it. Rather
+  // than drop the client, wait for it to drain enough of the backlog, as
+  // before buffers grew dynamically; flushBuffer(true) throws TimedOut if the
+  // peer stops reading for the configured timeout.
+  if (totalNeeded > MAX_BUF_SIZE) {
+    while (needed + (ptr - sentUpTo) > MAX_BUF_SIZE) {
+      size_t len = ptr - sentUpTo;
+      flushBuffer(true);
+      offset += len - (ptr - sentUpTo);
+    }
+
+    if (sentUpTo == ptr)
+      ptr = sentUpTo = start;
+    totalNeeded = needed + (ptr - sentUpTo);
+
+    if (avail() >= needed)
+      return;
+
+    if (needed < bufSize - (ptr - sentUpTo)) {
+      memmove(start, sentUpTo, ptr - sentUpTo);
+      ptr = start + (ptr - sentUpTo);
+      sentUpTo = start;
+      return;
+    }
+  }
 
   newSize = DEFAULT_BUF_SIZE;
   while (newSize < totalNeeded)
