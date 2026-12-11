@@ -557,14 +557,6 @@ or reuse one; add new IDs and document them in
 headers, tokens or clipboard/file contents. Shared code reports through the
 platform-neutral hook in `common/network/audit.h` (a no-op on Linux).
 
-### Testing on Windows machines
-
-Do not install drivers (virtual display, IddCx, anything kernel-mode) on a
-test machine without a recovery point: a full system image (Backup and
-Restore, available on Windows Home) or at least a System Restore point.
-A test laptop once failed to boot (INACCESSIBLE_BOOT_DEVICE) and needed a
-reset; the cause was not established.
-
 Do not break the Windows build with Linux-only APIs in shared code; guard them
 or provide a `win/compat` shim. The `windows_x64_build` CI job (GitLab.com
 hosted Windows runner) builds the package and `windows_x64_upload` publishes it
