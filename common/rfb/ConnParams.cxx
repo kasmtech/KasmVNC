@@ -179,6 +179,7 @@ void ConnParams::setEncodings(int nEncodings, const rdr::S32* encodings)
 
   const bool canChangeSettings = !shandler || shandler->canChangeKasmSettings();
   const bool can_apply = !rfb::Server::ignoreClientSettingsKasm && canChangeSettings;
+  bool clientSentStreamingMode = false;
 
   for (int i = nEncodings-1; i >= 0; i--) {
     switch (encodings[i]) {
@@ -405,10 +406,24 @@ void ConnParams::setEncodings(int nEncodings, const rdr::S32* encodings)
                 encoder_config = cfg;
         }
         clientparlog("Encoder", encodings[i], can_apply);
+        clientSentStreamingMode = true;
     }
 
     if (encodings[i] > 0)
       encodings_.insert(encodings[i]);
+  }
+
+  // The client's encoder choice was ignored: the server picks instead, so
+  // that locked settings still stream video when a codec is configured.
+  if (clientSentStreamingMode && !can_apply && Server::videoCodec[0]) {
+    const auto cfg = KasmVideoEncoders::server_choice(available_encoders, client_video_codecs);
+    auto &target = deferEncoderConfig ? pendingEncoderConfig : encoder_config;
+    if (target.encoder != cfg.encoder)
+      vlog.info("Client may not choose the encoder; server chose %s",
+                cfg.encoder == KasmVideoEncoders::Encoder::unavailable
+                  ? "image mode"
+                  : KasmVideoEncoders::to_string(cfg.encoder));
+    target = cfg;
   }
 
   recomputeCopyRect();

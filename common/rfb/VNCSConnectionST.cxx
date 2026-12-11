@@ -2169,6 +2169,8 @@ void VNCSConnectionST::unixRelay(const char *name, const rdr::U8 *buf, const uns
 }
 
 void VNCSConnectionST::videoEncodersRequest(const std::vector<int32_t> &encoders) {
+    // Kept for when the server picks the encoder itself (ConnParams).
+    cp.client_video_codecs = encoders;
     writer()->writeVideoEncoders(encoders);
 }
 

@@ -32,7 +32,10 @@ decides whether it may, for policy-set values too:
 - **Not allowed** (kiosks and other locked-down deployments): the policy or
   YAML value is enforced. The server log records each refused client value
   as "ignored due to -IgnoreClientSettingsKasm, lacking perms or a locked
-  (policy) setting".
+  (policy) setting". The browser cannot choose the video encoder either:
+  the server streams with the best encoder it found for the configured
+  `encoding.video_streaming_mode.codec` that the browser can decode (for
+  example NVENC H.264), and uses image mode only when there is none.
 
 Every other server parameter a policy sets (network, TLS, session,
 clipboard, logging, virtual display) is locked for the life of the server.

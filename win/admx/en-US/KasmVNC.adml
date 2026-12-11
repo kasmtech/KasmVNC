@@ -123,7 +123,7 @@ If you disable or do not configure this policy, kasmvnc.yaml decides.</string>
 kasmvnc.yaml key: runtime_configuration.allow_client_to_override_kasm_server_settings
 
 If you enable this policy, browsers may change them. A streaming setting that another KasmVNC policy sets, such as Maximum frame rate, is then only the starting value: each browser can change it from its settings panel.
-If you disable this policy, browsers cannot change any of them, and the values set by policy or kasmvnc.yaml are enforced. Use this for kiosks and similar locked-down deployments.
+If you disable this policy, browsers cannot change any of them, and the values set by policy or kasmvnc.yaml are enforced. The server also chooses the video encoder: the best one available for the configured codec that the browser can decode. Use this for kiosks and similar locked-down deployments.
 If you do not configure it, kasmvnc.yaml decides.</string>
 
       <string id="MaxFrameRate">Maximum frame rate</string>
