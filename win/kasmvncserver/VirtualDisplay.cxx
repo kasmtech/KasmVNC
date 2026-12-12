@@ -494,7 +494,13 @@ bool VirtualDisplay::apply(const std::vector<Request>& want, unsigned primary,
   // monitor, then place them all at once.
   if (!waitForTargets(want, s))
     return false;
-  if (!setLayout(want, primary, s))
+  // Windows already shows this layout (a worker adopting the service's
+  // monitors): leave the display configuration alone. Reapplying it
+  // while Windows attaches a session to the console can leave the
+  // adapter without mode commits until a reboot.
+  if (layoutMatches(want, primary, s))
+    vlog.info("The virtual monitors already have this layout");
+  else if (!setLayout(want, primary, s))
     return false;
   return locate(want, primary, s, placed);
 }
@@ -656,6 +662,101 @@ bool VirtualDisplay::setLayout(const std::vector<Request>& want,
                      " (the server must run in the console session)" : "");
     return false;
   }
+}
+
+bool VirtualDisplay::current(std::vector<Request>& have)
+{
+  have.clear();
+  KVD_STATUS s;
+  if (!status(s))
+    return false;
+  std::vector<DISPLAYCONFIG_PATH_INFO> paths;
+  std::vector<DISPLAYCONFIG_MODE_INFO> modes;
+  if (!queryPaths(QDC_ONLY_ACTIVE_PATHS, paths, modes)) {
+    paths.clear();
+    modes.clear();
+  }
+  std::vector<bool> placed;
+  for (unsigned id = 0; id < KVD_MAX_MONITORS; id++) {
+    const KVD_MONITOR_INFO& m = s.monitors[id];
+    if (!m.present)
+      continue;
+    Request r = { id, 0, 0, (int)m.width, (int)m.height };
+    bool found = false;
+    for (const auto& p : paths) {
+      UINT32 mi = p.sourceInfo.modeInfoIdx;
+      if (found || !pathMatches(p, m) || mi >= modes.size() ||
+          modes[mi].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE ||
+          (int)modes[mi].sourceMode.width != r.width ||
+          (int)modes[mi].sourceMode.height != r.height)
+        continue;
+      r.x = modes[mi].sourceMode.position.x;
+      r.y = modes[mi].sourceMode.position.y;
+      found = true;
+    }
+    have.push_back(r);
+    placed.push_back(found);
+  }
+  if (have.empty())
+    return true;
+
+  // Shift the placed monitors so the layout starts at 0,0; put the others
+  // in a row to the right of them.
+  bool any = false;
+  int minX = 0, minY = 0, right = 0;
+  for (size_t i = 0; i < have.size(); i++) {
+    if (!placed[i])
+      continue;
+    minX = any ? std::min(minX, have[i].x) : have[i].x;
+    minY = any ? std::min(minY, have[i].y) : have[i].y;
+    any = true;
+  }
+  for (size_t i = 0; i < have.size(); i++) {
+    if (!placed[i])
+      continue;
+    have[i].x -= minX;
+    have[i].y -= minY;
+    right = std::max(right, have[i].x + have[i].width);
+  }
+  for (size_t i = 0; i < have.size(); i++) {
+    if (placed[i])
+      continue;
+    have[i].x = right;
+    have[i].y = 0;
+    right += have[i].width;
+  }
+  return true;
+}
+
+// True when exactly the wanted monitors are active, each at its size and at
+// its position relative to the primary, and no other display is active.
+bool VirtualDisplay::layoutMatches(const std::vector<Request>& want,
+                                   unsigned primary, const KVD_STATUS& s)
+{
+  POINT origin = {};
+  for (const Request& r : want)
+    if (r.id == primary)
+      origin = { r.x, r.y };
+  std::vector<DISPLAYCONFIG_PATH_INFO> paths;
+  std::vector<DISPLAYCONFIG_MODE_INFO> modes;
+  if (!queryPaths(QDC_ONLY_ACTIVE_PATHS, paths, modes) ||
+      paths.size() != want.size())
+    return false;
+  for (const Request& r : want) {
+    bool ok = false;
+    for (const auto& p : paths) {
+      UINT32 mi = p.sourceInfo.modeInfoIdx;
+      if (ok || !pathMatches(p, s.monitors[r.id]) || mi >= modes.size() ||
+          modes[mi].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+        continue;
+      const auto& sm = modes[mi].sourceMode;
+      ok = (int)sm.width == r.width && (int)sm.height == r.height &&
+           sm.position.x == r.x - origin.x && sm.position.y == r.y - origin.y;
+    }
+    if (!ok)
+      return false;
+  }
+  return true;
 }
 
 // Where each monitor landed and its GDI name. The layout applies

@@ -8,6 +8,7 @@
 
 #include "WinDesktop.h"
 
+#include <algorithm>
 #include <io.h>
 #include <stdio.h>
 #include <string.h>
@@ -249,6 +250,27 @@ void WinDesktop::initVirtualDisplay()
 
   rfb::ScreenSet layout;
   layout.add_screen(rfb::Screen(0, 0, 0, w, h, 0));
+
+  // Under the service, keep the monitors as they are: a previous client
+  // may have resized them, and resizing back to VirtualDisplaySize here
+  // lands while Windows attaches the session to the console (a reconnect
+  // after sign-in). The driver re-creates a resized monitor, and Windows
+  // can then stop committing modes on the adapter until a reboot. The
+  // next client sets its own size anyway.
+  std::vector<VirtualDisplay::Request> have;
+  if (serviceWorker && vdisplay->current(have) && !have.empty()) {
+    rfb::ScreenSet adopted;
+    w = h = 0;
+    for (const VirtualDisplay::Request& r : have) {
+      adopted.add_screen(rfb::Screen(r.id, r.x, r.y, r.width, r.height, 0));
+      w = std::max(w, r.x + r.width);
+      h = std::max(h, r.y + r.height);
+    }
+    layout = adopted;
+    vlog.info("Keeping the service's %u virtual monitor(s), %dx%d",
+              (unsigned)have.size(), w, h);
+  }
+
   if (!applyVirtualLayout(w, h, layout))
     throw rdr::Exception("virtual_display: cannot create the virtual "
                          "monitor: %s", vdisplay->lastError().c_str());
