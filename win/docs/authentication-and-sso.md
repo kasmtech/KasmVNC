@@ -607,6 +607,22 @@ so a stack with a second factor refuses every `basic` login.
 - Group Policy: the new keys are `deferred` in
   `win/admx/policy-coverage.yaml`, with the other authentication keys.
 
+**Verified (2026-12-12).**
+
+- Windows, windows-dev-002, local accounts, service in `virtual_display`
+  mode: Basic and the jwt login page; an Administrators member gets owner,
+  a Users member view and control; `DOMAIN\user` and `.\user`; wrong
+  password and no credentials refused; websocket opens; Event Log audit
+  records carry the canonical name and the real refusal reason.
+- Linux, Ubuntu 22.04 container, local account through `common-auth`:
+  the server's user gets an owner token; a wrong password and another user
+  are refused; with `pam_oath` (TOTP) added to the stack, the password
+  alone gets `otp_required`, password plus code gets a token, and a
+  replayed or wrong code is refused.
+- Not verified: domain accounts, SSSD/LDAP stacks, a Windows account in
+  none of the role groups, the viewers group, and the login page's code
+  field in a browser (its request logic is unit tested).
+
 ## 5. Configuration schema
 
 ### 5.1 YAML
