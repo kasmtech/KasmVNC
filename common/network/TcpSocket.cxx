@@ -46,6 +46,7 @@
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include "websocket.h"
+#include "identity.h"
 #ifdef _WIN32
 #include "internalsock_win32.h"
 #endif
@@ -639,6 +640,7 @@ WebsocketListener::WebsocketListener(const struct sockaddr *listenaddr,
 
   // Refuse to listen without the web authentication that was configured.
   kasm::jwt::configureFromParameters();
+  kasm::identity::configureFromParameters();
 
   if ((sock = socket (listenaddr->sa_family, SOCK_STREAM, 0)) < 0)
     throw SocketException("unable to create listening socket", errorNumber);

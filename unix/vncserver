@@ -1734,6 +1734,29 @@ sub DefineConfigToCLIConversion {
         ]
     }),
     KasmVNC::CliOption->new({
+        name => 'IdentitySource',
+        configKeys => [
+          KasmVNC::ConfigKey->new({
+            name => "security.authentication.identity_source",
+            validator => KasmVNC::EnumValidator->new({
+              allowedValues => [qw(kasmpasswd os)]
+            })
+          })
+        ]
+    }),
+    KasmVNC::CliOption->new({
+        name => 'IdentityPamService',
+        configKeys => [
+          KasmVNC::ConfigKey->new({
+            name => "security.authentication.os.pam_service",
+            validator => KasmVNC::PatternValidator->new({
+              pattern => qr/^[A-Za-z0-9_.-]+$/,
+              errorMessage => "must name a file in /etc/pam.d"
+            })
+          })
+        ]
+    }),
+    KasmVNC::CliOption->new({
         name => 'DLP_Region',
         configKeys => [
           KasmVNC::ConfigKey->new({

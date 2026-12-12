@@ -87,6 +87,11 @@ namespace rfb {
         static StringParameter jwtDefaultPermissions;
         static StringParameter jwtSigningKeyFile;
         static IntParameter jwtTokenLifetime;
+        static StringParameter identitySource;
+        static StringParameter identityPamService;
+        static StringParameter identityOwnersGroup;
+        static StringParameter identityUsersGroup;
+        static StringParameter identityViewersGroup;
         static StringParameter publicIP;
         static StringParameter stunServer;
         static StringParameter turnServer;

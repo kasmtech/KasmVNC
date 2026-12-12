@@ -501,6 +501,112 @@ Today the role is re-read from kasmpasswd by name. Proposal:
   `basic`, the record is filled from kasmpasswd exactly as now, so behaviour
   does not change.
 
+### 4.7 Identity source (implemented)
+
+The authentication *method* (`basic`, `jwt`) says how the browser proves who
+it is. The *identity source* says who checks a user name and password when
+one is typed: a `basic` login, or the `jwt` login page
+(`POST /api/auth/login`). Tokens from an external issuer never touch it.
+
+`security.authentication.identity_source` (`-IdentitySource`):
+
+- `kasmpasswd` (default): `KasmPasswordFile`, as before.
+- `os`: the operating system. Code: `common/network/OsIdentity.cxx` (OS
+  calls), `IdentityCore.cxx` (platform-neutral logic, unit tested),
+  `identity.h` (the C API `websocket.c` uses).
+
+**Linux (PAM).**
+
+- PAM service `os.pam_service` (`-IdentityPamService`, default
+  `kasmvnc`), loaded at run time with `dlopen("libpam.so.0")`, so the
+  portable packages need no libpam at build time. The server refuses to
+  start without libpam or without `/etc/pam.d/<service>` (or
+  `/usr/lib/pam.d/<service>`): PAM's fallback `other` denies everything on
+  some distributions and allows too much on others. The packages do not ship
+  the file yet; the admin creates it:
+
+  ```
+  # /etc/pam.d/kasmvnc, Debian and Ubuntu
+  @include common-auth
+  @include common-account
+
+  # /etc/pam.d/kasmvnc, Fedora, RHEL, Oracle
+  auth     include system-auth
+  account  include system-auth
+
+  # /etc/pam.d/kasmvnc, openSUSE
+  auth     include common-auth
+  account  include common-account
+  ```
+
+  Whatever that stack uses then works: local accounts, SSSD (Active
+  Directory, FreeIPA), LDAP, Kerberos.
+- **Only the user the server runs as** may sign in, and gets owner
+  permissions. No groups. Other names are refused before PAM is asked (an
+  unprivileged process cannot check other users' local passwords through
+  `unix_chkpwd` anyway, and asking would only feed their lockout counters).
+  After PAM, the name PAM reports (`PAM_USER`) must still map to the same UID.
+- `pam_authenticate` then `pam_acct_mgmt`, both with
+  `PAM_DISALLOW_NULL_AUTHTOK`; `PAM_RHOST` is the client address. No
+  `pam_setcred` or session: this checks a password, it does not log in.
+
+**One-time codes (Linux, generic).** The conversation answers the stack's
+first prompt with the password and the second with the one-time code,
+whatever the module and whether it echoes: `pam_oath`,
+`pam_google_authenticator`, SSSD's "First factor / Second factor". A stack
+that wants password and code in one prompt (OpenLDAP's `otp` overlay) gets
+them typed together into the password field. When the stack asks a second
+question and the form sent no code, `POST /api/auth/login` answers
+`401 {"error": "otp_required"}` and the login page shows a "One-time code"
+field, keeps the password and submits both. A third question (such as a new
+password for an expired one) fails the login. `basic` cannot carry a code,
+so a stack with a second factor refuses every `basic` login.
+
+**Windows (`LogonUserExW`).**
+
+- `LOGON32_LOGON_NETWORK`: checks the credentials only. No profile, no
+  desktop, no cached credentials, no privilege needed. Names: `user` (local
+  account), `.\user`, `DOMAIN\user`, `user@upn.suffix`.
+- Permissions from membership in three groups, each a name or a SID
+  (SIDs work in every Windows language):
+
+  | Key (parameter) | Default | Permissions |
+  |---|---|---|
+  | `os.owners_group` (`-IdentityOwnersGroup`) | `S-1-5-32-544` (BUILTIN\Administrators) | view, control, owner |
+  | `os.users_group` (`-IdentityUsersGroup`) | `S-1-5-11` (Authenticated Users) | view, control |
+  | `os.viewers_group` (`-IdentityViewersGroup`) | empty (nobody) | view |
+
+  The highest role wins; a member of none is refused. An empty value means
+  nobody has that role. The groups are resolved at startup; a name that
+  does not resolve stops the server.
+- Deny-only groups count as membership: UAC filters a local
+  administrator's network logon so that Administrators is deny-only, yet
+  the account is an administrator.
+- The canonical name (`DOMAIN\user`, from the token's SID) is what logs,
+  audit records and issued tokens carry. JWT subjects therefore accept `\`.
+  A local account whose name contains a space can use `basic` but cannot get
+  a login token (subjects allow no spaces).
+- No one-time codes: Windows has no generic password-plus-code API.
+
+**Both platforms.**
+
+- With `basic`, every request carries the password. A success is cached for
+  5 minutes, keyed by HMAC-SHA256 of user and password under a random
+  per-process key (the password is not kept), so a page load costs one OS
+  check. A success that needed a one-time code is never cached. A changed
+  password still works for up to those 5 minutes.
+- Per-user throttle: after 5 failures in 15 minutes a user is refused
+  without asking the OS, below the Windows default lockout threshold (10),
+  so web guessing cannot lock the account out. "One-time code required"
+  counts as a failure (it usually means the password was right, so it would
+  otherwise be an unthrottled password oracle); the next success clears
+  the count. The per-IP blacklist applies as before, except to
+  `otp_required`.
+- The permissions reach the RFB connection the same way a token's do, so
+  `KasmPasswordFile` is not consulted.
+- Group Policy: the new keys are `deferred` in
+  `win/admx/policy-coverage.yaml`, with the other authentication keys.
+
 ## 5. Configuration schema
 
 ### 5.1 YAML
@@ -523,6 +629,12 @@ security:
       default_permissions: rw                          # for tokens without kasmvnc_perms (-JwtDefaultPermissions)
       # signing_key_file: /etc/kasmvnc/jwt-signing.pem # enables POST /api/auth/login (-JwtSigningKeyFile)
       token_lifetime_seconds: 3600                     # 60-86400 (-JwtTokenLifetime)
+    identity_source: kasmpasswd                        # kasmpasswd | os (-IdentitySource), see 4.7
+    os:
+      pam_service: kasmvnc                             # Linux (-IdentityPamService)
+      # owners_group: S-1-5-32-544                     # Windows, name or SID (-IdentityOwnersGroup)
+      # users_group: S-1-5-11                          # Windows (-IdentityUsersGroup)
+      # viewers_group: ""                              # Windows (-IdentityViewersGroup)
 ```
 
 The rest of this section is the full design, kept for later phases; its

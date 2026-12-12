@@ -493,7 +493,8 @@ namespace kasm::jwt {
             return false;
         for (const char c : sub) {
             const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
-                            c == '_' || c == '-' || c == '@' || c == '+';
+                            c == '_' || c == '-' || c == '@' || c == '+' ||
+                            c == '\\';    // Windows DOMAIN\user (IdentitySource os)
             if (!ok)
                 return false;
         }

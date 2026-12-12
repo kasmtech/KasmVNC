@@ -98,7 +98,7 @@ namespace kasm::jwt {
 
     Result verify(std::string_view token, const KeySet &keys, const Policy &policy, long long now, Claims &out);
 
-    // 1-64 characters of A-Z a-z 0-9 . _ - @ +
+    // 1-64 characters of A-Z a-z 0-9 . _ - @ + and backslash (DOMAIN\user)
     bool subjectValid(std::string_view sub);
 
     // Parses a kasmvnc_perms value ("r", "rw", "rwo", ...). Owner and write

@@ -372,6 +372,24 @@ rfb::StringParameter rfb::Server::jwtSigningKeyFile("JwtSigningKeyFile",
 rfb::IntParameter rfb::Server::jwtTokenLifetime("JwtTokenLifetime",
     "Seconds a token issued by /api/auth/login stays valid for new connections.",
     3600, 60, 86400);
+rfb::StringParameter rfb::Server::identitySource("IdentitySource",
+    "Who checks a web user's name and password: 'kasmpasswd' (KasmPasswordFile) or "
+    "'os' (the operating system: PAM on Linux, where only the user this server runs as "
+    "may sign in, as owner; LogonUser on Windows, with permissions from "
+    "IdentityOwnersGroup, IdentityUsersGroup and IdentityViewersGroup). Used by "
+    "WebAuthMethod basic and by the jwt login page.", "kasmpasswd");
+rfb::StringParameter rfb::Server::identityPamService("IdentityPamService",
+    "Linux: PAM service (a file in /etc/pam.d) that checks passwords when "
+    "IdentitySource is os.", "kasmvnc");
+rfb::StringParameter rfb::Server::identityOwnersGroup("IdentityOwnersGroup",
+    "Windows: group (name or SID) whose members get owner permissions when "
+    "IdentitySource is os. Default: BUILTIN\\Administrators.", "S-1-5-32-544");
+rfb::StringParameter rfb::Server::identityUsersGroup("IdentityUsersGroup",
+    "Windows: group (name or SID) whose members may view and control the desktop when "
+    "IdentitySource is os. Default: Authenticated Users. Empty: nobody.", "S-1-5-11");
+rfb::StringParameter rfb::Server::identityViewersGroup("IdentityViewersGroup",
+    "Windows: group (name or SID) whose members may only view the desktop when "
+    "IdentitySource is os. Empty (default): nobody.", "");
 
 rfb::StringParameter rfb::Server::publicIP("publicIP",
     "The server's public IP. WebRTC advertises each host ICE candidate with this "

@@ -36,6 +36,7 @@
 #include <openssl/bio.h> /* base64 encode/decode */
 #include <openssl/sha.h> /* sha1 hash */
 #include "websocket.h"
+#include "identity.h"
 #include "jsonescape.h"
 #include "cJSON.h"
 #include <network/Blacklist.h>
@@ -1256,12 +1257,14 @@ static void auth_login(ws_ctx_t *ws_ctx, const char *req, const char *ip,
     cJSON *json = body ? cJSON_Parse(body + 4) : NULL;
     const cJSON *juser = cJSON_GetObjectItemCaseSensitive(json, "username");
     const cJSON *jpw = cJSON_GetObjectItemCaseSensitive(json, "password");
+    const cJSON *jotp = cJSON_GetObjectItemCaseSensitive(json, "otp");
     int printable = cJSON_IsString(juser);
     for (const char *c = printable ? juser->valuestring : ""; *c; c++)
         if ((unsigned char) *c < 0x20 || *c == 0x7f)
             printable = 0;    // the name goes into log lines
     if (!printable || !cJSON_IsString(jpw) || !juser->valuestring[0] ||
-        strlen(juser->valuestring) > KASM_JWT_MAX_SUBJECT || strlen(jpw->valuestring) > 256) {
+        strlen(juser->valuestring) > KASM_JWT_MAX_SUBJECT || strlen(jpw->valuestring) > 256 ||
+        (jotp && !cJSON_IsNull(jotp) && (!cJSON_IsString(jotp) || strlen(jotp->valuestring) > 64))) {
         cJSON_Delete(json);
         send_response(ws_ctx, 400, "Bad Request", NULL, "text/plain", "400 Bad Request",
                       "-", origip, ip, path);
@@ -1271,16 +1274,44 @@ static void auth_login(ws_ctx_t *ws_ctx, const char *req, const char *ip,
     char user[KASM_JWT_MAX_SUBJECT + 1];
     strcpy(user, juser->valuestring);
     unsigned char read = 0, write = 0, owner = 0;
-    const int ok = check_kasmpasswd(user, jpw->valuestring, &read, &write, &owner);
-    // Scrub the password from the parser's copy before freeing it.
+    int ok, os_rc = KASM_IDENTITY_DENIED;
+    const char *reason = "unknown user or wrong password";
+    if (kasm_identity_os()) {
+        // The OS may map the typed name (e.g. to DOMAIN\user): the token
+        // carries the canonical one.
+        struct kasm_jwt_identity id;
+        const char *otp = cJSON_IsString(jotp) ? jotp->valuestring : NULL;
+        os_rc = kasm_identity_check(user, jpw->valuestring, otp, ip, 0, &id, &reason);
+        ok = os_rc == KASM_IDENTITY_OK;
+        if (ok) {
+            strcpy(user, id.user);
+            read = id.read;
+            write = id.write;
+            owner = id.owner;
+        }
+    } else {
+        ok = check_kasmpasswd(user, jpw->valuestring, &read, &write, &owner);
+    }
+    // Scrub the secrets from the parser's copy before freeing it.
     memset(jpw->valuestring, 0, strlen(jpw->valuestring));
+    if (cJSON_IsString(jotp))
+        memset(jotp->valuestring, 0, strlen(jotp->valuestring));
     cJSON_Delete(json);
+
+    if (os_rc == KASM_IDENTITY_OTP_REQUIRED) {
+        // Not a failure for the IP blacklist: the real user gets here on
+        // every login. The per-user throttle counts it (OsIdentity.cxx).
+        wserr("Login for user %s needs a one-time code\n", user);
+        kasm_audit(KASM_AUDIT_AUTH_FAILED, ip, user, reason);
+        send_response(ws_ctx, 401, "Unauthorized", NULL, "application/json",
+                      "{\"error\": \"otp_required\"}", user, origip, ip, path);
+        return;
+    }
 
     long long lifetime = 0;
     if (!ok || !kasm_jwt_issue(user, read, write, owner, token, sizeof(token), &lifetime)) {
         wserr("Login failed for user %s\n", user);
-        kasm_audit(KASM_AUDIT_AUTH_FAILED, ip, user,
-                   ok ? "user has no permissions" : "unknown user or wrong password");
+        kasm_audit(KASM_AUDIT_AUTH_FAILED, ip, user, ok ? "user has no permissions" : reason);
         bl_addFailure(ip);
         send_response(ws_ctx, 401, "Unauthorized", NULL, "application/json",
                       "{\"error\": \"invalid_credentials\"}", user, origip, ip, path);
@@ -2126,12 +2157,31 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
         len = ws_b64_pton(tmp, response, 256);
 
         unsigned char auth_ok = 0;
+        const char *os_reason = NULL;
 
         // Do we need to read it from the file?
         char *resppw = strchr(response, ':');
         if (resppw && *resppw)
             resppw++;
-        if (settings.passwdfile) {
+        if (kasm_identity_os()) {
+            // IdentitySource os: the OS checks the password. A recent success
+            // answers from the cache, since every request repeats it.
+            if (len > 0 && resppw && resppw - response < KASM_JWT_MAX_SUBJECT + 2) {
+                memcpy(inuser, response, resppw - response - 1);
+                inuser[resppw - response - 1] = '\0';
+                if (kasm_identity_check(inuser, resppw, NULL, ip, 1, &ws_ctx->jwt,
+                                        &os_reason) == KASM_IDENTITY_OK) {
+                    auth_ok = 1;
+                    ws_ctx->jwt_auth = 1;    // the RFB connection takes these permissions
+                    strcpy(ws_ctx->user, ws_ctx->jwt.user);
+                    strcpy(inuser, ws_ctx->jwt.user);
+                    owner = ws_ctx->jwt.owner;
+                }
+            } else {
+                os_reason = "malformed credentials";
+            }
+            memset(response, 0, sizeof(response));
+        } else if (settings.passwdfile) {
             if (resppw && *resppw && resppw - response < USERNAME_LEN + 1) {
                 struct kasmpasswd_t *set = readkasmpasswd(settings.passwdfile);
                 if (!set->num) {
@@ -2164,6 +2214,7 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
         if (len <= 0 || !auth_ok) {
             wserr("Authentication attempt failed, wrong password for user %s\n", inuser);
             kasm_audit(KASM_AUDIT_AUTH_FAILED, ip, inuser,
+                       os_reason ? os_reason :
                        settings.passwdfile ? "unknown user or wrong password"
                                            : "no password file configured");
             bl_addFailure(ip);

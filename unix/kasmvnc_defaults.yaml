@@ -92,6 +92,22 @@ security:
       default_permissions: rw
       # signing_key_file: ${HOME}/.vnc/jwt-signing.pem
       token_lifetime_seconds: 3600
+    # Who checks the user name and password of a basic login or the jwt
+    # login page:
+    # kasmpasswd: server.advanced.kasm_password_file (kasmvncpasswd).
+    # os:         the operating system. Linux: PAM service os.pam_service;
+    #             only the user this server runs as may sign in, as owner.
+    #             A PAM stack that asks for a one-time code gets it from the
+    #             login page. Windows: the local or domain account; the
+    #             groups below give the permissions.
+    identity_source: kasmpasswd
+    os:
+      pam_service: kasmvnc
+      # Windows only: a group name or SID per role. Members of none of
+      # them are refused. An empty string means nobody has that role.
+      # owners_group: S-1-5-32-544     # BUILTIN\Administrators
+      # users_group: S-1-5-11          # Authenticated Users
+      # viewers_group: ""
 
 data_loss_prevention:
   visible_region:
