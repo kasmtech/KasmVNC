@@ -57,6 +57,12 @@ typedef struct {
      * and permissions for the RFB connection (see jwt.h). */
     unsigned char jwt_auth;
     struct kasm_jwt_identity jwt;
+
+    /* Logout (jwt.h): set when HTTP Basic authenticated the websocket as
+     * user, and the logout generation taken before its credentials were
+     * checked. ws_logged_out() uses them. */
+    unsigned char basic_auth;
+    unsigned long long logout_since, logout_seen;
 } ws_ctx_t;
 
 struct wspass_t {
@@ -119,6 +125,10 @@ int resolve_host(struct in_addr *sin_addr, const char *hostname);
 ssize_t ws_recv(ws_ctx_t *ctx, void *buf, size_t len);
 
 ssize_t ws_send(ws_ctx_t *ctx, const void *buf, size_t len);
+
+/* Nonzero when a logout has ended this websocket's login (jwt.h): the
+ * proxy then closes it. Cheap while nobody logs out. */
+int ws_logged_out(ws_ctx_t *ctx);
 
 /* base64.c declarations */
 //int b64_ntop(u_char const *src, size_t srclength, char *target, size_t targsize);

@@ -369,9 +369,79 @@ kasmweb shows the login form again, or (without a login endpoint) tells the
 user to reopen the session from the issuer. Issued tokens last
 `token_lifetime_seconds` (default 3600).
 
+**Logout (implemented).** The web client's **Log out** button (it replaces
+noVNC's Disconnect) ends the web login. Before, a page reload signed
+straight back in: from the token in `sessionStorage`, or from the Basic
+credentials the browser keeps. Log out now:
+
+1. disconnects the RFB connection;
+2. sends `POST /api/auth/logout` (`application/json`, POST only, like the
+   other account APIs);
+3. removes the token from `sessionStorage`;
+4. with Basic, replaces the browser's saved credentials (below).
+
+The page then shows the login form (`jwt` with a login endpoint), or a
+"logged out" status. A page reload asks for credentials again.
+
+Server side (`auth_logout` in `websocket.c`, `LogoutRegistry` in
+`JwtCore.cxx`, the same code on Linux and Windows):
+
+- **`jwt`:** the request needs the token as `Authorization: Bearer`. The
+  token is **revoked** until `exp` + `clock_skew_seconds`, so a copy of it
+  stops working too. `kasm_jwt_verify` then refuses it with "token revoked
+  by logout", for the websocket and the owner API alike. The revocation
+  list is keyed by a **token id**: SHA-256 of issuer and `jti`, or of the
+  whole token when it has no `jti`. Tokens are never stored. A second
+  logout with the same token answers 200 and does not count as a failure.
+  A missing or invalid token gets 401, an audit record and a blacklist
+  strike, like any other API call.
+- **Connections close.** Every websocket proxy records a logout generation
+  before its credentials are checked, and checks it once a second (the
+  `select` timeout in `do_proxy`). This costs one atomic read while nobody
+  logs out. A proxy whose token was revoked closes, and with it the RFB
+  connection. Other tokens of the same user stay open: one login ends, not
+  every login of the user.
+- **Bounded.** At most 16384 revoked tokens are kept. Expired entries go
+  first, then the entry that expires soonest (the server logs an error when
+  that happens). Only holders of valid tokens can add entries, and with a
+  1-hour lifetime this is far more than one server sees.
+- **`identity_source: os`:** the user's entries in the Basic credential
+  cache are dropped, matched by the canonical name (`HOST\alice`) as well
+  as the typed one.
+- **Basic:** the server **cannot revoke a password**: the browser keeps it
+  and sends it with every request. Logout closes the websockets that user
+  name opened with Basic before the logout (in every browser: requests do
+  not say which browser sent them) and drops the OS cache entry. Then the
+  web client replaces the browser's credentials:
+  - Scripts cannot clear the browser's credential cache. A request that
+    succeeds with other credentials replaces them, though (Chromium's and
+    Firefox's caches hold one set of credentials per realm).
+  - kasmweb sends `XMLHttpRequest GET api/auth/logout` with user `logout`
+    and an empty password. The server answers the real credentials there
+    with a Basic challenge, and the empty password with 200. The browser
+    then keeps `logout:` for the realm.
+  - On the next page load the server challenges `logout:` (401
+    `WWW-Authenticate: Basic`), so the browser shows its login prompt.
+  - **An empty Basic password is never a login.** It counts as no blacklist
+    failure and writes no audit record, and the OS is not asked.
+  - Chromium first sends that request without credentials. Such a request
+    gets the challenge without a blacklist strike, but only on
+    `/api/auth/logout`. Strikes are never reset, so otherwise every logout
+    would move the user's own address closer to the blacklist.
+- **No web authentication** (`disableBasicAuth`, not `jwt`): 404. There is
+  no login to end.
+- Audited as event 2012 (Web logout: Address, User, Ended = `token` or
+  `basic connections`; see `win/docs/event-log.md`).
+
+Verified with the unit tests (`websocket_auth_test`, `jwt_test`,
+`identity_test`, `webauth.test.js`). The Basic replacement was checked in
+headless Chromium and Firefox (Playwright 1.51) against a mock server with
+the same Basic rules (see the commit message). Not yet tried on the laptop.
+
 **Not in phase 1** (from the earlier proposal): a server-side session cookie,
-single-use `jti`, a `server_id` binding, revocation, and the `typ` check.
-Workspaces tokens decide whether these are needed.
+single-use `jti`, a `server_id` binding, revocation by an administrator (only
+logout revokes, see above), and the `typ` check. Workspaces tokens decide
+whether these are needed.
 
 **How this compares with Workspaces on Linux today.**
 
@@ -482,8 +552,12 @@ session:
   gained a `POST` form but **still accept `GET`**, because they change no
   account data and existing Workspaces callers may use `GET`. Decided
   2026-12-11: keep `GET` for these two for now.
-- **Logout.** `POST /api/auth/logout` deletes the session and, if SSO is on,
-  applies `windows.sso.on_disconnect`.
+- **Logout.** `POST /api/auth/logout` exists now, without the session layer
+  (4.3, "Logout"). It revokes the presented token, closes that login's
+  connections, and with Basic closes the user's connections and has the
+  client replace the browser's credentials. Once the session layer exists, it
+  also deletes the session and, if SSO is on, applies
+  `windows.sso.on_disconnect`.
 
 ### 4.6 Carrying identity and role to the RFB connection
 
@@ -1001,7 +1075,7 @@ secret is logged (4.5, 6.4).
 |---|---|---|---|---|---|
 | 2010 | Operational | Info | Audit Success | Web login succeeded (**changed**) | Address, User, **Method**, **Role**, **SessionHash** |
 | 2011 | Operational | Warning | Audit Failure | Web login failed (**changed**) | Address, User, **Method**, Reason (`password`, `not_in_group`, `throttled`, `jwt_signature`, `jwt_claims:<name>`, `jwt_expired`, `jwt_replay`, `origin`, …) |
-| 2012 | Operational | Info | Audit Success | Web session ended | User, SessionHash, Reason (`logout`, `idle`, `max_lifetime`, `revoked`, `worker_restart`) |
+| 2012 | Operational | Info | Audit Success | Web logout (**implemented**, 4.3). With the session layer, it may become "Web session ended" | Implemented: Address, User, Ended (`token`, `basic connections`). Proposed: SessionHash, Reason (`logout`, `idle`, `max_lifetime`, `revoked`, `worker_restart`) |
 | 2013 | Operational | Warning | Audit Failure | Account throttled by KasmVNC | User, Address, Failures, WindowSeconds |
 | 2014 | Operational | Info | | Sessions revoked through the API | Actor, Selector, Count |
 | 2050 | Operational | Info | | SSO requested | User, WindowsAccountSid, Mode, Scenario (`logon` / `unlock`) |

@@ -85,6 +85,13 @@ static void do_proxy(ws_ctx_t *ws_ctx, int target) {
         } while (ret == -1 && errno == EINTR);
         if (pipe_error) { break; }
 
+        // A logout ended this login (POST /api/auth/logout): at most a
+        // second later, closing the websocket closes the RFB connection.
+        if (ws_logged_out(ws_ctx)) {
+            wserr("Closing the connection of %s: logged out\n", ws_ctx->user);
+            break;
+        }
+
         if (FD_ISSET(target, &elist)) {
             handler_emsg("target exception\n");
             break;

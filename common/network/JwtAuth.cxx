@@ -15,6 +15,7 @@
 
 #include <sys/stat.h>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -79,6 +80,35 @@ namespace {
     State &state() {
         static auto *s = new State();    // never destroyed: the refresh thread outlives main()
         return *s;
+    }
+
+    // Logouts (jwt.h). Bounded: 16384 revoked tokens are far more than the
+    // logouts one server sees within a token lifetime; past that the token
+    // closest to expiry is forgotten first, and the server logs it.
+    constexpr size_t LOGOUT_MAX_TOKENS = 16384;
+    constexpr size_t LOGOUT_MAX_USERS = 4096;
+    constexpr long long LOGOUT_BASIC_HOLD = 120;    // seconds; proxies poll every second
+
+    kasm::jwt::LogoutRegistry &logouts() {
+        static auto *r = new kasm::jwt::LogoutRegistry(LOGOUT_MAX_TOKENS, LOGOUT_MAX_USERS, LOGOUT_BASIC_HOLD);
+        return *r;
+    }
+
+    // Mirrors logouts().generation(), so the proxies' once-a-second poll
+    // takes no lock while nobody logs out.
+    std::atomic<unsigned long long> logoutGeneration{1};
+
+    // Raises logoutGeneration to g; concurrent logouts may finish in any order.
+    void publishGeneration(unsigned long long g) {
+        unsigned long long cur = logoutGeneration.load();
+        while (cur < g && !logoutGeneration.compare_exchange_weak(cur, g)) {
+        }
+    }
+
+    long long leeway() {
+        State &s = state();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        return s.policy.leewaySeconds;
     }
 
     std::string readKeyFile(const char *what, const std::string &path, bool secret) {
@@ -274,6 +304,10 @@ int kasm_jwt_verify(const char *token, size_t len, struct kasm_jwt_identity *id,
         }
         return 0;
     }
+    if (logouts().tokenRevoked(claims.tokenId, std::time(nullptr))) {
+        *reason = KASM_JWT_REVOKED;
+        return 0;
+    }
 
     memset(id, 0, sizeof(*id));
     snprintf(id->user, sizeof(id->user), "%s", claims.subject.c_str());
@@ -281,8 +315,40 @@ int kasm_jwt_verify(const char *token, size_t len, struct kasm_jwt_identity *id,
     id->write = claims.write;
     id->owner = claims.owner;
     id->expires = claims.expires;
+    snprintf(id->token_id, sizeof(id->token_id), "%s", claims.tokenId.c_str());
     *reason = "";
     return 1;
+}
+
+int kasm_web_logout_token(const struct kasm_jwt_identity *id) {
+    if (!id || !id->token_id[0])
+        return 0;
+    auto &r = logouts();
+    const size_t before = r.evicted();
+    // verify() accepts a token until exp + leeway, so refuse it as long.
+    if (!r.revokeToken(id->token_id, id->expires + leeway(), std::time(nullptr)))
+        return 0;
+    if (r.evicted() != before)
+        vlog.error("More than %zu tokens revoked at once: the one closest to expiry is accepted again",
+            LOGOUT_MAX_TOKENS);
+    publishGeneration(r.generation());
+    return 1;
+}
+
+void kasm_web_logout_basic(const char *user) {
+    if (!user || !user[0])
+        return;
+    auto &r = logouts();
+    r.endBasicSessions(user, std::time(nullptr));
+    publishGeneration(r.generation());
+}
+
+unsigned long long kasm_web_logout_generation(void) {
+    return logoutGeneration.load();
+}
+
+int kasm_web_logout_ended(const char *token_id, const char *basic_user, unsigned long long since) {
+    return logouts().ended(token_id ? token_id : "", basic_user, since, std::time(nullptr));
 }
 
 size_t kasm_jwt_issue(const char *user, int read, int write, int owner, char *out, size_t outlen,

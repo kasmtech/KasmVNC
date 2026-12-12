@@ -29,11 +29,17 @@ extern "C" {
 #endif
 
 #define KASM_JWT_MAX_SUBJECT 64
+#define KASM_JWT_TOKEN_ID_LEN 43
+/* kasm_jwt_verify's reason for a token that was logged out. */
+#define KASM_JWT_REVOKED "token revoked by logout"
 
 struct kasm_jwt_identity {
     char user[KASM_JWT_MAX_SUBJECT + 1];
     unsigned char read, write, owner;
     long long expires;              /* Unix time */
+    /* Names the token for logout (a digest, never the token itself);
+     * "" when the identity did not come from a token. */
+    char token_id[KASM_JWT_TOKEN_ID_LEN + 1];
 };
 
 /* Nonzero when WebAuthMethod is jwt. */
@@ -60,6 +66,30 @@ void kasm_jwt_session_put(const char *identity, const struct kasm_jwt_identity *
 
 /* Removes and returns the entry for identity. Returns 1 if there was one. */
 int kasm_jwt_session_take(const char *identity, struct kasm_jwt_identity *id);
+
+/*
+ * Web logout (POST /api/auth/logout). These work in every WebAuthMethod.
+ *
+ * kasm_web_logout_token: kasm_jwt_verify refuses the token (id->token_id)
+ * until it expires, and every websocket opened with it closes. Returns 0
+ * if id names no token.
+ *
+ * kasm_web_logout_basic: the websockets user opened with HTTP Basic before
+ * this call close. A Basic password cannot be revoked: the browser keeps
+ * sending it until the web client replaces it (see webauth.js).
+ *
+ * kasm_web_logout_generation: a counter that changes with every logout. A
+ * websocket records it before its credentials are checked, and the proxy
+ * asks kasm_web_logout_ended about it once a second; while the counter is
+ * unchanged no lock is needed.
+ *
+ * kasm_web_logout_ended: nonzero when a websocket that recorded generation
+ * since must close. token_id is "" and basic_user NULL when not applicable.
+ */
+int kasm_web_logout_token(const struct kasm_jwt_identity *id);
+void kasm_web_logout_basic(const char *user);
+unsigned long long kasm_web_logout_generation(void);
+int kasm_web_logout_ended(const char *token_id, const char *basic_user, unsigned long long since);
 
 #ifdef __cplusplus
 }

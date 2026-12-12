@@ -122,6 +122,11 @@
             <data name="User" inType="win:UnicodeString"/>
             <data name="Reason" inType="win:UnicodeString"/>
           </template>
+          <template tid="T_Logout">
+            <data name="Address" inType="win:UnicodeString"/>
+            <data name="User" inType="win:UnicodeString"/>
+            <data name="Ended" inType="win:UnicodeString"/>
+          </template>
           <template tid="T_WorkerSession">
             <data name="PreviousSessionId" inType="win:UInt32"/>
             <data name="SessionId" inType="win:UInt32"/>
@@ -191,6 +196,8 @@
                  task="Authentication" keywords="win:AuditSuccess" template="T_Client" message="$(string.e2010)"/>
           <event value="2011" symbol="KASMVNC_AUTH_FAILED" version="0" channel="Operational" level="win:Warning"
                  task="Authentication" keywords="win:AuditFailure" template="T_AuthFailed" message="$(string.e2011)"/>
+          <event value="2012" symbol="KASMVNC_LOGOUT" version="0" channel="Operational" level="win:Informational"
+                 task="Authentication" keywords="win:AuditSuccess" template="T_Logout" message="$(string.e2012)"/>
           <event value="2020" symbol="KASMVNC_WORKER_SESSION_CHANGED" version="0" channel="Operational" level="win:Informational"
                  task="Session" template="T_WorkerSession" message="$(string.e2020)"/>
           <event value="2021" symbol="KASMVNC_WINDOWS_SESSION_EVENT" version="0" channel="Operational" level="win:Informational"
@@ -246,6 +253,7 @@
         <string id="e2001" value="Client disconnected.%n%nAddress: %1%nUser: %2%nReason: %3%nConnected for: %4 seconds"/>
         <string id="e2010" value="Web authentication succeeded.%n%nAddress: %1%nUser: %2"/>
         <string id="e2011" value="Web authentication failed.%n%nAddress: %1%nUser: %2%nReason: %3"/>
+        <string id="e2012" value="Web logout.%n%nAddress: %1%nUser: %2%nEnded: %3"/>
         <string id="e2020" value="The console moved from session %1 to session %2; the KasmVNC worker follows it."/>
         <string id="e2021" value="Windows session %1: %2."/>
         <string id="e2022" value="The input desktop changed from %1 to %2."/>

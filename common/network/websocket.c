@@ -1066,6 +1066,15 @@ static void send401bearer(ws_ctx_t *ws_ctx, const char *origip, const char *ip,
                   "401 Unauthorized", "-", origip, ip, path);
 }
 
+/* A Basic challenge: the browser shows its login prompt, or retries with
+ * credentials a script gave it (the web client's logout, webauth.js). */
+static void send401basic(ws_ctx_t *ws_ctx, const char *origip, const char *ip,
+                         const char *path) {
+    send_response(ws_ctx, 401, "Unauthorized",
+                  "WWW-Authenticate: Basic realm=\"Websockify\"\r\n", "text/plain",
+                  "401 Unauthorized", "-", origip, ip, path);
+}
+
 /* The request target without the query string, e.g. "/api/auth/login". */
 static void request_path(const char *req, char *out, const size_t cap) {
     out[0] = '\0';
@@ -1325,6 +1334,94 @@ static void auth_login(ws_ctx_t *ws_ctx, const char *req, const char *ip,
     memset(token, 0, sizeof(token));
     send_response(ws_ctx, 200, "OK", NULL, "application/json", out, user, origip, ip, path);
     memset(out, 0, sizeof(out));
+}
+
+/* POST /api/auth/logout: ends the web login the request carries.
+ *
+ * jwt: the presented token is refused until it expires, the websockets
+ * opened with it close, and with IdentitySource os the user's cached Basic
+ * successes are dropped. A token already logged out gets 200 again.
+ *
+ * basic: the server cannot revoke a password, which the browser keeps
+ * sending. The user's Basic websockets close and the OS credential cache
+ * forgets the user; the web client then replaces the browser's credentials
+ * (see the empty-password case in do_handshake). Every Basic session of
+ * that user name closes, since requests do not say which browser sent them.
+ *
+ * Without web authentication there is nothing to end: 404. */
+static void auth_logout(ws_ctx_t *ws_ctx, const char *req, const int jwt_mode,
+                        const char *ip, const char *origip, const char *path) {
+    const char *ok = "{\"logged_out\": true}";
+    size_t clen;
+
+    if (strncmp(req, "POST ", 5)) {
+        if (ws_ctx->basic_auth) {
+            // Part of replacing the browser's Basic credentials: the
+            // challenge makes it offer the ones the web client gave it.
+            send401basic(ws_ctx, origip, ip, path);
+            return;
+        }
+        send_response(ws_ctx, 405, "Method Not Allowed", "Allow: POST\r\n", "text/plain",
+                      "405 Method Not Allowed", "-", origip, ip, path);
+        return;
+    }
+    if (!jwt_mode && !ws_ctx->basic_auth) {
+        send_response(ws_ctx, 404, "Not Found", NULL, "text/plain", "404 Not Found",
+                      "-", origip, ip, path);
+        return;
+    }
+    // Only JSON: a cross-site form, which a browser would send with the
+    // Basic credentials it keeps, cannot send it without a CORS preflight.
+    const char *ctype = header_value(req, "Content-Type", &clen);
+    if (!ctype || clen < 16 || strncasecmp(ctype, "application/json", 16)) {
+        send_response(ws_ctx, 415, "Unsupported Media Type", NULL, "text/plain",
+                      "415 Unsupported Media Type", "-", origip, ip, path);
+        return;
+    }
+
+    if (!jwt_mode) {
+        kasm_web_logout_basic(ws_ctx->user);
+        kasm_identity_forget(ws_ctx->user);
+        wserr("User %s logged out (Basic connections closed)\n", ws_ctx->user);
+        kasm_audit(KASM_AUDIT_LOGOUT, ip, ws_ctx->user, "basic connections");
+        send_response(ws_ctx, 200, "OK", NULL, "application/json", ok, ws_ctx->user,
+                      origip, ip, path);
+        return;
+    }
+
+    size_t toklen;
+    const char *tok = bearer_token(req, &toklen);
+    struct kasm_jwt_identity id;
+    const char *reason = "no token";
+    if (tok && toklen <= 8192 && kasm_jwt_verify(tok, toklen, &id, &reason)) {
+        kasm_web_logout_token(&id);
+        kasm_identity_forget(id.user);
+        wserr("User %s logged out (token revoked)\n", id.user);
+        kasm_audit(KASM_AUDIT_LOGOUT, ip, id.user, "token");
+        send_response(ws_ctx, 200, "OK", NULL, "application/json", ok, id.user,
+                      origip, ip, path);
+        return;
+    }
+    if (tok && !strcmp(reason, KASM_JWT_REVOKED)) {
+        // Logged out already (a second click, another tab of the same login).
+        send_response(ws_ctx, 200, "OK", NULL, "application/json", ok, "-", origip, ip, path);
+        return;
+    }
+    if (tok && toklen > 8192)
+        reason = "token too long";
+    wserr("Logout refused: %s\n", reason);
+    kasm_audit(KASM_AUDIT_AUTH_FAILED, ip, "", reason);
+    bl_addFailure(ip);
+    send401bearer(ws_ctx, origip, ip, path);
+}
+
+int ws_logged_out(ws_ctx_t *ctx) {
+    const unsigned long long gen = kasm_web_logout_generation();
+    if (gen == ctx->logout_seen)
+        return 0;
+    ctx->logout_seen = gen;
+    return kasm_web_logout_ended(ctx->jwt_auth ? ctx->jwt.token_id : "",
+                                 ctx->basic_auth ? ctx->user : NULL, ctx->logout_since);
 }
 
 /* Reads the rest of a request body announced by Content-Length, so POST
@@ -1997,6 +2094,9 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
     ssize_t i, offset;
     ws_ctx_t * ws_ctx;
     char *response_protocol;
+    // Taken before any credential is checked: a logout from now on ends
+    // this connection (ws_logged_out).
+    const unsigned long long logout_gen = kasm_web_logout_generation();
 
     // Peek, but don't read the data
     ssize_t len = recv(sock, handshake, 1024, MSG_PEEK);
@@ -2072,6 +2172,8 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
     if (!strncmp(handshake, "POST ", 5))
         offset = read_body(ws_ctx, handshake, sizeof(handshake), offset);
 
+    ws_ctx->logout_since = ws_ctx->logout_seen = logout_gen;
+
     // Proxied?
     char origip[64];
     memcpy(origip, ip, 64);
@@ -2128,7 +2230,11 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
     if (!jwt_mode && !settings.disablebasicauth) {
         const char *hdr = strcasestr(handshake, "Authorization: Basic ");
         if (!hdr) {
-            bl_addFailure(ip);
+            // Chromium sends the web client's credential replacement
+            // (webauth.js) without credentials first, on every logout: no
+            // guess, so no strike against the user's own address.
+            if (strcmp(reqpath, "/api/auth/logout"))
+                bl_addFailure(ip);
             wserr("Authentication attempt failed, BasicAuth required, but client didn't send any\n");
             sprintf(response, "HTTP/1.1 401 Unauthorized\r\n"
                               "WWW-Authenticate: Basic realm=\"Websockify\"\r\n"
@@ -2163,6 +2269,22 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
         char *resppw = strchr(response, ':');
         if (resppw && *resppw)
             resppw++;
+        if (len > 0 && resppw && !*resppw) {
+            // An empty password is never a login: it is how the web client's
+            // logout replaces the Basic credentials the browser keeps
+            // (webauth.js). /api/auth/logout accepts it, so the browser
+            // stores it in place of the real ones; anything else challenges,
+            // so the next page load shows the browser's login prompt.
+            // Neither counts as a failure.
+            memset(response, 0, sizeof(response));
+            if (!strcmp(reqpath, "/api/auth/logout"))
+                send_response(ws_ctx, 200, "OK", NULL, "application/json",
+                              "{\"logged_out\": true}", "-", origip, ip, reqpath);
+            else
+                send401basic(ws_ctx, origip, ip, reqpath);
+            free_ws_ctx(ws_ctx);
+            return NULL;
+        }
         if (kasm_identity_os()) {
             // IdentitySource os: the OS checks the password. A recent success
             // answers from the cache, since every request repeats it.
@@ -2226,6 +2348,7 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
             free_ws_ctx(ws_ctx);
             return NULL;
         }
+        ws_ctx->basic_auth = 1;
         handler_emsg("BasicAuth matched\n");
     }
 
@@ -2246,6 +2369,10 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
                 else
                     send_response(ws_ctx, 404, "Not Found", NULL, "text/plain", "404 Not Found",
                                   inuser, origip, ip, reqpath);
+                goto done;
+            }
+            if (!strcmp(reqpath, "/api/auth/logout")) {
+                auth_logout(ws_ctx, handshake, jwt_mode, ip, origip, reqpath);
                 goto done;
             }
 

@@ -8,6 +8,7 @@
 
 #include "JwtCore.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -621,10 +622,116 @@ namespace kasm::jwt {
         if (!parsePerms(perms, out.read, out.write, out.owner))
             return Result::bad_permissions;
 
+        // Revocation id: issuer and jti, or the whole token without a jti.
+        const char *jti = stringMember(payload.get(), "jti");
+        std::string idInput;
+        if (jti && jti[0])
+            idInput = std::string("jti") + '\0' + iss + '\0' + jti;
+        else
+            idInput = std::string("token") + '\0' + std::string(token);
+        unsigned char digest[EVP_MAX_MD_SIZE];
+        unsigned int dlen = 0;
+        if (EVP_Digest(idInput.data(), idInput.size(), digest, &dlen, EVP_sha256(), nullptr) != 1) {
+            ERR_clear_error();
+            return Result::malformed;
+        }
+
         out.subject = sub;
         out.issuer = iss;
         out.expires = exp;
+        out.tokenId = base64urlEncode(std::string_view(reinterpret_cast<char *>(digest), dlen));
         return Result::ok;
+    }
+
+    // --- logout
+
+    LogoutRegistry::LogoutRegistry(size_t tokensMax, size_t usersMax, long long hold)
+        : maxTokens(tokensMax), maxUsers(usersMax), basicHold(hold) {}
+
+    void LogoutRegistry::prune(long long now) {
+        for (auto it = revoked.begin(); it != revoked.end();)
+            it = now >= it->second ? revoked.erase(it) : std::next(it);
+        for (auto it = basic.begin(); it != basic.end();)
+            it = now - it->second.at > basicHold ? basic.erase(it) : std::next(it);
+    }
+
+    bool LogoutRegistry::revokeToken(const std::string &tokenId, long long until, long long now) {
+        if (tokenId.empty() || until <= now || !maxTokens)
+            return false;
+        std::lock_guard<std::mutex> lock(mutex);
+        prune(now);
+        if (!revoked.count(tokenId)) {
+            while (revoked.size() >= maxTokens) {
+                auto soonest = std::min_element(revoked.begin(), revoked.end(),
+                    [](const auto &a, const auto &b) { return a.second < b.second; });
+                revoked.erase(soonest);
+                evictions++;
+            }
+        }
+        long long &entry = revoked[tokenId];
+        entry = std::max(entry, until);
+        gen++;
+        return true;
+    }
+
+    bool LogoutRegistry::tokenRevoked(const std::string &tokenId, long long now) {
+        if (tokenId.empty())
+            return false;
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto it = revoked.find(tokenId);
+        return it != revoked.end() && now < it->second;
+    }
+
+    void LogoutRegistry::endBasicSessions(const std::string &user, long long now) {
+        if (user.empty() || !maxUsers)
+            return;
+        std::lock_guard<std::mutex> lock(mutex);
+        prune(now);
+        if (!basic.count(user)) {
+            while (basic.size() >= maxUsers) {
+                auto oldest = std::min_element(basic.begin(), basic.end(),
+                    [](const auto &a, const auto &b) { return a.second.generation < b.second.generation; });
+                basic.erase(oldest);
+            }
+        }
+        // A websocket authenticated before this records a smaller generation
+        // than the logout's; one authenticated afterwards, an equal one.
+        basic[user] = {++gen, now};
+    }
+
+    uint64_t LogoutRegistry::generation() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return gen;
+    }
+
+    bool LogoutRegistry::ended(const std::string &tokenId, const char *basicUser, uint64_t since, long long now) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!tokenId.empty()) {
+            const auto it = revoked.find(tokenId);
+            if (it != revoked.end() && now < it->second)
+                return true;
+        }
+        if (basicUser) {
+            const auto it = basic.find(basicUser);
+            if (it != basic.end() && it->second.generation > since)
+                return true;
+        }
+        return false;
+    }
+
+    size_t LogoutRegistry::tokens() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return revoked.size();
+    }
+
+    size_t LogoutRegistry::users() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return basic.size();
+    }
+
+    size_t LogoutRegistry::evicted() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return evictions;
     }
 
     // --- signing

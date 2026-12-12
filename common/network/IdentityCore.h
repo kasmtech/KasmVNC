@@ -87,6 +87,8 @@ namespace kasm::identity {
                     kasm_jwt_identity &id, Clock::time_point now);
         void store(const std::string &user, const std::string &password,
                    const kasm_jwt_identity &id, Clock::time_point now);
+        // Drops the entries of user, matched as typed or as the canonical
+        // name the OS returned (logout knows only the canonical one).
         void forget(const std::string &user);
         size_t size();
 

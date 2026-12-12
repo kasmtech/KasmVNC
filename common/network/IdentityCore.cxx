@@ -175,7 +175,7 @@ namespace kasm::identity {
     void CredentialCache::forget(const std::string &user) {
         std::lock_guard<std::mutex> lock(mutex);
         for (auto it = entries.begin(); it != entries.end();)
-            it = it->second.user == user ? entries.erase(it) : std::next(it);
+            it = it->second.user == user || user == it->second.id.user ? entries.erase(it) : std::next(it);
     }
 
     size_t CredentialCache::size() {

@@ -116,6 +116,9 @@ namespace {
     case KASM_AUDIT_AUTH_FAILED:
       EventWriteKASMVNC_AUTH_FAILED(orDash(address), orDash(user), orDash(detail));
       break;
+    case KASM_AUDIT_LOGOUT:
+      EventWriteKASMVNC_LOGOUT(orDash(address), orDash(user), orDash(detail));
+      break;
     case KASM_AUDIT_CLIENT_CONNECTED:
       EventWriteKASMVNC_CLIENT_CONNECTED(orDash(address), orDash(user));
       break;

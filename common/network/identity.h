@@ -57,6 +57,10 @@ int kasm_identity_check(const char *user, const char *password, const char *otp,
                         const char *ip, int cached, struct kasm_jwt_identity *id,
                         const char **reason);
 
+/* Drops the cached successes of user (as typed or canonical), so the next
+ * Basic request asks the OS again. Called on logout. */
+void kasm_identity_forget(const char *user);
+
 #ifdef __cplusplus
 }
 

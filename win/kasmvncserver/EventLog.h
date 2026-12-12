@@ -62,7 +62,7 @@ namespace events {
   void inputDesktopChanged(const std::string& from, const std::string& to);  // 2022
   void sessionModeChanged(const char* from, const char* to);          // 2023
   void ctrlAltDelRequested(uint32_t policy, const char* result);      // 2030
-  // 2000, 2001, 2010, 2011 and 2040 come from network/audit.h.
+  // 2000, 2001, 2010, 2011, 2012 and 2040 come from network/audit.h.
 
 }
 }

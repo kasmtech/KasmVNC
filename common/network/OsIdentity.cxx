@@ -504,4 +504,11 @@ int kasm_identity_check(const char *user, const char *password, const char *otp,
     return rc;
 }
 
+void kasm_identity_forget(const char *user) {
+    State &s = state();
+    if (!kasm_identity_os() || !user || !user[0])
+        return;
+    s.cache->forget(user);
+}
+
 }

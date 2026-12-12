@@ -106,6 +106,7 @@ something else.
 | 2001 | Information | | Client disconnected | Address, User, Reason, ConnectedSeconds |
 | 2010 | Information | Audit Success | Web login succeeded | Address, User |
 | 2011 | Warning | Audit Failure | Web login failed | Address, User, Reason |
+| 2012 | Information | Audit Success | Web logout | Address, User, Ended |
 | 2020 | Information | | Worker moved to another console session | PreviousSessionId, SessionId |
 | 2021 | Information | | Windows session change (logon, lock, ...) | SessionId, Change |
 | 2022 | Information | | Input desktop changed (Default / Winlogon) | Previous, Current |
@@ -122,7 +123,11 @@ Notes:
   `too large` and `too soon after the last transfer` are logged each time.
   Bytes is 0 when the size is not known (a clipboard announcement without
   data).
-- 2000/2001 and 2010/2011 come from the worker, which runs in the console
+- 2012 is logged for each `POST /api/auth/logout`. Ended says what it ended:
+  `token` (the token is refused until it expires and its connections close)
+  or `basic connections` (the user's Basic-authenticated connections close;
+  a Basic password cannot be revoked by the server).
+- 2000/2001 and 2010-2012 come from the worker, which runs in the console
   session. The service events (1000-1012, 1040, 2020, 2021, 2030) come from
   the service process. Both write to the same channels.
 - The interactive server (not the service) writes the same events when the

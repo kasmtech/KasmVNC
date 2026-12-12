@@ -25,7 +25,9 @@
 #define KASM_NETWORK_JWTCORE_H
 
 #include <cstdint>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -72,11 +74,17 @@ namespace kasm::jwt {
         std::string defaultPerms = "rw";  // when the token has no kasmvnc_perms
     };
 
+    // Length of Claims::tokenId: base64url of a SHA-256 digest.
+    constexpr size_t TOKEN_ID_BYTES = 43;
+
     struct Claims {
         std::string subject;
         std::string issuer;
         bool read = false, write = false, owner = false;
         long long expires = 0;
+        // Names this token for revocation (logout): a digest of issuer and
+        // "jti", or of the whole token when it has no jti. Never the token.
+        std::string tokenId;
     };
 
     enum class Result {
@@ -116,6 +124,61 @@ namespace kasm::jwt {
     std::string sign(EVP_PKEY *priv, const std::string &kid, const std::string &issuer,
         const std::string &audience, const std::string &subject, const std::string &perms,
         long long now, long long lifetime);
+
+    // Web logouts (POST /api/auth/logout), so that logging out also ends
+    // what a copy of the credentials could still do:
+    //  - a token is refused until it would have expired anyway, and every
+    //    websocket opened with it closes;
+    //  - for HTTP Basic, which the server cannot revoke, the websockets the
+    //    user opened before the logout close.
+    // A generation counter changes with every logout, so the websocket
+    // proxies can poll cheaply. Thread safe.
+    class LogoutRegistry {
+    public:
+        // At most maxTokens revoked tokens and maxUsers Basic logouts are
+        // kept. When the token list is full, expired entries go first, then
+        // the one that expires soonest (it is the least useful to whoever
+        // holds a copy), and evicted() counts it. A Basic logout is kept for
+        // basicHold seconds, long enough for every websocket to see it.
+        LogoutRegistry(size_t maxTokens, size_t maxUsers, long long basicHold);
+
+        // Refuses tokenId until "until" (Unix time). Returns false, and
+        // changes nothing, for an empty id or a time already past.
+        bool revokeToken(const std::string &tokenId, long long until, long long now);
+        bool tokenRevoked(const std::string &tokenId, long long now);
+
+        // Ends the Basic sessions of user that were authenticated before
+        // this call.
+        void endBasicSessions(const std::string &user, long long now);
+
+        // The current generation. A websocket records it when it is
+        // authenticated and later asks ended() with it.
+        uint64_t generation();
+
+        // True when a websocket authenticated at generation "since" must
+        // close: its token (tokenId, may be "") is revoked, or basicUser
+        // (nullptr when not authenticated with Basic) has logged out since.
+        bool ended(const std::string &tokenId, const char *basicUser, uint64_t since, long long now);
+
+        size_t tokens();
+        size_t users();
+        size_t evicted();
+
+    private:
+        void prune(long long now);
+
+        struct BasicLogout {
+            uint64_t generation;
+            long long at;
+        };
+        std::mutex mutex;
+        size_t maxTokens, maxUsers;
+        long long basicHold;
+        uint64_t gen = 1;
+        size_t evictions = 0;
+        std::map<std::string, long long> revoked;    // token id -> refused until
+        std::map<std::string, BasicLogout> basic;    // user -> last logout
+    };
 
     // RFC 4648 section 5, without padding.
     std::string base64urlEncode(std::string_view data);
