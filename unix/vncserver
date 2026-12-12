@@ -3329,6 +3329,14 @@ sub  DefineConfigSettings {
     }),
     KasmVNC::ConfigSetting->new({
         configKey => KasmVNC::ConfigKey->new({
+          name => "windows.sso.mode",
+          validator => KasmVNC::EnumValidator->new({
+            allowedValues => [qw(none password)]
+          })
+        })
+    }),
+    KasmVNC::ConfigSetting->new({
+        configKey => KasmVNC::ConfigKey->new({
           name => "windows.output",
           validator => KasmVNC::PatternValidator->new({
             pattern => qr/^\d+$/,

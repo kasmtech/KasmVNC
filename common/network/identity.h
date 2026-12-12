@@ -64,6 +64,30 @@ void kasm_identity_forget(const char *user);
 #ifdef __cplusplus
 }
 
+#ifdef _WIN32
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace kasm::identity {
+    // A password Windows has just accepted (not a cached success). The
+    // Windows server uses it for single sign-on into the console (SsoBroker).
+    // The references are valid during the call only; the password is wiped
+    // afterwards, so a hook that needs it must copy and protect it.
+    struct OsLogin {
+        const std::wstring &user;            // SAM name, from the token's SID
+        const std::wstring &domain;          // its domain, or the computer for a local account
+        const std::wstring &password;
+        const std::vector<unsigned char> &sid;   // binary user SID
+        const kasm_jwt_identity &id;         // canonical name and permissions
+        const char *ip;                      // client address
+    };
+    // Installs the hook (empty removes it). Set it once at startup. It runs
+    // on the connection thread that checked the password and must not block.
+    void setOsLoginHook(std::function<void(const OsLogin &)> hook);
+}
+#endif
+
 namespace kasm::identity {
     // Reads IdentitySource and its parameters. Throws rdr::Exception for a
     // configuration that cannot be enforced (unknown source, no libpam, a

@@ -87,6 +87,7 @@ security.authentication.identity_source: {category: deferred, reason: "Web authe
 security.authentication.os.owners_group: {category: deferred, reason: "Web authentication; policies follow with the authentication policies above"}
 security.authentication.os.users_group: {category: deferred, reason: "Web authentication; policies follow with the authentication policies above"}
 security.authentication.os.viewers_group: {category: deferred, reason: "Web authentication; policies follow with the authentication policies above"}
+windows.sso.mode: {category: deferred, reason: "Single sign-on into the console; a policy (SsoMode) follows with the authentication policies above"}
 data_loss_prevention.visible_region.top: {category: deferred, reason: "DLP visible region"}
 data_loss_prevention.visible_region.left: {category: deferred, reason: "DLP visible region"}
 data_loss_prevention.visible_region.right: {category: deferred, reason: "DLP visible region"}

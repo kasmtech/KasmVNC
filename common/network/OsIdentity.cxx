@@ -350,23 +350,38 @@ namespace {
         return m;
     }
 
-    std::string accountOf(HANDLE token, const std::string &fallback) {
+    // The token's user: binary SID, SAM name and domain (the computer name
+    // for a local account). False if the SID cannot be read or named.
+    struct Account {
+        std::vector<unsigned char> sid;
+        std::wstring name, domain;
+    };
+    bool accountOf(HANDLE token, Account &a) {
         DWORD len = 0;
         GetTokenInformation(token, TokenUser, nullptr, 0, &len);
         std::vector<unsigned char> buf(len ? len : 1);
         if (!len || !GetTokenInformation(token, TokenUser, buf.data(), len, &len))
-            return fallback;
+            return false;
         const auto *tu = reinterpret_cast<const TOKEN_USER *>(buf.data());
         wchar_t name[256], dom[256];
         DWORD nl = 256, dl = 256;
         SID_NAME_USE use;
-        if (!LookupAccountSidW(nullptr, tu->User.Sid, name, &nl, dom, &dl, &use))
-            return fallback;
-        return narrow(dom) + "\\" + narrow(name);
+        if (!IsValidSid(tu->User.Sid) || !LookupAccountSidW(nullptr, tu->User.Sid, name, &nl, dom, &dl, &use))
+            return false;
+        a.sid.assign((unsigned char *) tu->User.Sid, (unsigned char *) tu->User.Sid + GetLengthSid(tu->User.Sid));
+        a.name = name;
+        a.domain = dom;
+        return true;
+    }
+
+    std::mutex hookMutex;
+    std::function<void(const OsLogin &)> &osLoginHook() {
+        static auto *hook = new std::function<void(const OsLogin &)>();
+        return *hook;
     }
 
     int checkOs(const std::string &user, const std::string &password, const std::string &,
-                const char *, kasm_jwt_identity &id, const char *&reason, bool &usedOtp) {
+                const char *ip, kasm_jwt_identity &id, const char *&reason, bool &usedOtp) {
         State &s = state();
         usedOtp = false;
         AccountName acct;
@@ -388,8 +403,8 @@ namespace {
                                      LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT,
                                      &token, nullptr, nullptr, nullptr, nullptr);
         const DWORD err = ok ? 0 : GetLastError();
-        wipeW(wpw);
         if (!ok) {
+            wipeW(wpw);
             switch (err) {
             case ERROR_PASSWORD_EXPIRED:
             case ERROR_PASSWORD_MUST_CHANGE: reason = "password expired"; break;
@@ -408,14 +423,27 @@ namespace {
         }
 
         const Membership m = membershipOf(token, s);
-        const std::string account = accountOf(token, user);
+        Account account;
+        const bool named = accountOf(token, account);
         CloseHandle(token);
 
         if (!permissionsFor(m, id)) {
+            wipeW(wpw);
             reason = "not a member of the owners, users or viewers group";
             return KASM_IDENTITY_DENIED;
         }
-        snprintf(id.user, sizeof(id.user), "%s", account.c_str());
+        snprintf(id.user, sizeof(id.user), "%s",
+                 named ? (narrow(account.domain.c_str()) + "\\" + narrow(account.name.c_str())).c_str()
+                       : user.c_str());
+
+        std::function<void(const OsLogin &)> hook;
+        {
+            std::lock_guard<std::mutex> lock(hookMutex);
+            hook = osLoginHook();
+        }
+        if (hook && named)
+            hook(OsLogin{account.name, account.domain, wpw, account.sid, id, ip ? ip : ""});
+        wipeW(wpw);
         return KASM_IDENTITY_OK;
     }
 
@@ -454,6 +482,13 @@ namespace kasm::identity {
         s.os = true;
         s.configured = true;
     }
+
+#ifdef _WIN32
+    void setOsLoginHook(std::function<void(const OsLogin &)> hook) {
+        std::lock_guard<std::mutex> lock(hookMutex);
+        osLoginHook() = std::move(hook);
+    }
+#endif
 
 } // namespace kasm::identity
 

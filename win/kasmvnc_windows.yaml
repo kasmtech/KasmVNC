@@ -51,3 +51,15 @@ windows:
     # for this long, e.g. after a crash. 1000-60000
     # (command line: -VirtualDisplayWatchdog).
     watchdog_ms: 5000
+
+  sso:
+    # Single sign-on into the Windows console after a web login
+    # (command line: -SsoMode).
+    #   none      The browser shows the Windows sign-in or lock screen.
+    #   password  The password Windows has just accepted for a web login
+    #             (security.authentication.identity_source: os) signs the
+    #             same account in on the console, or unlocks it, through the
+    #             KasmVNC credential provider. Needs require_ssl, and the
+    #             provider registered (kasmvncserver -InstallCredentialProvider).
+    #             Nothing happens while another account is signed in.
+    mode: none

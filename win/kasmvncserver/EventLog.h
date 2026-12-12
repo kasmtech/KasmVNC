@@ -62,6 +62,17 @@ namespace events {
   void inputDesktopChanged(const std::string& from, const std::string& to);  // 2022
   void sessionModeChanged(const char* from, const char* to);          // 2023
   void ctrlAltDelRequested(uint32_t policy, const char* result);      // 2030
+  // Single sign-on into the console (SsoBroker.h). scenario: logon, unlock.
+  void ssoTicketIssued(const std::string& address, const std::string& user,
+                       const char* scenario, uint32_t session);      // 2050
+  void ssoTicketDelivered(const std::string& address, const std::string& user,
+                          const char* scenario, uint32_t session);   // 2051
+  void ssoTicketExpired(const std::string& address, const std::string& user,
+                        const char* scenario, uint32_t session);     // 2052
+  void ssoRefused(const std::string& address, const std::string& user,
+                  const char* reason);                                // 2054
+  void ssoPipeClientRejected(const std::string& pipe, uint32_t pid,
+                             const char* reason);                     // 2055
   // 2000, 2001, 2010, 2011, 2012 and 2040 come from network/audit.h.
 
 }

@@ -223,6 +223,10 @@ server:
 #     gpu: ""
 #     # Monitors are removed if the server stops. -VirtualDisplayWatchdog.
 #     watchdog_ms: 5000
+#   sso:
+#     # Single sign-on into the console after a web login: none or password.
+#     # -SsoMode. password needs identity_source os and require_ssl.
+#     mode: none
 
 command_line:
   prompt: true

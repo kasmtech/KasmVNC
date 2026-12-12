@@ -271,3 +271,35 @@ void events::ctrlAltDelRequested(uint32_t policy, const char* result)
 {
   EventWriteKASMVNC_CTRL_ALT_DEL_REQUESTED(policy, field(result).c_str());
 }
+
+void events::ssoTicketIssued(const std::string& address, const std::string& user,
+                             const char* scenario, uint32_t session)
+{
+  std::wstring a = field(address.c_str()), u = field(user.c_str());
+  EventWriteKASMVNC_SSO_TICKET_ISSUED(orDash(a), orDash(u), field(scenario).c_str(), session);
+}
+
+void events::ssoTicketDelivered(const std::string& address, const std::string& user,
+                                const char* scenario, uint32_t session)
+{
+  std::wstring a = field(address.c_str()), u = field(user.c_str());
+  EventWriteKASMVNC_SSO_TICKET_DELIVERED(orDash(a), orDash(u), field(scenario).c_str(), session);
+}
+
+void events::ssoTicketExpired(const std::string& address, const std::string& user,
+                              const char* scenario, uint32_t session)
+{
+  std::wstring a = field(address.c_str()), u = field(user.c_str());
+  EventWriteKASMVNC_SSO_TICKET_EXPIRED(orDash(a), orDash(u), field(scenario).c_str(), session);
+}
+
+void events::ssoRefused(const std::string& address, const std::string& user, const char* reason)
+{
+  std::wstring a = field(address.c_str()), u = field(user.c_str());
+  EventWriteKASMVNC_SSO_REFUSED(orDash(a), orDash(u), field(reason).c_str());
+}
+
+void events::ssoPipeClientRejected(const std::string& pipe, uint32_t pid, const char* reason)
+{
+  EventWriteKASMVNC_SSO_PIPE_CLIENT_REJECTED(field(pipe.c_str()).c_str(), pid, field(reason).c_str());
+}

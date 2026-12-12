@@ -113,6 +113,11 @@ something else.
 | 2023 | Information | | Session mode changed | Previous, Current |
 | 2030 | Information | | Ctrl+Alt+Del requested by a client | SoftwareSASGeneration, Result |
 | 2040 | Warning | | Clipboard transfer blocked | Address, User, Direction, Reason, Bytes |
+| 2050 | Information | | Single sign-on ticket issued (`windows.sso.mode: password`) | Address, User, Scenario (`logon` or `unlock`), SessionId |
+| 2051 | Information | Audit Success | Single sign-on ticket handed to the KasmVNC credential provider in LogonUI | Address, User, Scenario, SessionId |
+| 2052 | Warning | | Single sign-on ticket expired unused (30 s) | Address, User, Scenario, SessionId |
+| 2054 | Warning | | Single sign-on not attempted | Address, User, Reason |
+| 2055 | Warning | Audit Failure | A process other than LogonUI connected to the single sign-on pipe | Pipe, ClientPid, Reason |
 
 Notes:
 
@@ -127,7 +132,16 @@ Notes:
   `token` (the token is refused until it expires and its connections close)
   or `basic connections` (the user's Basic-authenticated connections close;
   a Basic password cannot be revoked by the server).
-- 2000/2001 and 2010-2012 come from the worker, which runs in the console
+- 2051 means the credential provider received the ticket, not that Windows
+  accepted it: Windows records the logon itself in the Security log (4624
+  logon type 2 or 7, process `LogonUI.exe`; 4625 on failure) where audit
+  policy enables it. Correlate on time and account. 2054 Reasons: `view-only
+  login`, `another account is signed in on the console`, `this worker is not
+  on the console session`, and errors. No event is written when the console
+  already shows a desktop, because there is nothing to sign in to.
+- 2050-2055 never carry the password; the ticket is held encrypted in the
+  worker's memory (`CryptProtectMemory`) and wiped after one delivery or 30 s.
+- 2000/2001, 2010-2012 and 2050-2055 come from the worker, which runs in the console
   session. The service events (1000-1012, 1040, 2020, 2021, 2030) come from
   the service process. Both write to the same channels.
 - The interactive server (not the service) writes the same events when the

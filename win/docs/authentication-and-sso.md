@@ -775,8 +775,8 @@ security:
 
 windows:
   sso:
-    # off | password | managed_account | certificate (phase 5)
-    mode: off
+    # none | password (implemented) | managed_account | certificate (phase 5)
+    mode: none
     unlock: true              # also unlock a locked session that belongs to the same account
     other_user_signed_in: deny # deny | view_only
     on_disconnect: lock       # lock | logoff | none   (after the last writer leaves)
@@ -830,7 +830,7 @@ every non-streaming policy:
 | SessionIdleTimeout | REG_DWORD | `…session.idle_timeout_seconds` | 60-86400 |
 | SessionMaxLifetime | REG_DWORD | `…session.max_lifetime_seconds` | 300-604800 |
 | WindowsOwnerGroups / WindowsUserGroups / WindowsViewerGroups | REG_MULTI_SZ | `…windows.*_groups` | names or SIDs |
-| SsoMode | REG_SZ | `windows.sso.mode` | `off`, `password`, `managed_account`, `certificate` |
+| SsoMode | REG_SZ | `windows.sso.mode` | `none`, `password`, `managed_account`, `certificate` |
 | SsoUnlock | REG_DWORD | `windows.sso.unlock` | 0/1 |
 | SsoOtherUserSignedIn | REG_SZ | `windows.sso.other_user_signed_in` | `deny`, `view_only` |
 | SsoOnDisconnect | REG_SZ | `windows.sso.on_disconnect` | `lock`, `logoff`, `none` |
@@ -882,6 +882,9 @@ comes from**.
 - MSA and domain accounts are never in scope.
 
 ### 6.3 Recommended architecture
+
+> **As built (section 11.1):** the worker, not the service, hosts the SSO pipe
+> to the credential provider. The diagram below is the original design.
 
 ```
 browser ──TLS── worker (SYSTEM, no privileges, console session)
@@ -1078,12 +1081,12 @@ secret is logged (4.5, 6.4).
 | 2012 | Operational | Info | Audit Success | Web logout (**implemented**, 4.3). With the session layer, it may become "Web session ended" | Implemented: Address, User, Ended (`token`, `basic connections`). Proposed: SessionHash, Reason (`logout`, `idle`, `max_lifetime`, `revoked`, `worker_restart`) |
 | 2013 | Operational | Warning | Audit Failure | Account throttled by KasmVNC | User, Address, Failures, WindowSeconds |
 | 2014 | Operational | Info | | Sessions revoked through the API | Actor, Selector, Count |
-| 2050 | Operational | Info | | SSO requested | User, WindowsAccountSid, Mode, Scenario (`logon` / `unlock`) |
-| 2051 | Operational | Info | Audit Success | SSO succeeded | User, WindowsAccountSid, SessionId, Scenario |
-| 2052 | Operational | Warning | Audit Failure | SSO failed | User, WindowsAccountSid, Scenario, NtStatus, SubStatus |
+| 2050 | Operational | Info | | SSO ticket issued (**implemented**) | Address, User, Scenario (`logon` / `unlock`), SessionId |
+| 2051 | Operational | Info | Audit Success | SSO ticket handed to the credential provider (**implemented**; Windows itself records whether the logon succeeded, 4624/4625) | Address, User, Scenario, SessionId |
+| 2052 | Operational | Warning | | SSO ticket expired unused (**implemented**). The planned "SSO failed" with NtStatus needs a provider-to-worker report, not built | Address, User, Scenario, SessionId |
 | 2053 | Operational | Info | | Post-disconnect action | WindowsAccountSid, SessionId, Action (`lock` / `logoff`) |
-| 2054 | Operational | Warning | | SSO refused: another user signed in, or no mapping | User, Reason |
-| 2055 | Operational | Warning | Audit Failure | Pipe client rejected | Pipe, ClientPid, ClientImage, Reason |
+| 2054 | Operational | Warning | | SSO not attempted: another account signed in, view-only login, errors (**implemented**) | Address, User, Reason |
+| 2055 | Operational | Warning | Audit Failure | Pipe client rejected (**implemented**) | Pipe, ClientPid, Reason |
 | 2056 | Operational | Info | Audit Success | Managed account password rotated | WindowsAccountSid |
 | 1050 | Admin | Error | | SSO configured but credential provider missing or wrong version | Expected, Found |
 | 1051 | Admin | Warning | | JWKS fetch failed (last good keys kept) | Url, Message, KeysAge |
@@ -1198,13 +1201,77 @@ recover over SSH (sshd is a separate service) or in Safe Mode (inbox providers
 only; not tested). A restore point from 01:52 the same day exists. No new one
 was created, because Windows allows only one per 24 hours.
 
+### 11.1 Production SSO, first part (implemented 2026-12-12)
+
+**Status:** implemented on `claude/win-auth-sso`, `windows.sso.mode: password`
+only. `unlock`, `other_user_signed_in`, `on_disconnect` and
+`managed_account` are not built yet; the values below are fixed behaviour.
+
+- **Configuration.** `windows.sso.mode` is `none` (default) or `password`
+  (`-SsoMode`). The disabled value is `none`, not `off`: YAML 1.1 reads `off`
+  as a boolean. `password` requires `identity_source: os` and
+  `network.ssl.require_ssl: true`; otherwise the worker stops with event 1002.
+  The key is Windows-only (`windowsOnlyOptions()`); Group Policy is
+  `deferred` in `policy-coverage.yaml`.
+- **Where the pipe lives (differs from section 6.3).** The worker
+  (`kasmvncserver -ServiceWorker`, SYSTEM with privileges removed, in the
+  console session) hosts `\.\pipe\KasmVNC.sso.<session id>`, not the
+  service. The worker is the process that just checked the password, so the
+  password never crosses a process boundary before the ticket. The pipe exists
+  only while a ticket waits (30 s): DACL `D:P(A;;GA;;;SY)`,
+  `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`. The ticket is
+  held with `CryptProtectMemory(SAME_PROCESS)`, delivered once and wiped.
+- **Trigger.** `OsIdentity` calls a Windows-only hook after a fresh,
+  successful `LogonUserExW` check (not a cached one), before it wipes the
+  password. The hook decides the scenario from the console session:
+  no user signed in → `logon`; the same SID, locked → `unlock`; another
+  account → refused (2054); a view-only login → refused (2054); the input
+  desktop is not Winlogon → nothing.
+- **Mutual checks.** The worker accepts only `System32\LogonUI.exe` running as
+  SYSTEM in the same session (else 2055). The provider accepts only
+  `kasmvncserver.exe` from its own folder, running as SYSTEM in the same
+  session. The provider polls once a second while LogonUI shows it.
+- **Provider.** `KasmVNCCredentialProvider.dll`, CLSID
+  `{561449E1-928A-4C0A-8C97-EB63773BE1B4}`, static CRT. Register with
+  `kasmvncserver.exe -InstallCredentialProvider`, remove with
+  `-UninstallCredentialProvider` (deletes the provider key first). Log:
+  `%ProgramData%\KasmVNC\logs\credential-provider.log`. Kill switch: create
+  `%ProgramData%\KasmVNC\credential-provider-disable`.
+- **Events implemented:** 2050, 2051, 2052, 2054, 2055 (section 7). Event
+  1050 is not: a missing provider registration logs a warning only.
+
+**Laptop result (windows-dev-002, `kasmid-user`, 04:11).** A browser login
+issued the ticket (2050); LogonUI collected it (2051); the provider reported
+status 0 and the console reconnected to the user's existing disconnected
+session. Unit tests: C++ 281/0 (plain and sanitizers), frontend 254/0.
+
+**Findings.**
+
+1. **LogonUI loads providers only when a sign-in screen starts.** A sign-in
+   screen that was already showing when the provider was registered never
+   collects the ticket (the first attempt expired, 2052). Registering needs a
+   new sign-in screen: switch user, sign out or reboot. The install message
+   says so.
+2. **The virtual display wedges after an SSO reconnect.** The new worker
+   resizes its virtual monitor at startup; the driver does that as remove and
+   re-add. That lands about 0.5 s into Windows' session reconnect. Windows
+   commits `1 path, 0 active` and never commits a mode again, for any session,
+   until a reboot. The desktop then runs very slowly through the GDI fallback.
+   Not fixed yet; see the driver notes.
+
+**Still to test:** unlock, another user signed in, expired password, a domain
+member, and the fix for finding 2.
+
+**Undo.** `kasmvncserver.exe -UninstallCredentialProvider`, then set
+`windows.sso.mode: none` (or remove the key) and restart the service.
+
 ## 12. Phased plan
 
 | Phase | Scope | Exit criteria |
 |---|---|---|
 | 0 | **Done:** POST-only account endpoints. Dropped: Origin check (implementer's proxy). Kept: `GET` for `clear_clipboard`/`send_full_frame`. Open: `trusted_proxies` | Unit tests (done); the Linux spec suite; Workspaces compatibility confirmed |
 | 1 | **Done (first part):** `jwt` with key file and JWKS URL, both workflows (issuer token; KasmVNC login and issuing), token permissions to RFB, Linux parity. **Later:** Workspaces claim profile, session layer if needed, events 2010–2014 / 1051–1052, policies | Unit tests for every validation rule (done: alg confusion, `none`, `crit`, expiry, skew, issuer binding, audience, subject, permissions, JWKS parsing, handshake and login); Windows build in CI; a Workspaces-style test issuer in the functional tests |
-| 2 | `windows` method, login page, groups, throttle; the credential provider with SSO `password` (logon + unlock), pipes, events 2050–2055, 1050; MSI pieces | The PoC passed (done, section 11); laptop tests for logon, unlock, other user, disconnect lock, expired password; a domain lab test before release |
+| 2 | `windows` method, login page, groups, throttle; the credential provider with SSO `password` (logon + unlock), pipes, events 2050–2055, 1050; MSI pieces. **Done (first part):** SSO `password` with logon, events 2050-2052, 2054, 2055 (section 11.1) | The PoC passed (done, section 11); laptop tests for logon (done), unlock, other user, disconnect lock, expired password; a domain lab test before release |
 | 3 | `managed_account`; `oidc` | An Entra or Keycloak test tenant |
 | 4 | WebAuthn second factor | Required for owners when enabled |
 | 5 | `certificate` SSO (enrollment component, KSP or virtual smart card) | Domain lab with AD CS; review against the True SSO / FAS designs |

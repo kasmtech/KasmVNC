@@ -1,0 +1,52 @@
+/* Copyright (C) 2026 Kasm Technologies Corp
+ *
+ * This is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ */
+
+// SsoBroker - single sign-on from a web login into the Windows console
+// (SsoMode password, YAML windows.sso.mode).
+//
+// When Windows accepts a web login's password (IdentitySource os) and the
+// console shows the sign-in screen, or the same account's lock screen, the
+// worker holds that password for kasmsso::kTicketLifetimeMs, encrypted in
+// memory, and offers it once on \\.\pipe\KasmVNC.sso.<session> to the
+// KasmVNC credential provider in LogonUI, which signs the account in or
+// unlocks it. Protocol and trust checks: win/credprov/SsoProtocol.h.
+//
+// Nothing is offered when another account is signed in on the console, for
+// a view-only login, or when the console already shows a user's desktop.
+// The password is never stored on disk or logged. Events 2050-2055.
+
+#ifndef KASMWIN_SSOBROKER_H
+#define KASMWIN_SSOBROKER_H
+
+#include <string>
+
+namespace kasmwin {
+namespace sso {
+
+  // Reads SsoMode. Only the service worker issues tickets (the provider
+  // trusts only a SYSTEM server); elsewhere password mode is logged and
+  // ignored. Returns false with error for a configuration that cannot be
+  // honoured (unknown mode, password mode without IdentitySource os or
+  // without required TLS).
+  bool configure(bool serviceWorker, bool tlsRequired, std::string& error);
+
+  // Drops any waiting ticket and stops the pipe. Call before exit.
+  void shutdown();
+
+  // -InstallCredentialProvider / -UninstallCredentialProvider (elevated):
+  // registers KasmVNCCredentialProvider.dll from the executable's folder
+  // with COM and as a credential provider, or removes both registrations
+  // (the provider key first, so LogonUI stops loading it). Return an exit
+  // code and print what they did.
+  int installProvider();
+  int uninstallProvider();
+
+}
+}
+
+#endif

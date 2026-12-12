@@ -1,0 +1,555 @@
+/* Copyright (C) 2026 Kasm Technologies Corp
+ *
+ * This is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ */
+
+#include "SsoBroker.h"
+
+#include <windows.h>
+#include <dpapi.h>
+#include <sddl.h>
+#include <wtsapi32.h>
+
+#include <stdio.h>
+
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <network/identity.h>
+#include <rfb/Configuration.h>
+#include <rfb/LogWriter.h>
+#include <rfb/ServerCore.h>
+
+#include "EventLog.h"
+#include "InputDesktop.h"
+#include "SsoProtocol.h"
+
+using namespace kasmwin;
+
+static rfb::LogWriter vlog("SSO");
+
+static rfb::StringParameter ssoMode("SsoMode",
+  "Single sign-on into the Windows console after a web login: none, or "
+  "password (the password Windows just accepted for the web login signs "
+  "the same account in, or unlocks it, through the KasmVNC credential "
+  "provider; needs IdentitySource os and sslOnly)",
+  "none");
+
+namespace {
+
+  struct Ticket {
+    std::vector<BYTE> blob;     // the protocol message, CryptProtectMemory'd
+    DWORD length = 0;           // message bytes within blob
+    ULONGLONG expires = 0;      // GetTickCount64
+    std::string address, user;
+    const char* scenario = "";
+    DWORD session = 0;
+  };
+
+  struct State {
+    std::mutex mutex;
+    std::optional<Ticket> ticket;
+    HANDLE wake = nullptr;      // auto-reset: a new ticket, or stop
+    bool running = false;       // the pipe thread owns the pipe
+    bool stopping = false;
+    std::thread thread;
+  };
+
+  State& state()
+  {
+    static State* s = new State();
+    return *s;
+  }
+
+  void wipe(std::vector<BYTE>& v)
+  {
+    if (!v.empty())
+      SecureZeroMemory(v.data(), v.size());
+    v.clear();
+  }
+
+  void append(std::vector<BYTE>& msg, const std::wstring& s)
+  {
+    const UINT32 chars = (UINT32)s.size();
+    const BYTE* c = (const BYTE*)&chars;
+    msg.insert(msg.end(), c, c + sizeof(chars));
+    const BYTE* p = (const BYTE*)s.data();
+    msg.insert(msg.end(), p, p + chars * sizeof(wchar_t));
+  }
+
+  std::string narrow(const std::wstring& w)
+  {
+    if (w.empty())
+      return std::string();
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    std::string s(n > 0 ? n : 0, '\0');
+    if (n > 0)
+      WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), &s[0], n, nullptr, nullptr);
+    return s;
+  }
+
+  bool waitIo(HANDLE h, OVERLAPPED* ov, BOOL ok, DWORD timeoutMs, DWORD* done)
+  {
+    if (!ok && GetLastError() != ERROR_IO_PENDING)
+      return false;
+    if (WaitForSingleObject(ov->hEvent, timeoutMs) != WAIT_OBJECT_0) {
+      CancelIoEx(h, ov);
+      GetOverlappedResult(h, ov, done, TRUE);
+      return false;
+    }
+    return GetOverlappedResult(h, ov, done, FALSE) != FALSE;
+  }
+
+  // The client must be System32\LogonUI.exe, running as SYSTEM in this
+  // worker's session. Returns the refusal reason, or nullptr if trusted.
+  const char* checkClient(HANDLE pipe, DWORD session, ULONG& pid)
+  {
+    ULONG clientSession = 0;
+    if (!GetNamedPipeClientProcessId(pipe, &pid) || !GetNamedPipeClientSessionId(pipe, &clientSession))
+      return "the client process cannot be identified";
+    if (clientSession != session)
+      return "the client runs in another session";
+
+    if (!ImpersonateNamedPipeClient(pipe))
+      return "the client token cannot be read";
+    HANDLE tok = nullptr;
+    const BOOL opened = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &tok);
+    RevertToSelf();
+    if (!opened)
+      return "the client token cannot be read";
+    BYTE buf[256];
+    DWORD got = 0;
+    const bool system = GetTokenInformation(tok, TokenUser, buf, sizeof(buf), &got) &&
+                        IsWellKnownSid(((TOKEN_USER*)buf)->User.Sid, WinLocalSystemSid);
+    CloseHandle(tok);
+    if (!system)
+      return "the client is not SYSTEM";
+
+    wchar_t expected[MAX_PATH];
+    const UINT n = GetSystemDirectoryW(expected, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH - 16)
+      return "the system directory is unknown";
+    wcscat_s(expected, L"\\LogonUI.exe");
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc)
+      return "the client process cannot be opened";
+    wchar_t image[MAX_PATH];
+    DWORD len = MAX_PATH;
+    const bool logonUi = QueryFullProcessImageNameW(proc, 0, image, &len) && _wcsicmp(image, expected) == 0;
+    CloseHandle(proc);
+    return logonUi ? nullptr : "the client is not System32\\LogonUI.exe";
+  }
+
+  // One connected client: check it, then hand over the ticket once.
+  void serveClient(HANDLE pipe, OVERLAPPED& ov, const std::wstring& pipeName, DWORD session)
+  {
+    DWORD n = 0;
+    BYTE hello[16] = {};
+    ResetEvent(ov.hEvent);
+    if (!waitIo(pipe, &ov, ReadFile(pipe, hello, sizeof(hello), nullptr, &ov), kasmsso::kIoTimeoutMs, &n) ||
+        n != kasmsso::kMagicLen || memcmp(hello, kasmsso::kHello, kasmsso::kMagicLen) != 0) {
+      vlog.info("A client of %s sent no valid hello", narrow(pipeName).c_str());
+      return;
+    }
+    ULONG pid = 0;
+    if (const char* why = checkClient(pipe, session, pid)) {
+      vlog.error("Refused process %lu on %s: %s", pid, narrow(pipeName).c_str(), why);
+      events::ssoPipeClientRejected(narrow(pipeName), pid, why);
+      return;
+    }
+
+    std::optional<Ticket> t;
+    {
+      State& s = state();
+      std::lock_guard<std::mutex> lock(s.mutex);
+      if (s.ticket && GetTickCount64() < s.ticket->expires)
+        t = std::move(s.ticket);
+      s.ticket.reset();
+    }
+    if (!t)
+      return;
+    if (!CryptUnprotectMemory(t->blob.data(), (DWORD)t->blob.size(), CRYPTPROTECTMEMORY_SAME_PROCESS)) {
+      vlog.error("Cannot decrypt the single sign-on ticket (error %lu)", GetLastError());
+      wipe(t->blob);
+      return;
+    }
+    ResetEvent(ov.hEvent);
+    const bool sent = waitIo(pipe, &ov, WriteFile(pipe, t->blob.data(), t->length, nullptr, &ov),
+                             kasmsso::kIoTimeoutMs, &n) && n == t->length;
+    wipe(t->blob);
+    if (!sent) {
+      vlog.error("Sending the single sign-on ticket to LogonUI (process %lu) failed", pid);
+      return;
+    }
+    // Let the provider read before the pipe is disconnected.
+    BYTE tail[4];
+    ResetEvent(ov.hEvent);
+    waitIo(pipe, &ov, ReadFile(pipe, tail, sizeof(tail), nullptr, &ov), kasmsso::kIoTimeoutMs, &n);
+    vlog.info("Single sign-on ticket for %s (%s) handed to LogonUI (process %lu)",
+              t->user.c_str(), t->scenario, pid);
+    events::ssoTicketDelivered(t->address, t->user, t->scenario, t->session);
+  }
+
+  // The pipe exists only while a ticket waits: the provider polls for it.
+  void servePipe()
+  {
+    State& s = state();
+    DWORD session = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &session);
+    const std::wstring pipeName = kasmsso::kPipePrefix + std::to_wstring(session);
+
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    HANDLE pipe = INVALID_HANDLE_VALUE;
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(kasmsso::kPipeSddl, SDDL_REVISION_1, &sd, nullptr)) {
+      SECURITY_ATTRIBUTES sa = { sizeof(sa), sd, FALSE };
+      // First instance: nobody else may have created this name before us.
+      pipe = CreateNamedPipeW(pipeName.c_str(),
+                              PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                              PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                              1, kasmsso::kMaxMessage, kasmsso::kMaxMessage, 0, &sa);
+      LocalFree(sd);
+    }
+    if (pipe == INVALID_HANDLE_VALUE) {
+      vlog.error("Cannot create %s (error %lu); no single sign-on", narrow(pipeName).c_str(), GetLastError());
+      std::lock_guard<std::mutex> lock(s.mutex);
+      if (s.ticket)
+        wipe(s.ticket->blob);
+      s.ticket.reset();
+      s.running = false;
+      return;
+    }
+
+    OVERLAPPED ov = {};
+    ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    bool pending = false;
+    for (;;) {
+      ULONGLONG remain = 0;
+      {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        const ULONGLONG now = GetTickCount64();
+        if (s.ticket && !s.stopping && now >= s.ticket->expires) {
+          vlog.info("Single sign-on ticket for %s expired unused", s.ticket->user.c_str());
+          events::ssoTicketExpired(s.ticket->address, s.ticket->user, s.ticket->scenario, s.ticket->session);
+          wipe(s.ticket->blob);
+          s.ticket.reset();
+        }
+        if (s.stopping || !s.ticket) {
+          if (s.ticket)
+            wipe(s.ticket->blob);
+          s.ticket.reset();
+          s.running = false;   // a new offer joins this thread and starts another
+          break;
+        }
+        remain = s.ticket->expires - now;
+      }
+      if (!pending) {
+        ResetEvent(ov.hEvent);
+        if (ConnectNamedPipe(pipe, &ov) || GetLastError() == ERROR_PIPE_CONNECTED)
+          SetEvent(ov.hEvent);
+        else if (GetLastError() != ERROR_IO_PENDING) {
+          vlog.error("Waiting on %s failed (error %lu)", narrow(pipeName).c_str(), GetLastError());
+          std::lock_guard<std::mutex> lock(s.mutex);
+          if (s.ticket)
+            wipe(s.ticket->blob);
+          s.ticket.reset();
+          s.running = false;
+          break;
+        }
+        pending = true;
+      }
+      HANDLE handles[2] = { ov.hEvent, s.wake };
+      const DWORD w = WaitForMultipleObjects(2, handles, FALSE, (DWORD)remain);
+      if (w != WAIT_OBJECT_0)
+        continue;   // a new ticket, stop, or expiry: decided at the top
+      pending = false;
+      DWORD n = 0;
+      if (GetOverlappedResult(pipe, &ov, &n, FALSE) || GetLastError() == ERROR_PIPE_CONNECTED)
+        serveClient(pipe, ov, pipeName, session);
+      DisconnectNamedPipe(pipe);
+    }
+    if (pending) {
+      DWORD n = 0;
+      CancelIoEx(pipe, &ov);
+      GetOverlappedResult(pipe, &ov, &n, TRUE);
+    }
+    CloseHandle(ov.hEvent);
+    CloseHandle(pipe);
+  }
+
+  std::string inputDesktopName()
+  {
+    HDESK desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (!desk)
+      return std::string();
+    const std::string name = desktopName(desk);
+    CloseDesktop(desk);
+    return name;
+  }
+
+  bool sameAccount(const std::wstring& domain, const std::wstring& user, const std::vector<unsigned char>& sid)
+  {
+    const std::wstring full = domain.empty() ? user : domain + L"\\" + user;
+    BYTE buf[SECURITY_MAX_SID_SIZE];
+    DWORD sidLen = sizeof(buf), domLen = 0;
+    SID_NAME_USE use;
+    LookupAccountNameW(nullptr, full.c_str(), buf, &sidLen, nullptr, &domLen, &use);
+    std::wstring dom(domLen ? domLen : 1, L'\0');
+    sidLen = sizeof(buf);
+    if (!LookupAccountNameW(nullptr, full.c_str(), buf, &sidLen, &dom[0], &domLen, &use))
+      return false;
+    return !sid.empty() && EqualSid((PSID)buf, (PSID)sid.data());
+  }
+
+  // Runs on the connection thread that just checked the password.
+  void onLogin(const kasm::identity::OsLogin& login)
+  {
+    const std::string user = login.id.user, address = login.ip;
+    if (!login.id.write) {
+      events::ssoRefused(address, user, "view-only login");
+      return;
+    }
+    DWORD session = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &session);
+    if (WTSGetActiveConsoleSessionId() != session) {
+      events::ssoRefused(address, user, "this worker is not on the console session");
+      return;
+    }
+    // Default: someone's desktop is already showing. Nothing to sign in to.
+    const std::string desk = inputDesktopName();
+    if (_stricmp(desk.c_str(), "Winlogon") != 0) {
+      vlog.debug("No single sign-on for %s: the input desktop is %s", user.c_str(),
+                 desk.empty() ? "unknown" : desk.c_str());
+      return;
+    }
+
+    const char* scenario = nullptr;
+    WTSINFOEXW* info = nullptr;
+    DWORD bytes = 0;
+    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session, WTSSessionInfoEx,
+                                     (LPWSTR*)&info, &bytes) || !info || info->Level != 1) {
+      if (info)
+        WTSFreeMemory(info);
+      events::ssoRefused(address, user, "the console session cannot be queried");
+      return;
+    }
+    const WTSINFOEX_LEVEL1_W& l1 = info->Data.WTSInfoExLevel1;
+    const std::wstring consoleUser = l1.UserName, consoleDomain = l1.DomainName;
+    const LONG flags = l1.SessionFlags;
+    WTSFreeMemory(info);
+    if (consoleUser.empty()) {
+      scenario = "logon";
+    } else if (!sameAccount(consoleDomain, consoleUser, login.sid)) {
+      vlog.info("No single sign-on for %s: %s is signed in on the console", user.c_str(),
+                narrow(consoleDomain + L"\\" + consoleUser).c_str());
+      events::ssoRefused(address, user, "another account is signed in on the console");
+      return;
+    } else if (flags == WTS_SESSIONSTATE_LOCK) {
+      scenario = "unlock";
+    } else {
+      // The account's session is unlocked but on Winlogon: a UAC prompt or
+      // the Ctrl+Alt+Del screen. Not a sign-in.
+      vlog.debug("No single sign-on for %s: session not locked", user.c_str());
+      return;
+    }
+
+    if (login.user.size() > kasmsso::kMaxFieldChars || login.domain.size() > kasmsso::kMaxFieldChars ||
+        login.password.empty() || login.password.size() > kasmsso::kMaxFieldChars) {
+      events::ssoRefused(address, user, "user name, domain or password too long for the ticket");
+      return;
+    }
+
+    Ticket t;
+    t.blob.assign(kasmsso::kTicketMagic, kasmsso::kTicketMagic + kasmsso::kMagicLen);
+    append(t.blob, login.user);
+    append(t.blob, login.domain);
+    append(t.blob, login.password);
+    t.length = (DWORD)t.blob.size();
+    t.blob.resize((t.length + CRYPTPROTECTMEMORY_BLOCK_SIZE - 1) / CRYPTPROTECTMEMORY_BLOCK_SIZE *
+                  CRYPTPROTECTMEMORY_BLOCK_SIZE, 0);
+    if (!CryptProtectMemory(t.blob.data(), (DWORD)t.blob.size(), CRYPTPROTECTMEMORY_SAME_PROCESS)) {
+      wipe(t.blob);
+      vlog.error("Cannot protect the single sign-on ticket (error %lu)", GetLastError());
+      events::ssoRefused(address, user, "the ticket cannot be protected in memory");
+      return;
+    }
+    t.expires = GetTickCount64() + kasmsso::kTicketLifetimeMs;
+    t.address = address;
+    t.user = user;
+    t.scenario = scenario;
+    t.session = session;
+
+    State& s = state();
+    std::unique_lock<std::mutex> lock(s.mutex);
+    if (s.stopping) {
+      wipe(t.blob);
+      return;
+    }
+    if (s.ticket)
+      wipe(s.ticket->blob);   // the latest login wins
+    s.ticket = std::move(t);
+    if (!s.running) {
+      std::thread old = std::move(s.thread);
+      s.running = true;
+      lock.unlock();
+      if (old.joinable())
+        old.join();           // it has stopped using the pipe name
+      lock.lock();
+      s.thread = std::thread(servePipe);
+    } else {
+      SetEvent(s.wake);
+    }
+    lock.unlock();
+    vlog.info("Single sign-on ticket for %s (%s, session %lu) waiting for LogonUI", user.c_str(), scenario,
+              session);
+    events::ssoTicketIssued(address, user, scenario, session);
+  }
+
+  const std::wstring providerKey =
+    std::wstring(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Authentication\\Credential Providers\\") +
+    kasmsso::kProviderClsid;
+  const std::wstring clsidKey = std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + kasmsso::kProviderClsid;
+
+  bool providerRegistered()
+  {
+    HKEY h = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, providerKey.c_str(), 0, KEY_READ, &h) != ERROR_SUCCESS)
+      return false;
+    RegCloseKey(h);
+    return true;
+  }
+
+  LSTATUS setString(const std::wstring& key, const wchar_t* name, const std::wstring& value)
+  {
+    HKEY h = nullptr;
+    LSTATUS rc = RegCreateKeyExW(HKEY_LOCAL_MACHINE, key.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &h,
+                                 nullptr);
+    if (rc != ERROR_SUCCESS)
+      return rc;
+    rc = RegSetValueExW(h, name, 0, REG_SZ, (const BYTE*)value.c_str(),
+                        (DWORD)((value.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(h);
+    return rc;
+  }
+
+  std::wstring providerDllPath()
+  {
+    wchar_t exe[MAX_PATH];
+    const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH)
+      return std::wstring();
+    std::wstring dir(exe, n);
+    const size_t slash = dir.find_last_of(L'\\');
+    if (slash == std::wstring::npos)
+      return std::wstring();
+    return dir.substr(0, slash + 1) + kasmsso::kProviderDll;
+  }
+
+} // namespace
+
+bool sso::configure(bool serviceWorker, bool tlsRequired, std::string& error)
+{
+  const std::string mode = (const char*)ssoMode;
+  if (mode == "none")
+    return true;
+  if (mode != "password") {
+    error = "SsoMode must be none or password, not '" + mode + "'";
+    return false;
+  }
+  if (std::string((const char*)rfb::Server::identitySource) != "os") {
+    error = "SsoMode password needs IdentitySource os: only a password Windows has accepted is passed on";
+    return false;
+  }
+  if (!tlsRequired) {
+    error = "SsoMode password needs sslOnly: Windows passwords must not travel without TLS";
+    return false;
+  }
+  if (!serviceWorker) {
+    vlog.info("SsoMode password works only under the KasmVNC service; ignored");
+    return true;
+  }
+  if (!providerRegistered())
+    vlog.error("SsoMode password: the KasmVNC credential provider is not registered "
+               "(kasmvncserver -InstallCredentialProvider); users get the normal Windows sign-in");
+
+  State& s = state();
+  s.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  if (!s.wake) {
+    error = "SsoMode password: cannot create an event";
+    return false;
+  }
+  kasm::identity::setOsLoginHook(onLogin);
+  vlog.info("Single sign-on: password (web logins sign the same Windows account in or unlock it)");
+  return true;
+}
+
+int sso::installProvider()
+{
+  const std::wstring dll = providerDllPath();
+  if (dll.empty() || GetFileAttributesW(dll.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    fprintf(stderr, "%s is missing next to kasmvncserver.exe\n", narrow(kasmsso::kProviderDll).c_str());
+    return 1;
+  }
+  // COM class first, then the provider list: LogonUI never sees a provider
+  // it cannot create.
+  LSTATUS rc = setString(clsidKey, nullptr, L"KasmVNC Credential Provider");
+  if (rc == ERROR_SUCCESS)
+    rc = setString(clsidKey + L"\\InprocServer32", nullptr, dll);
+  if (rc == ERROR_SUCCESS)
+    rc = setString(clsidKey + L"\\InprocServer32", L"ThreadingModel", L"Apartment");
+  if (rc == ERROR_SUCCESS)
+    rc = setString(providerKey, nullptr, L"KasmVNC");
+  if (rc != ERROR_SUCCESS) {
+    fprintf(stderr, "Registering the credential provider failed (error %ld)%s\n", (long)rc,
+            rc == ERROR_ACCESS_DENIED ? "; run from an elevated prompt" : "");
+    return 1;
+  }
+  fprintf(stderr, "Registered the KasmVNC credential provider (%s).\n"
+                  "It shows nothing on the sign-in screen until SsoMode is password and a web login "
+                  "hands it a ticket. A sign-in or lock screen that is already showing does not "
+                  "load it: it takes effect at the next one (switch user, sign out, or restart).\n",
+          narrow(dll).c_str());
+  return 0;
+}
+
+int sso::uninstallProvider()
+{
+  LSTATUS a = RegDeleteTreeW(HKEY_LOCAL_MACHINE, providerKey.c_str());
+  LSTATUS b = RegDeleteTreeW(HKEY_LOCAL_MACHINE, clsidKey.c_str());
+  bool ok = true;
+  for (LSTATUS rc : { a, b }) {
+    if (rc != ERROR_SUCCESS && rc != ERROR_FILE_NOT_FOUND) {
+      fprintf(stderr, "Removing the credential provider registration failed (error %ld)%s\n", (long)rc,
+              rc == ERROR_ACCESS_DENIED ? "; run from an elevated prompt" : "");
+      ok = false;
+    }
+  }
+  if (ok)
+    fprintf(stderr, "The KasmVNC credential provider is no longer registered. LogonUI may keep the DLL "
+                    "loaded until the sign-in screen restarts.\n");
+  return ok ? 0 : 1;
+}
+
+void sso::shutdown()
+{
+  State& s = state();
+  kasm::identity::setOsLoginHook(nullptr);
+  std::thread t;
+  {
+    std::lock_guard<std::mutex> lock(s.mutex);
+    s.stopping = true;
+    if (s.ticket)
+      wipe(s.ticket->blob);
+    s.ticket.reset();
+    if (s.wake)
+      SetEvent(s.wake);
+    t = std::move(s.thread);
+  }
+  if (t.joinable())
+    t.join();
+}

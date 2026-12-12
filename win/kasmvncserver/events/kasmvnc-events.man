@@ -60,6 +60,7 @@
           <task name="Session" value="8" message="$(string.task.session)"/>
           <task name="SecureAttention" value="9" message="$(string.task.sas)"/>
           <task name="Clipboard" value="10" message="$(string.task.clipboard)"/>
+          <task name="SingleSignOn" value="11" message="$(string.task.sso)"/>
         </tasks>
 
         <templates>
@@ -150,6 +151,22 @@
             <data name="Reason" inType="win:UnicodeString"/>
             <data name="Bytes" inType="win:UInt64"/>
           </template>
+          <template tid="T_Sso">
+            <data name="Address" inType="win:UnicodeString"/>
+            <data name="User" inType="win:UnicodeString"/>
+            <data name="Scenario" inType="win:UnicodeString"/>
+            <data name="SessionId" inType="win:UInt32"/>
+          </template>
+          <template tid="T_SsoRefused">
+            <data name="Address" inType="win:UnicodeString"/>
+            <data name="User" inType="win:UnicodeString"/>
+            <data name="Reason" inType="win:UnicodeString"/>
+          </template>
+          <template tid="T_PipeRejected">
+            <data name="Pipe" inType="win:UnicodeString"/>
+            <data name="ClientPid" inType="win:UInt32"/>
+            <data name="Reason" inType="win:UnicodeString"/>
+          </template>
         </templates>
 
         <events>
@@ -210,6 +227,16 @@
                  task="SecureAttention" template="T_Sas" message="$(string.e2030)"/>
           <event value="2040" symbol="KASMVNC_CLIPBOARD_BLOCKED" version="0" channel="Operational" level="win:Warning"
                  task="Clipboard" template="T_Clipboard" message="$(string.e2040)"/>
+          <event value="2050" symbol="KASMVNC_SSO_TICKET_ISSUED" version="0" channel="Operational" level="win:Informational"
+                 task="SingleSignOn" template="T_Sso" message="$(string.e2050)"/>
+          <event value="2051" symbol="KASMVNC_SSO_TICKET_DELIVERED" version="0" channel="Operational" level="win:Informational"
+                 task="SingleSignOn" keywords="win:AuditSuccess" template="T_Sso" message="$(string.e2051)"/>
+          <event value="2052" symbol="KASMVNC_SSO_TICKET_EXPIRED" version="0" channel="Operational" level="win:Warning"
+                 task="SingleSignOn" template="T_Sso" message="$(string.e2052)"/>
+          <event value="2054" symbol="KASMVNC_SSO_REFUSED" version="0" channel="Operational" level="win:Warning"
+                 task="SingleSignOn" template="T_SsoRefused" message="$(string.e2054)"/>
+          <event value="2055" symbol="KASMVNC_SSO_PIPE_CLIENT_REJECTED" version="0" channel="Operational" level="win:Warning"
+                 task="SingleSignOn" keywords="win:AuditFailure" template="T_PipeRejected" message="$(string.e2055)"/>
         </events>
       </provider>
     </events>
@@ -231,6 +258,7 @@
         <string id="task.session" value="Session"/>
         <string id="task.sas" value="Ctrl+Alt+Del"/>
         <string id="task.clipboard" value="Clipboard"/>
+        <string id="task.sso" value="Single sign-on"/>
 
         <string id="e1000" value="The KasmVNC service started in %1 session mode (build %2)."/>
         <string id="e1001" value="The KasmVNC service stopped."/>
@@ -260,6 +288,11 @@
         <string id="e2023" value="The KasmVNC session mode changed from %1 to %2."/>
         <string id="e2030" value="A browser client requested Ctrl+Alt+Del (SoftwareSASGeneration %1): %2."/>
         <string id="e2040" value="Clipboard transfer refused (data loss prevention).%n%nAddress: %1%nUser: %2%nDirection: %3%nReason: %4%nBytes: %5"/>
+        <string id="e2050" value="Single sign-on ticket issued: the KasmVNC credential provider may sign this Windows account in or unlock it on the console for the next 30 seconds.%n%nAddress: %1%nUser: %2%nScenario: %3%nConsole session: %4"/>
+        <string id="e2051" value="Single sign-on ticket handed to the KasmVNC credential provider in LogonUI. Windows records the logon itself (Security event 4624 or 4625).%n%nAddress: %1%nUser: %2%nScenario: %3%nConsole session: %4"/>
+        <string id="e2052" value="Single sign-on ticket expired unused: the credential provider did not collect it within 30 seconds.%n%nAddress: %1%nUser: %2%nScenario: %3%nConsole session: %4"/>
+        <string id="e2054" value="Single sign-on not attempted.%n%nAddress: %1%nUser: %2%nReason: %3"/>
+        <string id="e2055" value="A process that is not the Windows sign-in screen connected to the single sign-on pipe and was refused.%n%nPipe: %1%nClient process: %2%nReason: %3"/>
       </stringTable>
     </resources>
   </localization>

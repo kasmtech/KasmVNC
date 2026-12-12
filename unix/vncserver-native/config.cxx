@@ -24,7 +24,7 @@ namespace launcher {
 #include "timezone-links.inc"
     const std::set<std::string> &windowsOnlyOptions() {
         static const std::set<std::string> names{
-            "SessionMode", "Output", "VirtualDisplaySize", "VirtualDisplayGpu", "VirtualDisplayWatchdog"};
+            "SessionMode", "Output", "VirtualDisplaySize", "VirtualDisplayGpu", "VirtualDisplayWatchdog", "SsoMode"};
         return names;
     }
     namespace {

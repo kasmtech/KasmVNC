@@ -14,6 +14,7 @@ const std::vector<Option> &options() {
         {"VirtualDisplayGpu",              {{"windows.virtual_display.gpu", "ANY", "", "", {}}}                                            },
         {"VirtualDisplayWatchdog",
          {{"windows.virtual_display.watchdog_ms", "INT", "^[0-9]+$", "must be milliseconds (1000-60000)", {}}}                           },
+        {"SsoMode",                        {{"windows.sso.mode", "ANY", "", "", {"none", "password"}}}                                       },
         {"depth",                          {{"desktop.pixel_depth", "ANY", "", "", {"16", "24", "32"}}}                                    },
         {"noWebsocket",                    {{"network.protocol", "ANY", "", "", {"http", "vnc"}}}                                          },
         {"websocketPort",                  {{"network.websocket_port", "ANY", "^(auto|\\d+)$", "must be one a number or 'auto'", {}}}      },
