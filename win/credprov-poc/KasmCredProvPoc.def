@@ -1,0 +1,4 @@
+LIBRARY KasmCredProvPoc
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE

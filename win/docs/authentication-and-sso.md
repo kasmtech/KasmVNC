@@ -1063,51 +1063,66 @@ procedure in section 11 records this.
 - MSA password logon through `LogonUser` and through a CP serialization (the
   domain string Windows expects for an MSA).
 - Whether the lock screen of a Windows Hello session accepts a third-party
-  provider's unlock.
+  provider's unlock (the PoC used a password-only local account).
 - `LockWorkStation` from the SYSTEM worker in the user's session.
-- That the CP is loaded in `virtual_display` mode (it should be, because
-  LogonUI runs on the console session whatever the display; inference).
 - The three code weaknesses in 2.3 (not exploited, inferred from code).
 - Every product behaviour attributed to Omnissa, Citrix or Workspaces is
   taken from their public documentation and was not tested.
 
-## 11. Proof of concept (proposed, not run)
+## 11. Proof of concept (run 2026-12-12)
 
-The one unknown that blocks phase 2 is whether a KasmVNC credential provider
-can, on this hardware and Windows build, in `virtual_display` mode:
+The code is in [`win/credprov-poc/`](../credprov-poc/README.md). It is outside
+the CMake build and throw-away: no Event Log, no policy, no service
+integration. A one-shot `kasmsso-poc-server.exe` stands in for the KasmVNC
+service: run elevated over SSH, it reads user, domain and password from stdin
+and hands them once to the provider in LogonUI. The provider shows a tile only
+while a ticket is waiting.
 
-- be loaded by LogonUI;
-- connect to a SYSTEM pipe and pass the client checks;
-- auto-submit a logon from the sign-in screen;
-- auto-submit an unlock from the lock screen.
+Tested on windows-dev-002 (Windows 11 Home, workgroup, KasmVNC service in
+`virtual_display` mode) with the local test account `kasmid-user`. Your
+Windows Hello account was not used.
 
-The PoC would use a **throw-away local test account** with a random password
-that the PoC generates and never prints, so your real password is never
-involved. That is also the only workable choice on this laptop: its one real
-account is a Microsoft account that appears to be set to Windows Hello-only
-sign-in (section 4.4), so it has no password tile to automate.
+| Test | Result |
+|---|---|
+| LogonUI loads the statically linked provider from `C:\Program Files\KasmVNC\poc` | Pass |
+| Pipe trust checks. Server: client is SYSTEM, `System32\LogonUI.exe`, in the console session. Provider: server image path, elevated | Pass |
+| Sign-in from the sign-in screen (after disconnecting the console session) | Pass: about 1 s from the screen appearing to `STATUS_SUCCESS`; desktop started |
+| Unlock of a locked kasmid-user session | Pass: about 1 s |
+| Reconnect to a disconnected session from a fresh sign-in screen | Pass: Windows reattached the console to the existing session |
+| Wrong password in the ticket | `0xC000006D`, session stays locked, no retry loop |
+| Kill-switch file present | No ticket collected; works again once the file is removed |
+| Valid ticket on the **same** LogonUI after a failed attempt | **Fails**: `GetSerialization` is called but nothing is submitted (no 4624/4625) |
 
-It is a security-relevant change and **needs your approval first**. Steps on
-192.168.8.111:
+Findings for phase 2:
 
-1. `net user kasmsso-test <random> /add`, done by a script that generates and
-   holds the password in memory only, then passes it over the pipe.
-2. Copy `KasmVNCCredentialProviderPoC.dll` to `C:\Program Files\KasmVNC\poc\`.
-   Register its CLSID and the `Credential Providers\{CLSID}` key.
-3. Sign out, trigger a ticket, and watch the browser. Then lock and trigger an
-   unlock.
+1. **Windows 11 reports the lock screen as `CPUS_LOGON`**, not
+   `CPUS_UNLOCK_WORKSTATION`. `KerbInteractiveLogon` for the session's own
+   user unlocks it. The provider must not depend on the scenario to tell a
+   lock from a sign-in.
+2. **A failed submission blocks that LogonUI instance** until someone
+   dismisses the error. That is presumably the "password is incorrect" message;
+   it is inferred, because nobody was watching the screen. New tickets are
+   ignored meanwhile. Consequences:
+   - The service must verify the password first (`LogonUserExW`, which
+     `identity_source: os` already does) before issuing a ticket, so a bad
+     ticket can only come from a race such as a password change.
+   - The provider should report the failure to the service. The service
+     recovers by disconnecting the console session, which gives a fresh
+     LogonUI (verified above).
+3. **A bad ticket counts toward the account lockout threshold**, like a typed
+   password.
+4. **The provider loads in `virtual_display` mode**, as section 10 inferred.
+5. **One ticket per enumeration.** The provider drops a used credential and
+   goes back to zero tiles.
 
-Undo:
-
-1. Delete `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\{CLSID}`.
-2. Delete `HKLM\SOFTWARE\Classes\CLSID\{CLSID}`.
-3. Delete the `poc` folder.
-4. `net user kasmsso-test /delete`, then delete its profile folder.
-
-If LogonUI fails, boot to Safe Mode (by default it loads only inbox
-providers) and do step 1 (unverified for Safe Mode).
-
-Before any of that, take a system image, given the 12-11 boot failure.
+Undo (also in the README): run `uninstall-poc.ps1` elevated. It deletes the
+`Credential Providers\{E6EA68DB-366A-4B50-9935-AE133F53269A}` and
+`Classes\CLSID\{…}` keys and the `poc` folder. If LogonUI still holds the DLL,
+the folder is deleted at the next reboot. While the PoC is installed, the file
+`C:\ProgramData\KasmVNC\cp-poc-disable` disables it. If LogonUI ever fails,
+recover over SSH (sshd is a separate service) or in Safe Mode (inbox providers
+only; not tested). A restore point from 01:52 the same day exists. No new one
+was created, because Windows allows only one per 24 hours.
 
 ## 12. Phased plan
 
@@ -1115,7 +1130,7 @@ Before any of that, take a system image, given the 12-11 boot failure.
 |---|---|---|
 | 0 | **Done:** POST-only account endpoints. Dropped: Origin check (implementer's proxy). Kept: `GET` for `clear_clipboard`/`send_full_frame`. Open: `trusted_proxies` | Unit tests (done); the Linux spec suite; Workspaces compatibility confirmed |
 | 1 | **Done (first part):** `jwt` with key file and JWKS URL, both workflows (issuer token; KasmVNC login and issuing), token permissions to RFB, Linux parity. **Later:** Workspaces claim profile, session layer if needed, events 2010–2014 / 1051–1052, policies | Unit tests for every validation rule (done: alg confusion, `none`, `crit`, expiry, skew, issuer binding, audience, subject, permissions, JWKS parsing, handshake and login); Windows build in CI; a Workspaces-style test issuer in the functional tests |
-| 2 | `windows` method, login page, groups, throttle; the credential provider with SSO `password` (logon + unlock), pipes, events 2050–2055, 1050; MSI pieces | The PoC passed; laptop tests for logon, unlock, other user, disconnect lock, expired password; a domain lab test before release |
+| 2 | `windows` method, login page, groups, throttle; the credential provider with SSO `password` (logon + unlock), pipes, events 2050–2055, 1050; MSI pieces | The PoC passed (done, section 11); laptop tests for logon, unlock, other user, disconnect lock, expired password; a domain lab test before release |
 | 3 | `managed_account`; `oidc` | An Entra or Keycloak test tenant |
 | 4 | WebAuthn second factor | Required for owners when enabled |
 | 5 | `certificate` SSO (enrollment component, KSP or virtual smart card) | Domain lab with AD CS; review against the True SSO / FAS designs |
