@@ -1047,8 +1047,10 @@ the local user (inference from the session-change table).
   - The service announces a 128-bit nonce. The CP must echo it to fetch the
     credential.
   - The ticket expires after 30 s and is invalid after one fetch.
-  - The ticket is bound to the console session ID and to the input desktop
-    being `Winlogon`.
+  - The ticket is bound to the console session ID and is issued only when
+    that session has no user or is locked by the same account. Not to the
+    input desktop: Windows 11 shows the lock screen on the user's Default
+    desktop (found on the laptop, 2026-12-13).
 - The worker → service pipe uses the same rules: client image
   `kasmvncserver.exe`, the PID equals the worker PID the service started, and
   the session equals the console session.
@@ -1225,8 +1227,8 @@ only. `unlock`, `other_user_signed_in`, `on_disconnect` and
   successful `LogonUserExW` check (not a cached one), before it wipes the
   password. The hook decides the scenario from the console session:
   no user signed in → `logon`; the same SID, locked → `unlock`; another
-  account → refused (2054); a view-only login → refused (2054); the input
-  desktop is not Winlogon → nothing.
+  account → refused (2054); a view-only login → refused (2054); the
+  account's own unlocked session → nothing.
 - **Mutual checks.** The worker accepts only `System32\LogonUI.exe` running as
   SYSTEM in the same session (else 2055). The provider accepts only
   `kasmvncserver.exe` from its own folder, running as SYSTEM in the same
@@ -1261,8 +1263,13 @@ session. Unit tests: C++ 281/0 (plain and sanitizers), frontend 254/0.
    SetDisplayConfig when the layout already matches. Verified 2026-12-13:
    browser resize to 1764x1124, disconnect, SSO reconnect; the driver got a
    swap chain at once and the desktop was fast.
+3. **Windows 11 shows the lock screen on the user's Default desktop.** The
+   input desktop is Winlogon only while the password box is up, so the first
+   unlock attempt issued no ticket. The worker now decides from the session
+   state only. Verified 2026-12-13 02:12: locked `kasmid-user` session, web
+   login, 2050 and 2051 `unlock`, provider status 0, session unlocked.
 
-**Still to test:** unlock, another user signed in, expired password, a domain
+**Still to test:** another user signed in, expired password, a domain
 member.
 
 **Undo.** `kasmvncserver.exe -UninstallCredentialProvider`, then set

@@ -320,13 +320,9 @@ namespace {
       events::ssoRefused(address, user, "this worker is not on the console session");
       return;
     }
-    // Default: someone's desktop is already showing. Nothing to sign in to.
-    const std::string desk = inputDesktopName();
-    if (_stricmp(desk.c_str(), "Winlogon") != 0) {
-      vlog.debug("No single sign-on for %s: the input desktop is %s", user.c_str(),
-                 desk.empty() ? "unknown" : desk.c_str());
-      return;
-    }
+    // The session state decides, not the input desktop: Windows 11 shows
+    // the lock screen on the user's Default desktop and switches to
+    // Winlogon only while the password box is up.
 
     const char* scenario = nullptr;
     WTSINFOEXW* info = nullptr;
@@ -352,9 +348,11 @@ namespace {
     } else if (flags == WTS_SESSIONSTATE_LOCK) {
       scenario = "unlock";
     } else {
-      // The account's session is unlocked but on Winlogon: a UAC prompt or
-      // the Ctrl+Alt+Del screen. Not a sign-in.
-      vlog.debug("No single sign-on for %s: session not locked", user.c_str());
+      // The account's own session is unlocked (its desktop, a UAC prompt or
+      // the Ctrl+Alt+Del screen). Nothing to sign in to.
+      const std::string desk = inputDesktopName();
+      vlog.debug("No single sign-on for %s: session not locked (input desktop %s)", user.c_str(),
+                 desk.empty() ? "unknown" : desk.c_str());
       return;
     }
 
