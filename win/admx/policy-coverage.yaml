@@ -69,7 +69,8 @@ network.use_ipv4: {category: deferred, reason: "Network hardening"}
 network.use_ipv6: {category: deferred, reason: "Network hardening"}
 user_session.session_type: {category: deferred, reason: "Shared or exclusive sessions"}
 user_session.new_session_disconnects_existing_exclusive_session: {category: deferred, reason: "Session takeover control"}
-user_session.concurrent_connections_prompt: {category: deferred, reason: "Require approval for a second viewer; check Windows support first"}
+user_session.concurrent_connections_prompt: {category: deferred, reason: "Ask connected users in the browser before a new connection joins; policy decided with the session settings"}
+user_session.concurrent_connections_prompt_timeout: {category: deferred, reason: "Seconds to wait for the browser prompt; policy decided with the session settings"}
 pointer.enabled: {category: deferred, reason: "View-only enforcement"}
 security.brute_force_protection.blacklist_threshold: {category: deferred, reason: "Brute-force protection"}
 security.brute_force_protection.blacklist_timeout: {category: deferred, reason: "Brute-force protection"}

@@ -171,7 +171,7 @@ namespace kasmwin {
       "geometry", "depth", "fp", "auth", "hw3d", "drinode", "UnixRelay",
       "FreeKeyMappings", "AvoidShiftNumLock", "RawKeyboard", "RemapKeys",
       "SetPrimary", "SendPrimary", "rfbunixpath", "rfbunixmode", "rfbauth",
-      "rfbport", "rfbwait", "AllowOverride", "noWebsocket", "QueryConnectTimeout",
+      "rfbport", "rfbwait", "AllowOverride", "noWebsocket",
       "IdentityPamService",
     };
     return names;
