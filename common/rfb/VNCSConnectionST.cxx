@@ -812,6 +812,16 @@ void VNCSConnectionST::queryConnection(const char* userName)
   CharArray name; name.buf = sock->getPeerAddress();
   server->blHosts->clearBlackmark(name.buf);
 
+  // - The desktop may refuse this account (Windows: not the owner of the
+  //   session it shows)
+  std::string refusal;
+  if (!server->desktop->authorizeUser(clientUsername.c_str(), name.buf, refusal)) {
+    vlog.info("Connection from %s refused for user %s: %s", name.buf,
+              clientUsername.c_str(), refusal.c_str());
+    approveConnection(false, refusal.c_str());
+    return;
+  }
+
   // - Special case to provide a more useful error message
   if (rfb::Server::neverShared && !rfb::Server::disconnectClients &&
     server->authClientCount() > 0) {

@@ -71,6 +71,12 @@ namespace events {
                         const char* scenario, uint32_t session);     // 2052
   void ssoRefused(const std::string& address, const std::string& user,
                   const char* reason);                                // 2054
+  // Console session access: only the account signed in to the session the
+  // worker shows may connect (ServicePolicy.h consoleAccessAllowed).
+  void consoleAccessRefused(const std::string& address, const std::string& user,
+                            const std::string& owner, uint32_t session);
+  void consoleAccessEnded(const std::string& address, const std::string& user,
+                          const std::string& owner, uint32_t session);
   void ssoPipeClientRejected(const std::string& pipe, uint32_t pid,
                              const char* reason);                     // 2055
   // 2000, 2001, 2010, 2011, 2012 and 2040 come from network/audit.h.

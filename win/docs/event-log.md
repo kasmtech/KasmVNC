@@ -118,6 +118,8 @@ something else.
 | 2052 | Warning | | Single sign-on ticket expired unused (30 s) | Address, User, Scenario, SessionId |
 | 2054 | Warning | | Single sign-on not attempted | Address, User, Reason |
 | 2055 | Warning | Audit Failure | A process other than LogonUI connected to the single sign-on pipe | Pipe, ClientPid, Reason |
+| 2060 | Warning | Audit Failure | Web user refused: another Windows account is signed in to the session the server shows | Address, User, SessionOwner, SessionId |
+| 2061 | Warning | | Connection closed: another Windows account signed in to the session the server shows | Address, User, SessionOwner, SessionId |
 
 Notes:
 
@@ -141,7 +143,15 @@ Notes:
   already shows a desktop, because there is nothing to sign in to.
 - 2050-2055 never carry the password; the ticket is held encrypted in the
   worker's memory (`CryptProtectMemory`) and wiped after one delivery or 30 s.
-- 2000/2001, 2010-2012 and 2050-2055 come from the worker, which runs in the console
+- 2060/2061 apply with `identity_source: os`. A worker shows one Windows
+  session, and only the account signed in to it may connect; anyone who
+  authenticated may see the sign-in screen. 2060 is a refused connection,
+  2061 a connection closed because someone signed in to the session while it
+  watched the sign-in screen. SessionOwner `(unknown)` means the worker could
+  not tell who is signed in and admitted nobody. A sign-in that moves the
+  console to another session (a reconnect) restarts the worker instead,
+  which ends every connection (2001).
+- 2000/2001, 2010-2012, 2050-2055 and 2060/2061 come from the worker, which runs in the console
   session. The service events (1000-1012, 1040, 2020, 2021, 2030) come from
   the service process. Both write to the same channels.
 - The interactive server (not the service) writes the same events when the

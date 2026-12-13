@@ -768,6 +768,27 @@ void VNCServerST::closeClients(const char* reason, network::Socket* except)
   }
 }
 
+unsigned VNCServerST::closeClientsIf(
+  const std::function<bool(const std::string& user, const char* address)>& drop,
+  const char* reason)
+{
+  unsigned closed = 0;
+  std::list<VNCSConnectionST*>::iterator i, next_i;
+  for (i=clients.begin(); i!=clients.end(); i=next_i) {
+    next_i = i; next_i++;
+    // A client still in the handshake has no user yet: the desktop's
+    // authorizeUser() decides about it when it gets that far.
+    if (!(*i)->authenticated())
+      continue;
+    CharArray address((*i)->getSock()->getPeerAddress());
+    if (drop((*i)->getUsername(), address.buf)) {
+      (*i)->close(reason);
+      closed++;
+    }
+  }
+  return closed;
+}
+
 void VNCServerST::getSockets(std::list<network::Socket*>* sockets)
 {
   sockets->clear();

@@ -61,6 +61,7 @@
           <task name="SecureAttention" value="9" message="$(string.task.sas)"/>
           <task name="Clipboard" value="10" message="$(string.task.clipboard)"/>
           <task name="SingleSignOn" value="11" message="$(string.task.sso)"/>
+          <task name="ConsoleAccess" value="12" message="$(string.task.consoleAccess)"/>
         </tasks>
 
         <templates>
@@ -167,6 +168,12 @@
             <data name="ClientPid" inType="win:UInt32"/>
             <data name="Reason" inType="win:UnicodeString"/>
           </template>
+          <template tid="T_ConsoleAccess">
+            <data name="Address" inType="win:UnicodeString"/>
+            <data name="User" inType="win:UnicodeString"/>
+            <data name="SessionOwner" inType="win:UnicodeString"/>
+            <data name="SessionId" inType="win:UInt32"/>
+          </template>
         </templates>
 
         <events>
@@ -237,6 +244,10 @@
                  task="SingleSignOn" template="T_SsoRefused" message="$(string.e2054)"/>
           <event value="2055" symbol="KASMVNC_SSO_PIPE_CLIENT_REJECTED" version="0" channel="Operational" level="win:Warning"
                  task="SingleSignOn" keywords="win:AuditFailure" template="T_PipeRejected" message="$(string.e2055)"/>
+          <event value="2060" symbol="KASMVNC_CONSOLE_ACCESS_REFUSED" version="0" channel="Operational" level="win:Warning"
+                 task="ConsoleAccess" keywords="win:AuditFailure" template="T_ConsoleAccess" message="$(string.e2060)"/>
+          <event value="2061" symbol="KASMVNC_CONSOLE_ACCESS_ENDED" version="0" channel="Operational" level="win:Warning"
+                 task="ConsoleAccess" template="T_ConsoleAccess" message="$(string.e2061)"/>
         </events>
       </provider>
     </events>
@@ -259,6 +270,7 @@
         <string id="task.sas" value="Ctrl+Alt+Del"/>
         <string id="task.clipboard" value="Clipboard"/>
         <string id="task.sso" value="Single sign-on"/>
+        <string id="task.consoleAccess" value="Console session access"/>
 
         <string id="e1000" value="The KasmVNC service started in %1 session mode (build %2)."/>
         <string id="e1001" value="The KasmVNC service stopped."/>
@@ -293,6 +305,8 @@
         <string id="e2052" value="Single sign-on ticket expired unused: the credential provider did not collect it within 30 seconds.%n%nAddress: %1%nUser: %2%nScenario: %3%nConsole session: %4"/>
         <string id="e2054" value="Single sign-on not attempted.%n%nAddress: %1%nUser: %2%nReason: %3"/>
         <string id="e2055" value="A process that is not the Windows sign-in screen connected to the single sign-on pipe and was refused.%n%nPipe: %1%nClient process: %2%nReason: %3"/>
+        <string id="e2060" value="A web user was refused because another Windows account is signed in to the session this server shows. Only that account may connect.%n%nAddress: %1%nUser: %2%nSession owner: %3%nSession: %4"/>
+        <string id="e2061" value="A connection was closed because another Windows account signed in to the session this server shows.%n%nAddress: %1%nUser: %2%nSession owner: %3%nSession: %4"/>
       </stringTable>
     </resources>
   </localization>

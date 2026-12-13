@@ -36,6 +36,7 @@
 #include <rfb/Timer.h>
 #include <rfb/VNCServer.h>
 #include <rfb/encoders/EncoderProbe.h>
+#include <functional>
 #include <string>
 
 namespace rfb {
@@ -128,6 +129,12 @@ namespace rfb {
     // closeClients() closes all RFB sessions, except the specified one (if
     // any), and logs the specified reason for closure.
     void closeClients(const char* reason, network::Socket* sock);
+
+    // Closes every authenticated client whose user name and address 'drop'
+    // selects; returns how many it closed.
+    unsigned closeClientsIf(const std::function<bool(const std::string& user,
+                                                     const char* address)>& drop,
+                            const char* reason);
 
     // getSConnection() gets the SConnection for a particular Socket.  If
     // the Socket is not recognised then null is returned.

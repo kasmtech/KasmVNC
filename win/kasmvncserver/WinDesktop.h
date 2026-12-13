@@ -28,6 +28,7 @@
 #ifndef KASMWIN_WINDESKTOP_H
 #define KASMWIN_WINDESKTOP_H
 
+#include <map>
 #include <atomic>
 #include <list>
 #include <memory>
@@ -87,6 +88,9 @@ namespace kasmwin {
     // WinInput types the client's keysym whatever the host lock state, so
     // the server must not toggle the host's CapsLock/NumLock (and LEDs).
     bool syncLockKeys() const override { return false; }
+    // identity_source os: only the account signed in to this session.
+    bool authorizeUser(const char* user, const char* address,
+                       std::string& reason) override;
 
     // InputHandler
     void keyEvent(rdr::U32 keysym, rdr::U32 keycode, bool down) override;
@@ -132,6 +136,11 @@ namespace kasmwin {
     void updateClipboardGate();
     unsigned frameIntervalMs() const;
 
+    // Console session access (ServicePolicy.h consoleAccessAllowed).
+    void refreshSessionOwner();
+    void enforceSessionOwner();
+    const std::vector<unsigned char>& accountSid(const std::string& name);
+
     // virtual_display
     void initVirtualDisplay();
     bool applyVirtualLayout(int fbWidth, int fbHeight,
@@ -162,6 +171,12 @@ namespace kasmwin {
     unsigned lastLeds;
     rfb::Point lastCursorPos;
     bool cursorVisible;
+
+    DWORD ownSession = 0;                  // the session this process runs in
+    std::vector<unsigned char> ownerSid;   // its account; empty: sign-in screen
+    std::string ownerName;
+    std::map<std::string, std::vector<unsigned char>> sidCache;  // web user -> SID
+    ULONGLONG nextOwnerCheck = 0;
   };
 
 }

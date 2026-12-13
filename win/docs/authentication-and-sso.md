@@ -1090,6 +1090,8 @@ secret is logged (4.5, 6.4).
 | 2054 | Operational | Warning | | SSO not attempted: another account signed in, view-only login, errors (**implemented**) | Address, User, Reason |
 | 2055 | Operational | Warning | Audit Failure | Pipe client rejected (**implemented**) | Pipe, ClientPid, Reason |
 | 2056 | Operational | Info | Audit Success | Managed account password rotated | WindowsAccountSid |
+| 2060 | Operational | Warning | Audit Failure | Web user refused: another Windows account owns the session (**implemented**, 11.2) | Address, User, SessionOwner, SessionId |
+| 2061 | Operational | Warning | | Connection closed: another account signed in to the session (**implemented**, 11.2) | Address, User, SessionOwner, SessionId |
 | 1050 | Admin | Error | | SSO configured but credential provider missing or wrong version | Expected, Found |
 | 1051 | Admin | Warning | | JWKS fetch failed (last good keys kept) | Url, Message, KeysAge |
 | 1052 | Admin | Error | | Authentication configuration invalid | Message |
@@ -1274,6 +1276,53 @@ member.
 
 **Undo.** `kasmvncserver.exe -UninstallCredentialProvider`, then set
 `windows.sso.mode: none` (or remove the key) and restart the service.
+
+### 11.2 Console session access (implemented 2026-12-13)
+
+**Flaw found in testing.** With `kasmid-user` signed in on the console, a
+second browser logged in as `kasmid-admin` and got `kasmid-user`'s live
+desktop: both browsers saw and drove the same session. KasmVNC checked that
+the web login was a valid Windows account with a KasmVNC role, but never
+that it owned the session the server shows. SSO refused to sign
+`kasmid-admin` in (2054), but nothing stopped the connection. This is the
+"someone else's unlocked session" gap of section 2, made reachable by
+`identity_source: os`. Linux has no equivalent: there, OS logins are limited
+to the account the server runs as.
+
+**Rule** (`consoleAccessAllowed()` in `ServicePolicy.h`, unit tested), with
+`identity_source: os`:
+
+- A worker shows exactly one Windows session. When an account is signed in
+  to it, only a web login for that account (compared by SID) is admitted.
+  Everyone else is refused, whatever their KasmVNC role (2060). The browser
+  shows "Another Windows account is signed in to this computer".
+- At the sign-in screen any authenticated login is admitted, to sign in by
+  hand or through SSO.
+- When someone signs in to the session in place (no existing session to
+  reconnect), every connection of another account is closed (2061). The
+  worker checks once a second and on each input desktop switch; the switch to
+  the user's desktop comes after the sign-in.
+- When the owner cannot be determined, nobody is admitted.
+- The same account may connect from several browsers, as before.
+
+The check is `SDesktop::authorizeUser()`, called after authentication in
+`VNCSConnectionST::queryConnection()`; it allows everything by default, so
+Xvnc is unchanged. `VNCServerST::closeClientsIf()` closes authenticated
+clients by user.
+
+**Verified on the laptop:** `kasmid-admin` refused while `kasmid-user` was
+signed in (2060); both admitted at the sign-in screen; signing in as
+`kasmid-admin` in place closed only `kasmid-user`'s connection (2061), and
+its reconnect was refused. A sign-in that reconnects an existing session
+moves the console, restarts the worker and ends every connection.
+
+**Not covered, decision pending:** with `identity_source: kasmpasswd` (or JWT
+subjects that are not Windows accounts) logins are not Windows accounts, and
+the worker still shows whoever is signed in, as before. Whether that mode
+should refuse connections while someone is signed in, and how concurrent
+users of different accounts should be configured once KasmVNC can host
+several sessions (RDS-style sessions on Windows, a system service on Linux),
+is a follow-up.
 
 ## 12. Phased plan
 

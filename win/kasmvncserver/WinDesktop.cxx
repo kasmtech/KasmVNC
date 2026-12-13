@@ -14,7 +14,10 @@
 #include <string.h>
 #include <vector>
 
+#include <wtsapi32.h>
+
 #include <network/TcpSocket.h>
+#include <network/identity.h>
 #include <rfb/Configuration.h>
 #include <rfb/LogWriter.h>
 #include <rfb/ServerCore.h>
@@ -22,6 +25,7 @@
 #include <rfb/ledStates.h>
 #include <rfb/screenTypes.h>
 
+#include "EventLog.h"
 #include "ServicePolicy.h"
 
 using namespace kasmwin;
@@ -86,6 +90,8 @@ WinDesktop::WinDesktop(std::list<SocketListener*> listeners_,
   // boot).
   inputDesktop.sync();
   updateClipboardGate();
+  ProcessIdToSessionId(GetCurrentProcessId(), &ownSession);
+  refreshSessionOwner();
 
   // The framebuffer must exist before the server: clients get its size in
   // ServerInit.
@@ -374,6 +380,8 @@ void WinDesktop::followInputDesktop()
 {
   if (!inputDesktop.sync())
     return;
+  // A sign-in switches to the user's desktop: settle who may see it first.
+  enforceSessionOwner();
   updateClipboardGate();
   // Duplications belong to the desktop they were made on: recreate them
   // through the capture's recovery path. Outputs that are closed are
@@ -385,6 +393,146 @@ void WinDesktop::followInputDesktop()
   }
   if (server && running)
     server->add_changed(pb->getRect());
+}
+
+///////////////////////////////////////////////////////////////////////////
+// Console session access
+//
+// A worker shows one Windows session. With identity_source os every web
+// login is a Windows account, and only the account signed in to this
+// session may connect: anyone else would watch and drive another person's
+// desktop. Anyone who authenticated may see the sign-in screen.
+
+namespace {
+  std::wstring wideUtf8(const std::string& s)
+  {
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
+    std::wstring w(n > 0 ? n : 0, L'\0');
+    if (n > 0)
+      MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), &w[0], n);
+    return w;
+  }
+
+  std::string narrowUtf8(const std::wstring& w)
+  {
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    std::string s(n > 0 ? n : 0, '\0');
+    if (n > 0)
+      WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &s[0], n, nullptr, nullptr);
+    return s;
+  }
+
+  // A user account's SID, or empty.
+  std::vector<unsigned char> lookupUserSid(const std::wstring& name)
+  {
+    BYTE buf[SECURITY_MAX_SID_SIZE];
+    DWORD sidLen = sizeof(buf), domLen = 0;
+    SID_NAME_USE use;
+    LookupAccountNameW(nullptr, name.c_str(), buf, &sidLen, nullptr, &domLen, &use);
+    std::wstring dom(domLen ? domLen : 1, L'\0');
+    sidLen = sizeof(buf);
+    if (name.empty() ||
+        !LookupAccountNameW(nullptr, name.c_str(), buf, &sidLen, &dom[0], &domLen, &use) ||
+        use != SidTypeUser)
+      return {};
+    return std::vector<unsigned char>(buf, buf + GetLengthSid(buf));
+  }
+
+  // The client's IP from the server's connection label (user@ip_id), as
+  // the connect audit record has it.
+  std::string clientIp(const char* label)
+  {
+    std::string a = label ? label : "";
+    if (const auto at = a.rfind('@'); at != std::string::npos)
+      a.erase(0, at + 1);
+    if (const auto us = a.rfind('_'); us != std::string::npos)
+      a.resize(us);
+    return a;
+  }
+
+  // Never equal to a real SID: when the owner cannot be determined, nobody
+  // is let in (fail closed).
+  const std::vector<unsigned char> unknownOwner = { 0 };
+}
+
+const std::vector<unsigned char>& WinDesktop::accountSid(const std::string& name)
+{
+  auto it = sidCache.find(name);
+  if (it == sidCache.end())
+    it = sidCache.emplace(name, lookupUserSid(wideUtf8(name))).first;
+  return it->second;
+}
+
+void WinDesktop::refreshSessionOwner()
+{
+  std::vector<unsigned char> sid;
+  std::string name;
+  WTSINFOEXW* info = nullptr;
+  DWORD bytes = 0;
+  if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, ownSession, WTSSessionInfoEx,
+                                  (LPWSTR*)&info, &bytes) && info && info->Level == 1) {
+    const WTSINFOEX_LEVEL1_W& l1 = info->Data.WTSInfoExLevel1;
+    const std::wstring user = l1.UserName, domain = l1.DomainName;
+    if (!user.empty()) {
+      const std::wstring full = domain.empty() ? user : domain + L"\\" + user;
+      name = narrowUtf8(full);
+      sid = lookupUserSid(full);
+      if (sid.empty())
+        sid = unknownOwner;
+    }
+  } else {
+    name = "(unknown)";
+    sid = unknownOwner;
+  }
+  if (info)
+    WTSFreeMemory(info);
+  if (sid != ownerSid) {
+    vlog.info("Session %lu: %s", ownSession,
+              sid.empty() ? "nobody is signed in" : ("signed in: " + name).c_str());
+    sidCache.clear();
+  }
+  ownerSid = sid;
+  ownerName = name;
+}
+
+bool WinDesktop::authorizeUser(const char* user, const char* address,
+                               std::string& reason)
+{
+  if (!kasm_identity_os())
+    return true;
+  refreshSessionOwner();
+  if (consoleAccessAllowed(ownerSid, accountSid(user ? user : "")))
+    return true;
+  const std::string ip = clientIp(address);
+  vlog.info("Refused %s from %s: %s is signed in to session %lu", user ? user : "",
+            ip.c_str(), ownerName.c_str(), ownSession);
+  events::consoleAccessRefused(ip, user ? user : "", ownerName, ownSession);
+  reason = "Another Windows account is signed in to this computer";
+  return false;
+}
+
+// Closes the connections the session's current owner does not allow: a
+// sign-in at the console, or through single sign-on, while others watched
+// the sign-in screen.
+void WinDesktop::enforceSessionOwner()
+{
+  nextOwnerCheck = GetTickCount64() + 1000;
+  if (!server || !kasm_identity_os())
+    return;
+  refreshSessionOwner();
+  if (ownerSid.empty())
+    return;
+  server->closeClientsIf(
+    [this](const std::string& user, const char* address) {
+      if (consoleAccessAllowed(ownerSid, accountSid(user)))
+        return false;
+      const std::string ip = clientIp(address);
+      vlog.info("Closing %s from %s: %s signed in to session %lu", user.c_str(), ip.c_str(),
+                ownerName.c_str(), ownSession);
+      events::consoleAccessEnded(ip, user, ownerName, ownSession);
+      return true;
+    },
+    "Another Windows account signed in to this computer");
 }
 
 void WinDesktop::updateClipboardGate()
@@ -631,6 +779,8 @@ void WinDesktop::run()
     pollSockets(running ? 0 : (timeout > 0 && timeout < 100 ? timeout : 100));
     drainWakeup();
     followInputDesktop();
+    if (GetTickCount64() >= nextOwnerCheck)
+      enforceSessionOwner();
     if (clipboardOn)
       clipboard.poll(server);
 

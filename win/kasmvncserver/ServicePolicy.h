@@ -17,6 +17,7 @@
 #include <stdint.h>
 
 #include <string>
+#include <vector>
 
 namespace kasmwin {
 
@@ -121,6 +122,19 @@ namespace kasmwin {
 
   // Quotes one argument so that CommandLineToArgvW and the C runtime
   // read it back unchanged.
+  // Who may connect to a worker. A worker shows exactly one Windows
+  // session. owner: the SID of the account signed in to it, empty while it
+  // shows the sign-in screen. user: the SID of the web login's Windows
+  // account, empty when the login is not a Windows account. Nobody watches
+  // or drives another account's session, whatever their KasmVNC role;
+  // anyone who authenticated may see the sign-in screen, to sign in there
+  // or through single sign-on.
+  inline bool consoleAccessAllowed(const std::vector<unsigned char>& owner,
+                                   const std::vector<unsigned char>& user)
+  {
+    return owner.empty() || (!user.empty() && owner == user);
+  }
+
   inline std::string quoteArgument(const std::string& arg)
   {
     if (!arg.empty() && arg.find_first_of(" \t\n\v\"") == std::string::npos)

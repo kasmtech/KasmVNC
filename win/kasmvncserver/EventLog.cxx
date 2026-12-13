@@ -299,6 +299,20 @@ void events::ssoRefused(const std::string& address, const std::string& user, con
   EventWriteKASMVNC_SSO_REFUSED(orDash(a), orDash(u), field(reason).c_str());
 }
 
+void events::consoleAccessRefused(const std::string& address, const std::string& user,
+                                  const std::string& owner, uint32_t session)
+{
+  std::wstring a = field(address.c_str()), u = field(user.c_str()), o = field(owner.c_str());
+  EventWriteKASMVNC_CONSOLE_ACCESS_REFUSED(orDash(a), orDash(u), orDash(o), session);
+}
+
+void events::consoleAccessEnded(const std::string& address, const std::string& user,
+                                const std::string& owner, uint32_t session)
+{
+  std::wstring a = field(address.c_str()), u = field(user.c_str()), o = field(owner.c_str());
+  EventWriteKASMVNC_CONSOLE_ACCESS_ENDED(orDash(a), orDash(u), orDash(o), session);
+}
+
 void events::ssoPipeClientRejected(const std::string& pipe, uint32_t pid, const char* reason)
 {
   EventWriteKASMVNC_SSO_PIPE_CLIENT_REJECTED(field(pipe.c_str()).c_str(), pid, field(reason).c_str());
