@@ -1257,10 +1257,13 @@ session. Unit tests: C++ 281/0 (plain and sanitizers), frontend 254/0.
    re-add. That lands about 0.5 s into Windows' session reconnect. Windows
    commits `1 path, 0 active` and never commits a mode again, for any session,
    until a reboot. The desktop then runs very slowly through the GDI fallback.
-   Not fixed yet; see the driver notes.
+   **Fixed:** a new worker keeps the monitors as they are and skips
+   SetDisplayConfig when the layout already matches. Verified 2026-12-13:
+   browser resize to 1764x1124, disconnect, SSO reconnect; the driver got a
+   swap chain at once and the desktop was fast.
 
 **Still to test:** unlock, another user signed in, expired password, a domain
-member, and the fix for finding 2.
+member.
 
 **Undo.** `kasmvncserver.exe -UninstallCredentialProvider`, then set
 `windows.sso.mode: none` (or remove the key) and restart the service.
