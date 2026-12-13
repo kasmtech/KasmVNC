@@ -28,6 +28,7 @@
 
 #include <network/Socket.h>
 #include <rfb/Blacklist.h>
+#include <rfb/ConnectionQuery.h>
 #include <rfb/Cursor.h>
 #include <rfb/EncCache.h>
 #include <rfb/LogWriter.h>
@@ -150,18 +151,21 @@ namespace rfb {
     // clients
     virtual void setName(const char* name_);
 
-    // A QueryConnectionHandler, if supplied, is passed details of incoming
-    // connections to approve, reject, or query the user about.
+    // Approving connections (QueryConnect, YAML
+    // user_session.concurrent_connections_prompt).
     //
-    // queryConnection() is called when a connection has been
-    // successfully authenticated.  The sock and userName arguments identify
-    // the socket and the name of the authenticated user, if any.  It should
-    // return ACCEPT if the connection should be accepted, REJECT if it should
-    // be rejected, or PENDING if a decision cannot yet be reached.  If REJECT
-    // is returned, *reason can be set to a string describing the reason - this
-    // will be delete[]ed when it is finished with.  If PENDING is returned,
-    // approveConnection() must be called some time later to accept or reject
-    // the connection.
+    // queryConnection() is called when a connection has authenticated and
+    // must be approved. It returns ACCEPT, REJECT (with 'reason' set) or
+    // PENDING; after PENDING the connection is accepted or rejected later
+    // through VNCSConnectionST::approveConnectionOrClose().
+    //
+    // By default the users already in the session decide in their browsers
+    // (ConnectionQuery, message msgTypeConnectionQuery); the platform desktop
+    // need not do anything. A desktop that wants to decide itself (e.g. a
+    // native dialog on a console) may install a QueryConnectionHandler; it
+    // then calls approveConnection() after returning PENDING. If REJECT is
+    // returned, *reason may be set to a string that will be delete[]ed.
+    // Neither Xvnc nor kasmvncserver.exe installs one.
     enum queryResult { ACCEPT, REJECT, PENDING };
     struct QueryConnectionHandler {
       virtual ~QueryConnectionHandler() = default;
@@ -173,18 +177,10 @@ namespace rfb {
       queryConnectionHandler = qch;
     }
 
-    // queryConnection is called as described above, and either passes the
-    // request on to the registered handler, or accepts the connection if
-    // no handler has been specified.
-    virtual queryResult queryConnection(network::Socket* sock,
-                                        const char* userName,
-                                        char** reason) {
-      return queryConnectionHandler
-        ? queryConnectionHandler->queryConnection(sock, userName, reason)
-        : ACCEPT;
-    }
+    queryResult queryConnection(VNCSConnectionST* requester,
+                                const char* userName, std::string& reason);
 
-    // approveConnection() is called by the active QueryConnectionHandler,
+    // approveConnection() is called by an installed QueryConnectionHandler,
     // some time after queryConnection() has returned with PENDING, to accept
     // or reject the connection.  The accept argument should be true for
     // acceptance, or false for rejection, in which case a string reason may
@@ -289,6 +285,9 @@ namespace rfb {
     void updateWatermark();
 
     QueryConnectionHandler* queryConnectionHandler;
+    // The browser prompt; see queryConnection().
+    ConnectionQuery connectionQuery;
+    Timer queryTimer;
     KeyRemapper* keyRemapper;
 
     time_t lastUserInputTime;

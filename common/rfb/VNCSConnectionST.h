@@ -36,6 +36,7 @@
 #include <rfb/webrtc/WebRTCController.h>
 #include <network/Socket.h>
 #include <rfb/Congestion.h>
+#include <rfb/ConnectionQuery.h>
 #include <rfb/EncodeManager.h>
 #include <rfb/SConnection.h>
 #include <rfb/Timer.h>
@@ -50,6 +51,7 @@ namespace rfb {
 
   class VNCSConnectionST : public SConnection,
                            public Timer::Callback,
+                           public ConnectionQuery::Answerer,
                            private WebRTCHost {
   public:
     VNCSConnectionST(VNCServerST* server_, network::Socket* s, const video_encoders::EncoderProbe &encoder_probe, bool reverse);
@@ -170,6 +172,18 @@ namespace rfb {
     }
 
     const char* getPeerEndpoint() const {return peerEndpoint.buf;}
+
+    // The peer's address without the websocket user/serial decoration.
+    const char* auditPeer() const { return auditAddress.c_str(); }
+
+    // ConnectionQuery::Answerer. This client may decide whether another
+    // connection is let in when it is fully connected, its web client can
+    // show the prompt, and its user owns the session or has write
+    // permission with input currently allowed (not view-only).
+    bool mayAnswerConnectionQuery() override;
+    void showConnectionQuery(const ConnectionQuery::Request& req,
+                             uint32_t remainingMs) override;
+    void closeConnectionQuery(uint32_t id, ConnectionQuery::CloseReason why) override;
 
     // approveConnectionOrClose() is called some time after
     // VNCServerST::queryConnection() has returned with PENDING to accept or
@@ -300,6 +314,11 @@ namespace rfb {
     virtual void supportsLEDState();
     void supportsDirectMouse() override;
     void supportsTouchEvents() override;
+    void supportsConnectionQuery() override;
+    void connectionQueryReply(rdr::U32 id, rdr::U8 decision) override;
+    // Joins or leaves the clients asked about a pending connection after
+    // this client's rights changed.
+    void recheckConnectionQueryRights();
 
     bool isPointerEventValid();
 

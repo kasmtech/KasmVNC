@@ -13,6 +13,7 @@ set(RFB_SOURCES
         ComparingUpdateTracker.cxx
         Configuration.cxx
         ConnParams.cxx
+        ConnectionQuery.cxx
         CopyRectDecoder.cxx
         Cursor.cxx
         DecodeManager.cxx

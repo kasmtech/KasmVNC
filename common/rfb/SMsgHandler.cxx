@@ -47,6 +47,7 @@ void SMsgHandler::setEncodings(int nEncodings, const rdr::S32* encodings)
   firstQEMUKeyEvent = !cp.supportsQEMUKeyEvent;
   firstDirectMouse = !cp.supportsDirectMouse;
   const bool firstTouchEvents = !cp.supportsTouchEvents;
+  const bool firstConnectionQuery = !cp.supportsConnectionQuery;
 
   cp.setEncodings(nEncodings, encodings);
 
@@ -64,6 +65,8 @@ void SMsgHandler::setEncodings(int nEncodings, const rdr::S32* encodings)
     supportsDirectMouse();
   if (cp.supportsTouchEvents && firstTouchEvents)
       supportsTouchEvents();
+  if (cp.supportsConnectionQuery && firstConnectionQuery)
+    supportsConnectionQuery();
 }
 
 void SMsgHandler::supportsDirectMouse()

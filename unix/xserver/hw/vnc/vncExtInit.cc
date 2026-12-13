@@ -457,24 +457,6 @@ int vncConnectClient(const char *addr)
   return 0;
 }
 
-void vncGetQueryConnect(uint32_t *opaqueId, const char**username,
-                        const char **address, int *timeout)
-{
-  for (int scr = 0; scr < vncGetScreenCount(); scr++) {
-    desktop[scr]->getQueryConnect(opaqueId, username, address, timeout);
-    if (opaqueId != 0)
-      break;
-  }
-}
-
-void vncApproveConnection(uint32_t opaqueId, int approve)
-{
-  for (int scr = 0; scr < vncGetScreenCount(); scr++) {
-    desktop[scr]->approveConnection(opaqueId, approve,
-                                    "Connection rejected by local user");
-  }
-}
-
 void vncBell()
 {
   for (int scr = 0; scr < vncGetScreenCount(); scr++)

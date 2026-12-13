@@ -139,8 +139,15 @@ rfb::BoolParameter rfb::Server::acceptSetDesktopSize
  true);
 rfb::BoolParameter rfb::Server::queryConnect
 ("QueryConnect",
- "Prompt the local user to accept or reject incoming connections.",
+ "When other users are connected, ask them in the browser to accept or "
+ "reject each new connection. With no other user connected, a connection "
+ "is accepted without asking.",
  false);
+rfb::IntParameter rfb::Server::queryConnectTimeout
+("QueryConnectTimeout",
+ "Number of seconds to wait for a connected user to accept a new "
+ "connection (QueryConnect) before rejecting it",
+ 10, 1, 3600);
 rfb::BoolParameter rfb::Server::detectScrolling
 ("DetectScrolling",
  "Try to detect scrolled sections in a changed area.",

@@ -169,6 +169,7 @@ void ConnParams::setEncodings(int nEncodings, const rdr::S32* encodings)
   supportsDisconnectNotify = false;
   supportsDirectMouse = false;
   supportsTouchEvents = false;
+  supportsConnectionQuery = false;
   compressLevel = -1;
   qualityLevel = -1;
   fineQualityLevel = -1;
@@ -250,6 +251,10 @@ void ConnParams::setEncodings(int nEncodings, const rdr::S32* encodings)
     case pseudoEncodingTouchEvents:
       supportsTouchEvents = true;
       clientparlog("touchEvents", true);
+      break;
+    case pseudoEncodingConnectionQuery:
+      supportsConnectionQuery = true;
+      clientparlog("connectionQuery", true);
       break;
     case pseudoEncodingFence:
       supportsFence = true;

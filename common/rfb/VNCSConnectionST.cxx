@@ -185,6 +185,9 @@ VNCSConnectionST::~VNCSConnectionST()
 
   webrtc.shutdown();
 
+  server->connectionQuery.requesterGone(this);
+  server->connectionQuery.answererGone(this);
+
   // Release any keys the client still had pressed
   while (!pressedKeys.empty()) {
     rdr::U32 keysym, keycode;
@@ -238,6 +241,10 @@ void VNCSConnectionST::close(const char* reason)
     closeReason.buf = strDup(reason);
   else
     vlog.debug("second close: %s (%s)", peerEndpoint.buf, reason);
+
+  // A pending approval prompt: withdraw it if we asked, stop asking us.
+  server->connectionQuery.requesterGone(this);
+  server->connectionQuery.answererGone(this);
 
   if (authenticated()) {
       server->lastDisconnectTime = time(nullptr);
@@ -838,17 +845,92 @@ void VNCSConnectionST::queryConnection(const char* userName)
     return;
   }
 
-  // - Get the server to display an Accept/Reject dialog, if required
-  //   If a dialog is displayed, the result will be PENDING, and the
-  //   server will call approveConnection at a later time
-  CharArray reason;
-  VNCServerST::queryResult qr = server->queryConnection(sock, userName,
-                                                        &reason.buf);
+  // - Ask the users already in the session (in their browsers), if any.
+  //   While they decide the result is PENDING, and the server calls
+  //   approveConnectionOrClose() later.
+  std::string reason;
+  VNCServerST::queryResult qr = server->queryConnection(this,
+                                                        clientUsername.c_str(),
+                                                        reason);
   if (qr == VNCServerST::PENDING)
     return;
 
   // - If server returns ACCEPT/REJECT then pass result to SConnection
-  approveConnection(qr == VNCServerST::ACCEPT, reason.buf);
+  approveConnection(qr == VNCServerST::ACCEPT,
+                    reason.empty() ? nullptr : reason.c_str());
+}
+
+bool VNCSConnectionST::mayAnswerConnectionQuery()
+{
+  if (state() != RFBSTATE_NORMAL || !cp.supportsConnectionQuery)
+    return false;
+
+  bool read = false, write = false, owner = false;
+  if (!getPerms(read, write, owner))
+    return false;
+  if (owner)
+    return true;
+  const AccessRights input = AccessKeyEvents | AccessPtrEvents;
+  return write && (accessRights & input) == input;
+}
+
+void VNCSConnectionST::showConnectionQuery(const ConnectionQuery::Request& req,
+                                           uint32_t remainingMs)
+{
+  if (state() != RFBSTATE_NORMAL)
+    return;
+  try {
+    writer()->writeConnectionQueryRequest(req.id, req.flags, remainingMs,
+                                          req.user, req.address);
+  } catch (rdr::Exception& e) {
+    close(e.str());
+  }
+}
+
+void VNCSConnectionST::closeConnectionQuery(uint32_t id,
+                                            ConnectionQuery::CloseReason why)
+{
+  if (state() != RFBSTATE_NORMAL)
+    return;
+  try {
+    writer()->writeConnectionQueryClosed(id, (rdr::U8)why);
+  } catch (rdr::Exception& e) {
+    close(e.str());
+  }
+}
+
+void VNCSConnectionST::supportsConnectionQuery()
+{
+  // A prompt may already be waiting for an answer.
+  server->connectionQuery.offer(this);
+}
+
+void VNCSConnectionST::recheckConnectionQueryRights()
+{
+  if (mayAnswerConnectionQuery())
+    server->connectionQuery.offer(this);
+  else
+    server->connectionQuery.answererGone(this);
+}
+
+void VNCSConnectionST::connectionQueryReply(rdr::U32 id, rdr::U8 decision)
+{
+  if (decision > 1) {
+    vlog.error("Ignoring connection approval with unknown decision %u from %s",
+               (unsigned)decision, auditPeer());
+    return;
+  }
+  if (!applyPendingPermCheck())
+    return;
+
+  const bool accept = decision == 1;
+  if (server->connectionQuery.answer(this, id, accept)) {
+    vlog.info("User %s (%s) %s the pending connection", clientUsername.c_str(),
+              auditPeer(), accept ? "accepted" : "rejected");
+  } else {
+    vlog.info("Ignoring connection approval from %s: no matching request or "
+              "not allowed to decide", auditPeer());
+  }
 }
 
 void VNCSConnectionST::clientInit(bool shared)
@@ -2063,6 +2145,7 @@ void VNCSConnectionST::setStatus(int status)
     break;
   }
   framebufferUpdateRequest(server->pb->getRect(), false);
+  recheckConnectionQueryRights();
 }
 int VNCSConnectionST::getStatus()
 {
@@ -2132,6 +2215,7 @@ bool VNCSConnectionST::applyPendingPermCheck()
   } else {
     accessRights |= AccessView;
   }
+  recheckConnectionQueryRights();
   return true;
 }
 

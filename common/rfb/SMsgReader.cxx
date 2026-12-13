@@ -126,6 +126,9 @@ void SMsgReader::readMsg()
   case msgTypeTouchEvent:
       readTouchEvent();
       break;
+  case msgTypeConnectionQuery:
+    readConnectionQueryReply();
+    break;
   default:
     fprintf(stderr, "unknown message type %d\n", msgType);
     throw Exception("unknown message type");
@@ -481,6 +484,15 @@ void SMsgReader::readDirectMouseEvent() const
   int scrollY = is->readS16();
 
   handler->directMouseEvent(dx, dy, buttonMask, scrollX, scrollY);
+}
+
+// U8 decision (0 reject, 1 accept), U16 pad, U32 id
+void SMsgReader::readConnectionQueryReply() const
+{
+  const rdr::U8 decision = is->readU8();
+  is->skip(2);
+  const rdr::U32 id = is->readU32();
+  handler->connectionQueryReply(id, decision);
 }
 
 void SMsgReader::readLatencyMeasurementRequest() const {

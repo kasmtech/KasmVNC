@@ -143,7 +143,22 @@ VNCServerST::VNCServerST(const char* name_, SDesktop* desktop_, const video_enco
     name(strDup(name_)), pointerClient(nullptr), clipboardClient(nullptr),
     comparer(nullptr), cursor(new Cursor(0, 0, Point(), nullptr)),
     renderedCursorInvalid(false),
-    queryConnectionHandler(nullptr), keyRemapper(&KeyRemapper::defInstance),
+    queryConnectionHandler(nullptr),
+    connectionQuery([this](const void* requester, bool accept, const char* reason) {
+      queryTimer.stop();
+      for (VNCSConnectionST* client : clients) {
+        if (client == requester) {
+          connectionsLog.status("%s (user %s): connection %s%s%s",
+                                client->auditPeer(), client->getUsername().c_str(),
+                                accept ? "accepted" : "rejected",
+                                reason ? ": " : "", reason ? reason : "");
+          client->approveConnectionOrClose(accept, reason);
+          return;
+        }
+      }
+    }),
+    queryTimer(this),
+    keyRemapper(&KeyRemapper::defInstance),
     lastConnectionTime(0), disableclients(false),
     frameTimer(this), screenshotTimer(this), statsTimer(this), apimessager(nullptr), trackingFrameStats(0),
     clipboardId(0), sendWatermark(false), encoder_probe(encoder_probe_)
@@ -850,7 +865,67 @@ bool VNCServerST::handleTimeout(Timer* t)
         return true;
     }
 
+  if (t == &queryTimer) {
+    connectionQuery.checkTimeout();
+    const int left = connectionQuery.msUntilTimeout();
+    if (left > 0)
+      queryTimer.start(left);
+    return false;
+  }
+
   return false;
+}
+
+VNCServerST::queryResult
+VNCServerST::queryConnection(VNCSConnectionST* requester,
+                             const char* userName, std::string& reason)
+{
+  reason.clear();
+
+  if (queryConnectionHandler) {
+    CharArray why;
+    const queryResult qr =
+      queryConnectionHandler->queryConnection(requester->getSock(), userName,
+                                              &why.buf);
+    if (why.buf)
+      reason = why.buf;
+    return qr;
+  }
+
+  // Ask the users already in the session, in their browsers.
+  int others = 0;
+  std::vector<ConnectionQuery::Answerer*> candidates;
+  for (VNCSConnectionST* client : clients) {
+    if (client == requester || !client->authenticated())
+      continue;
+    others++;
+    candidates.push_back(client);
+  }
+
+  // NeverShared + DisconnectClients: accepting closes everyone else.
+  const uint8_t flags = (rfb::Server::neverShared && rfb::Server::disconnectClients)
+    ? ConnectionQuery::FlagDisconnectsOthers : 0;
+  const unsigned timeoutMs = (unsigned)rfb::Server::queryConnectTimeout * 1000;
+
+  switch (connectionQuery.query(requester, userName ? userName : "",
+                                requester->auditPeer(), flags, timeoutMs,
+                                others, candidates, reason)) {
+  case ConnectionQuery::Result::Accept:
+    return ACCEPT;
+  case ConnectionQuery::Result::Reject:
+    connectionsLog.status("%s (user %s): connection rejected: %s",
+                          requester->auditPeer(), requester->getUsername().c_str(),
+                          reason.c_str());
+    return REJECT;
+  case ConnectionQuery::Result::Pending:
+    break;
+  }
+
+  connectionsLog.status("%s (user %s): asking %u connected user(s) to approve the connection",
+                        requester->auditPeer(), requester->getUsername().c_str(),
+                        (unsigned)connectionQuery.answererCount());
+  queryTimer.start(connectionQuery.msUntilTimeout());
+  return PENDING;
 }
 
 // -=- Internal methods
