@@ -58,7 +58,8 @@ bool BufferedInStream::overrun(size_t needed)
     if (needed > MAX_BUF_SIZE)
       throw Exception("BufferedInStream overrun: requested size of "
                       "%lu bytes exceeds maximum of %lu bytes",
-                      (long unsigned)needed, (long unsigned)MAX_BUF_SIZE);
+                      static_cast<unsigned long>(needed),
+                      static_cast<unsigned long>(MAX_BUF_SIZE));
 
     newSize = DEFAULT_BUF_SIZE;
     while (newSize < needed)

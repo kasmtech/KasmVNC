@@ -402,7 +402,7 @@ bool SMsgReader::readClientCutText()
 
   if (len & 0x80000000) {
     // Negative length means extended clipboard (widened to avoid -INT_MIN)
-    const int64_t slen = -(int64_t)(rdr::S32)len;
+    const int64_t slen = -static_cast<int64_t>(static_cast<rdr::S32>(len));
     if (slen < 4)
       throw Exception("Invalid extended clipboard message");
     vlog.error("Client sent old cuttext msg, ignoring");
@@ -487,7 +487,7 @@ bool SMsgReader::readBinaryClipboard()
         return false;
 
       vlog.debug("Received binary clipboard, type %s, %u bytes", clipMime,
-                 (unsigned)payloadLen);
+                 static_cast<unsigned>(payloadLen));
 
       handler->addBinaryClipboard(clipMime, payloadData(payload), payloadLen, 0);
       clipValid++;

@@ -58,6 +58,7 @@ static Cursor emptyCursor(0, 0, Point(0, 0), nullptr);
 
 namespace {
 const rdr::U32 CLIENT_KEEPALIVE_KEYSYM = 1;
+const size_t MAX_OUT_BUFFER_SIZE = MAX_BINARY_CLIPBOARD_SIZE + 32 * 1024 * 1024;
 }
 
 extern rfb::BoolParameter disablebasicauth;
@@ -94,6 +95,7 @@ VNCSConnectionST::VNCSConnectionST(
     clientUsername("username_unavailable"),
     webrtc(*this) {
     setStreams(&sock->inStream(), &sock->outStream());
+    sock->outStream().setMaxBufferSize(MAX_OUT_BUFFER_SIZE);
     peerEndpoint.buf = sock->getPeerEndpoint();
     VNCServerST::connectionsLog.write(1, "accepted: %s", peerEndpoint.buf);
 
@@ -538,6 +540,15 @@ void VNCSConnectionST::sendBinaryClipboardDataOrClose(const char* mime,
     if (!rfb::Server::sendCutText) return;
     if (rfb::Server::DLP_ClipSendMax && len > (unsigned) rfb::Server::DLP_ClipSendMax) {
       vlog.info("DLP: client %s: refused to send binary clipboard, too large",
+                sock->getPeerAddress());
+      return;
+    }
+
+    size_t clipTotal = len;
+    for (const auto &bin : binaryClipboard)
+      clipTotal += bin.data.size();
+    if (clipTotal > MAX_BINARY_CLIPBOARD_SIZE) {
+      vlog.info("client %s: refused to send binary clipboard, too large",
                 sock->getPeerAddress());
       return;
     }

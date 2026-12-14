@@ -42,6 +42,8 @@ namespace rdr {
 
     bool hasBufferedData();
 
+    void setMaxBufferSize(size_t size);
+
   private:
     // flushBuffer() requests that the stream be flushed. Returns true if it is
     // able to progress the output (which might still not mean any bytes
@@ -54,6 +56,7 @@ namespace rdr {
 
   private:
     size_t bufSize;
+    size_t maxBufSize;
     size_t offset;
     U8* start;
 

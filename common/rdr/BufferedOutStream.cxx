@@ -32,7 +32,7 @@ static const size_t DEFAULT_BUF_SIZE = 16384;
 static const size_t MAX_BUF_SIZE = 32 * 1024 * 1024;
 
 BufferedOutStream::BufferedOutStream()
-  : bufSize(DEFAULT_BUF_SIZE), offset(0)
+  : bufSize(DEFAULT_BUF_SIZE), maxBufSize(MAX_BUF_SIZE), offset(0)
 {
   ptr = start = sentUpTo = new U8[bufSize];
   end = start + bufSize;
@@ -94,6 +94,13 @@ void BufferedOutStream::flush()
   }
 }
 
+void BufferedOutStream::setMaxBufferSize(size_t size)
+{
+  if (size < DEFAULT_BUF_SIZE)
+    size = DEFAULT_BUF_SIZE;
+  maxBufSize = size;
+}
+
 bool BufferedOutStream::hasBufferedData()
 {
   return sentUpTo != ptr;
@@ -127,42 +134,16 @@ void BufferedOutStream::overrun(size_t needed)
 
   // We'll need to allocate more buffer space...
 
-  if (needed > MAX_BUF_SIZE)
-    throw Exception("BufferedOutStream overrun: requested size of "
-                    "%lu bytes exceeds maximum of %lu bytes",
-                    (long unsigned)needed,
-                    (long unsigned)MAX_BUF_SIZE);
-
-  // A single message can be larger than the buffer limit (KasmVNC's binary
-  // clipboard allows 128 MiB), and the peer may not keep up with it. Rather
-  // than drop the client, wait for it to drain enough of the backlog, as
-  // before buffers grew dynamically; flushBuffer(true) throws TimedOut if the
-  // peer stops reading for the configured timeout.
-  if (totalNeeded > MAX_BUF_SIZE) {
-    while (needed + (ptr - sentUpTo) > MAX_BUF_SIZE) {
-      size_t len = ptr - sentUpTo;
-      flushBuffer(true);
-      offset += len - (ptr - sentUpTo);
-    }
-
-    if (sentUpTo == ptr)
-      ptr = sentUpTo = start;
-    totalNeeded = needed + (ptr - sentUpTo);
-
-    if (avail() >= needed)
-      return;
-
-    if (needed < bufSize - (ptr - sentUpTo)) {
-      memmove(start, sentUpTo, ptr - sentUpTo);
-      ptr = start + (ptr - sentUpTo);
-      sentUpTo = start;
-      return;
-    }
-  }
+  if (totalNeeded > maxBufSize)
+    throw Exception("BufferedOutStream overrun: buffer size of %lu bytes exceeds maximum of %lu bytes",
+                    static_cast<unsigned long>(totalNeeded),
+                    static_cast<unsigned long>(maxBufSize));
 
   newSize = DEFAULT_BUF_SIZE;
   while (newSize < totalNeeded)
     newSize *= 2;
+  if (newSize > maxBufSize)
+    newSize = maxBufSize;
 
   newBuffer = new U8[newSize];
   memcpy(newBuffer, sentUpTo, ptr - sentUpTo);
