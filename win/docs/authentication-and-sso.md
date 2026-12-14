@@ -1343,6 +1343,39 @@ users.
 | `os` | Linux | Only the Unix account Xvnc runs as can log in (`OsIdentity`) | That account |
 | `os` | Windows | Refused while another Windows account is signed in (11.2); admitted at the sign-in screen | The account signed in to the console |
 
+**Disconnect, Log out, idle lock and switch user (implemented 2026-12-14,
+Windows with `windows.sso.mode: password`).**
+
+- The web client has **Disconnect**: it ends the web login (token revoked, or
+  the user's Basic connections closed and the browser's credentials
+  replaced) and leaves the desktop running.
+- **Log out** is shown only when the server offers it (`desktop_logout` in
+  `GET /api/auth/info`): today the Windows service worker with single
+  sign-on. After a confirmation that names the desktop session and warns
+  about unsaved work, it ends the web login and posts
+  `{"desktop": true}` to `/api/auth/logout`; the worker signs the account out
+  of Windows (`WTSLogoffSession`) if it is the one signed in to the console,
+  and the login may control the desktop (not view-only). Event 2062. The
+  answer says whether the sign-out happened and why not.
+- **Idle lock.** When the last web connection to a signed-in, unlocked
+  session closes, the worker locks it after 10 s (a page reload reconnects
+  in time). Only a session a web connection used is locked, so someone
+  working at the PC is left alone. Single sign-on unlocks it at the next web
+  login. `LockWorkStation`, or disconnecting the session if Windows refuses
+  that. Event 2063.
+- **Switch user.** While the owner's session is locked and none of the
+  owner's web connections is open, any Windows account may connect, as
+  anyone at a locked PC may. A web login of another account that may control
+  the desktop asks to switch; once its connection is in, the worker
+  disconnects the locked session (its programs keep running) and the console
+  moves to a new session, the browser reconnects and single sign-on signs
+  the account in. Event 2064. Without single sign-on, or while the session is
+  unlocked or the owner is connected, other accounts are refused as before
+  (11.2).
+
+Linux: the server has no desktop sign-out hook, so the client shows only
+Disconnect; there is no idle lock or switch user.
+
 So several KasmVNC users with different roles can share one desktop with
 `kasmpasswd`, on both platforms. That covers the training case: the teacher
 logs in as an owner, the students as viewers.

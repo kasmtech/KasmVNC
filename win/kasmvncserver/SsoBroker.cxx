@@ -59,6 +59,9 @@ namespace {
     bool running = false;       // the pipe thread owns the pipe
     bool stopping = false;
     std::thread thread;
+    bool active = false;        // configured: hooks installed
+    std::string switchUser;     // sso::switchRequest()
+    ULONGLONG switchExpires = 0;
   };
 
   State& state()
@@ -322,6 +325,8 @@ namespace {
       std::lock_guard<std::mutex> lock(s.mutex);
       if (s.stopping || (s.ticket && GetTickCount64() < s.ticket->expires))
         return false;
+      if (!s.switchUser.empty() && GetTickCount64() < s.switchExpires)
+        return false;         // a switch of user is under way
     }
     WTSINFOEXW* info = nullptr;
     DWORD bytes = 0;
@@ -370,6 +375,17 @@ namespace {
     WTSFreeMemory(info);
     if (consoleUser.empty()) {
       scenario = "logon";
+    } else if (!sameAccount(consoleDomain, consoleUser, login.sid) && flags == WTS_SESSIONSTATE_LOCK) {
+      // Switch user, as at a locked PC. WinDesktop decides whether it may
+      // (no connection of the signed-in account) and disconnects the
+      // session; this login signs in at the sign-in screen that follows.
+      State& s = state();
+      std::lock_guard<std::mutex> lock(s.mutex);
+      s.switchUser = user;
+      s.switchExpires = GetTickCount64() + kasmsso::kTicketLifetimeMs;
+      vlog.info("%s asks to switch user away from %s's locked session", user.c_str(),
+                narrow(consoleDomain + L"\\" + consoleUser).c_str());
+      return;
     } else if (!sameAccount(consoleDomain, consoleUser, login.sid)) {
       vlog.info("No single sign-on for %s: %s is signed in on the console", user.c_str(),
                 narrow(consoleDomain + L"\\" + consoleUser).c_str());
@@ -478,6 +494,73 @@ namespace {
     return dir.substr(0, slash + 1) + kasmsso::kProviderDll;
   }
 
+  std::wstring widen(const std::string& s)
+  {
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
+    std::wstring w(n > 0 ? n : 0, L'\0');
+    if (n > 0)
+      MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), &w[0], n);
+    return w;
+  }
+
+  // A user account's binary SID, or empty.
+  std::vector<unsigned char> userSid(const std::string& name)
+  {
+    const std::wstring w = widen(name);
+    BYTE buf[SECURITY_MAX_SID_SIZE];
+    DWORD sidLen = sizeof(buf), domLen = 0;
+    SID_NAME_USE use;
+    LookupAccountNameW(nullptr, w.c_str(), buf, &sidLen, nullptr, &domLen, &use);
+    std::wstring dom(domLen ? domLen : 1, L'\0');
+    sidLen = sizeof(buf);
+    if (w.empty() || !LookupAccountNameW(nullptr, w.c_str(), buf, &sidLen, &dom[0], &domLen, &use) ||
+        use != SidTypeUser)
+      return {};
+    return std::vector<unsigned char>(buf, buf + GetLengthSid(buf));
+  }
+
+  // Web Log out with "desktop": signs the account out of Windows when it is
+  // the one signed in to this worker's console session. Programs in the
+  // session are closed; unsaved work is lost (the web client warns first).
+  bool signOutDesktop(const std::string& user, const char* ip, const char*& reason)
+  {
+    DWORD session = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &session);
+    if (WTSGetActiveConsoleSessionId() != session) {
+      reason = "this worker is not on the console session";
+      return false;
+    }
+    WTSINFOEXW* info = nullptr;
+    DWORD bytes = 0;
+    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session, WTSSessionInfoEx,
+                                     (LPWSTR*)&info, &bytes) || !info || info->Level != 1) {
+      if (info)
+        WTSFreeMemory(info);
+      reason = "the console session cannot be queried";
+      return false;
+    }
+    const std::wstring consoleUser = info->Data.WTSInfoExLevel1.UserName;
+    const std::wstring consoleDomain = info->Data.WTSInfoExLevel1.DomainName;
+    WTSFreeMemory(info);
+    if (consoleUser.empty()) {
+      reason = "nobody is signed in to Windows";
+      return false;
+    }
+    if (!sameAccount(consoleDomain, consoleUser, userSid(user))) {
+      reason = "another Windows account is signed in";
+      return false;
+    }
+    const std::string owner = narrow(consoleDomain + L"\\" + consoleUser);
+    if (!WTSLogoffSession(WTS_CURRENT_SERVER_HANDLE, session, FALSE)) {
+      vlog.error("Signing %s out of session %lu failed (error %lu)", owner.c_str(), session, GetLastError());
+      reason = "Windows refused the sign-out";
+      return false;
+    }
+    vlog.info("Signed %s out of Windows (session %lu) at the web user's request", owner.c_str(), session);
+    events::desktopSignedOut(ip ? ip : "", user, owner, session);
+    return true;
+  }
+
 } // namespace
 
 bool sso::configure(bool serviceWorker, bool tlsRequired, std::string& error)
@@ -513,8 +596,37 @@ bool sso::configure(bool serviceWorker, bool tlsRequired, std::string& error)
   }
   kasm::identity::setOsLoginHook(onLogin);
   kasm::identity::setOsLoginWanted(loginWanted);
+  kasm::identity::setDesktopSignOut(signOutDesktop);
+  {
+    std::lock_guard<std::mutex> lock(s.mutex);
+    s.active = true;
+  }
   vlog.info("Single sign-on: password (web logins sign the same Windows account in or unlock it)");
   return true;
+}
+
+bool sso::active()
+{
+  State& s = state();
+  std::lock_guard<std::mutex> lock(s.mutex);
+  return s.active && !s.stopping;
+}
+
+std::string sso::switchRequest()
+{
+  State& s = state();
+  std::lock_guard<std::mutex> lock(s.mutex);
+  if (s.switchUser.empty() || GetTickCount64() >= s.switchExpires)
+    return std::string();
+  return s.switchUser;
+}
+
+void sso::clearSwitchRequest()
+{
+  State& s = state();
+  std::lock_guard<std::mutex> lock(s.mutex);
+  s.switchUser.clear();
+  s.switchExpires = 0;
 }
 
 int sso::installProvider()
@@ -567,6 +679,7 @@ int sso::uninstallProvider()
 void sso::shutdown()
 {
   State& s = state();
+  kasm::identity::setDesktopSignOut(nullptr);
   kasm::identity::setOsLoginWanted(nullptr);
   kasm::identity::setOsLoginHook(nullptr);
   std::thread t;

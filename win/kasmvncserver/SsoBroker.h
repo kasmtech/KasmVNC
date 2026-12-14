@@ -38,6 +38,22 @@ namespace sso {
   // Drops any waiting ticket and stops the pipe. Call before exit.
   void shutdown();
 
+  // Whether this worker does single sign-on (password mode, as the
+  // service worker). It then also locks a session its browsers left
+  // (WinDesktop, ServicePolicy.h IdleLock), lets another account switch
+  // user away from a locked session, and signs users out of Windows on a
+  // web Log out (identity.h setDesktopSignOut).
+  bool active();
+
+  // A web login of another account found the console session locked and
+  // asked to switch user (onLogin). WinDesktop disconnects the locked
+  // session once that account's connection is in and the owner has none;
+  // single sign-on then signs the account in at the sign-in screen that
+  // follows. Returns the account's canonical user name while the request is
+  // fresh (kTicketLifetimeMs), else empty.
+  std::string switchRequest();
+  void clearSwitchRequest();
+
   // -InstallCredentialProvider / -UninstallCredentialProvider (elevated):
   // registers KasmVNCCredentialProvider.dll from the executable's folder
   // with COM and as a credential provider, or removes both registrations

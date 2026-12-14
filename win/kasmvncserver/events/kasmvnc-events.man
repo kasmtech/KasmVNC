@@ -174,6 +174,11 @@
             <data name="SessionOwner" inType="win:UnicodeString"/>
             <data name="SessionId" inType="win:UInt32"/>
           </template>
+          <template tid="T_ConsoleLocked">
+            <data name="SessionOwner" inType="win:UnicodeString"/>
+            <data name="SessionId" inType="win:UInt32"/>
+            <data name="Method" inType="win:UnicodeString"/>
+          </template>
         </templates>
 
         <events>
@@ -248,6 +253,12 @@
                  task="ConsoleAccess" keywords="win:AuditFailure" template="T_ConsoleAccess" message="$(string.e2060)"/>
           <event value="2061" symbol="KASMVNC_CONSOLE_ACCESS_ENDED" version="0" channel="Operational" level="win:Warning"
                  task="ConsoleAccess" template="T_ConsoleAccess" message="$(string.e2061)"/>
+          <event value="2062" symbol="KASMVNC_DESKTOP_SIGNED_OUT" version="0" channel="Operational" level="win:Informational"
+                 task="ConsoleAccess" keywords="win:AuditSuccess" template="T_ConsoleAccess" message="$(string.e2062)"/>
+          <event value="2063" symbol="KASMVNC_CONSOLE_LOCKED" version="0" channel="Operational" level="win:Informational"
+                 task="ConsoleAccess" template="T_ConsoleLocked" message="$(string.e2063)"/>
+          <event value="2064" symbol="KASMVNC_CONSOLE_USER_SWITCHED" version="0" channel="Operational" level="win:Informational"
+                 task="ConsoleAccess" template="T_ConsoleAccess" message="$(string.e2064)"/>
         </events>
       </provider>
     </events>
@@ -307,6 +318,9 @@
         <string id="e2055" value="A process that is not the Windows sign-in screen connected to the single sign-on pipe and was refused.%n%nPipe: %1%nClient process: %2%nReason: %3"/>
         <string id="e2060" value="A web user was refused because another Windows account is signed in to the session this server shows. Only that account may connect.%n%nAddress: %1%nUser: %2%nSession owner: %3%nSession: %4"/>
         <string id="e2061" value="A connection was closed because another Windows account signed in to the session this server shows.%n%nAddress: %1%nUser: %2%nSession owner: %3%nSession: %4"/>
+        <string id="e2062" value="A web user signed out of Windows from the browser (Log out). Programs in the session were closed.%n%nAddress: %1%nUser: %2%nSession owner: %3%nSession: %4"/>
+        <string id="e2063" value="The session was locked because its web connections had been closed for 10 seconds. Single sign-on unlocks it at the next web login.%n%nSession owner: %1%nSession: %2%nMethod: %3"/>
+        <string id="e2064" value="The locked session of another account was disconnected so that a web user can sign in (switch user). Its programs keep running.%n%nAddress: %1%nUser: %2%nSession owner: %3%nSession: %4"/>
       </stringTable>
     </resources>
   </localization>

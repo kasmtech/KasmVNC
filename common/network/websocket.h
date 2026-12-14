@@ -114,6 +114,13 @@ typedef struct {
     void (*getSessionsCb)(void *messager, char **buf);
 
     void (*get_system_stats_cb)(void *messager, const char **ptr, uint32_t *len);
+
+    /* Signing a web user out of their desktop session (Log out with
+     * "desktop": true, see identity.h). NULL, or available returning 0,
+     * where the platform cannot. signout returns nonzero on success, else
+     * sets *reason to a short constant. */
+    int (*desktopSignOutAvailableCb)(void);
+    int (*desktopSignOutCb)(const char *user, const char *ip, const char **reason);
 } settings_t;
 
 #ifdef __cplusplus

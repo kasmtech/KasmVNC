@@ -129,11 +129,67 @@ namespace kasmwin {
   // or drives another account's session, whatever their KasmVNC role;
   // anyone who authenticated may see the sign-in screen, to sign in there
   // or through single sign-on.
+  //
+  // switchable: the owner's session may be switched away from (see
+  // userSwitchable()). Then any Windows account may connect, to see the lock
+  // screen and switch user, as anyone at a locked PC may.
   inline bool consoleAccessAllowed(const std::vector<unsigned char>& owner,
-                                   const std::vector<unsigned char>& user)
+                                   const std::vector<unsigned char>& user,
+                                   bool switchable = false)
   {
-    return owner.empty() || (!user.empty() && owner == user);
+    return owner.empty() || (!user.empty() && (owner == user || switchable));
   }
+
+  // Whether another account may switch user away from the session's owner:
+  // single sign-on is on (it signs the other account in), the session is
+  // locked (nobody is using it) and none of the owner's web connections is
+  // open. The owner's programs keep running in the disconnected session.
+  inline bool userSwitchable(bool ssoOn, bool locked, unsigned ownerClients)
+  {
+    return ssoOn && locked && ownerClients == 0;
+  }
+
+  // Locks the session once the web connections that used it have been gone
+  // for a grace period, so a desktop a browser left behind does not stay
+  // unlocked on the console (single sign-on unlocks it again at the next
+  // login). Only a session some web connection used is locked: someone
+  // working at the PC itself, with no browser ever connected, is left alone.
+  // The grace period lets a page reload reconnect without a lock.
+  class IdleLock {
+  public:
+    explicit IdleLock(uint64_t graceMs) : grace(graceMs) {}
+
+    // Call periodically. clients: authenticated web connections now.
+    // signedIn: an account is signed in to the session; locked: the session
+    // is locked. Returns true once, when the session should be locked now.
+    bool update(uint64_t now, unsigned clients, bool signedIn, bool locked) {
+      if (!signedIn || locked) {
+        used = pending = false;
+        return false;
+      }
+      if (clients > 0) {
+        used = true;
+        pending = false;
+        return false;
+      }
+      if (!used)
+        return false;
+      if (!pending) {
+        pending = true;
+        deadline = now + grace;
+      }
+      if (now < deadline)
+        return false;
+      used = pending = false;
+      return true;
+    }
+
+  private:
+    uint64_t grace;
+    bool used = false;      // a web connection used the signed-in session
+    bool pending = false;   // the last one closed; deadline is set
+    uint64_t deadline = 0;
+  };
 
   inline std::string quoteArgument(const std::string& arg)
   {

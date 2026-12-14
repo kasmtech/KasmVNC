@@ -1227,13 +1227,31 @@ static int jwt_check(const char *token, const size_t len, struct kasm_jwt_identi
 
 /* GET /api/auth/info: tells the web client how to authenticate. Needs no
  * credentials in jwt mode; in basic mode the request has passed Basic auth. */
+static int desktop_signout_available(void) {
+    return settings.desktopSignOutAvailableCb && settings.desktopSignOutCb &&
+           settings.desktopSignOutAvailableCb();
+}
+
+/* GET /api/auth/info: tells the web client how to authenticate, and
+ * whether Log out can also sign the user out of their desktop session
+ * (desktop_logout; otherwise the client offers only Disconnect). Needs no
+ * credentials in jwt mode; in basic mode the request has passed Basic auth. */
 static void auth_info(ws_ctx_t *ws_ctx, const char *ip, const char *origip, const char *path) {
-    char body[128];
+    char body[192];
+    const char *desktop = desktop_signout_available() ? "true" : "false";
+#ifdef _WIN32
+    const char *os = "Windows";    /* desktop_os: names the session in the web client */
+#else
+    const char *os = "Linux";
+#endif
     if (kasm_jwt_enabled())
-        snprintf(body, sizeof(body), "{\"method\": \"jwt\", \"login\": %s}",
-                 kasm_jwt_login_enabled() ? "true" : "false");
+        snprintf(body, sizeof(body),
+                 "{\"method\": \"jwt\", \"login\": %s, \"desktop_logout\": %s, \"desktop_os\": \"%s\"}",
+                 kasm_jwt_login_enabled() ? "true" : "false", desktop, os);
     else
-        snprintf(body, sizeof(body), "{\"method\": \"basic\", \"login\": false}");
+        snprintf(body, sizeof(body),
+                 "{\"method\": \"basic\", \"login\": false, \"desktop_logout\": %s, \"desktop_os\": \"%s\"}",
+                 desktop, os);
     send_response(ws_ctx, 200, "OK", NULL, "application/json", body, "-", origip, ip, path);
 }
 
@@ -1348,10 +1366,49 @@ static void auth_login(ws_ctx_t *ws_ctx, const char *req, const char *ip,
  * (see the empty-password case in do_handshake). Every Basic session of
  * that user name closes, since requests do not say which browser sent them.
  *
- * Without web authentication there is nothing to end: 404. */
+ * Without web authentication there is nothing to end: 404.
+ *
+ * {"desktop": true} also signs the user out of their desktop session where
+ * the platform can (desktop_logout in /api/auth/info), for a login that may
+ * control the desktop. The web login ends either way; the answer says
+ * whether the desktop sign-out happened ("desktop_logged_out") and if not,
+ * why ("desktop_error"). */
+static int logout_wants_desktop(const char *req) {
+    const char *body = strstr(req, "\r\n\r\n");
+    cJSON *json = body ? cJSON_Parse(body + 4) : NULL;
+    const int wanted = json && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json, "desktop"));
+    cJSON_Delete(json);
+    return wanted;
+}
+
+/* Fills out with the logout answer, signing user out of the desktop first
+ * when the request asks for it. */
+static void logout_answer(const char *req, const char *user, const int write,
+                          const char *ip, char *out, const size_t outlen) {
+    if (!logout_wants_desktop(req)) {
+        snprintf(out, outlen, "{\"logged_out\": true}");
+        return;
+    }
+    const char *reason = "this server cannot sign users out of their desktop";
+    int ok = 0;
+    if (!write)
+        reason = "a view-only login cannot sign the desktop out";
+    else if (desktop_signout_available())
+        ok = settings.desktopSignOutCb(user, ip, &reason);
+    if (ok) {
+        wserr("User %s signed out of the desktop session\n", user);
+        snprintf(out, outlen, "{\"logged_out\": true, \"desktop_logged_out\": true}");
+    } else {
+        wserr("Desktop sign-out of %s refused: %s\n", user, reason);
+        // reason is one of the hook's constants: no quotes or backslashes.
+        snprintf(out, outlen, "{\"logged_out\": true, \"desktop_logged_out\": false, \"desktop_error\": \"%s\"}",
+                 reason);
+    }
+}
+
 static void auth_logout(ws_ctx_t *ws_ctx, const char *req, const int jwt_mode,
                         const char *ip, const char *origip, const char *path) {
-    const char *ok = "{\"logged_out\": true}";
+    char ok[512];
     size_t clen;
 
     if (strncmp(req, "POST ", 5)) {
@@ -1384,6 +1441,8 @@ static void auth_logout(ws_ctx_t *ws_ctx, const char *req, const int jwt_mode,
         kasm_identity_forget(ws_ctx->user);
         wserr("User %s logged out (Basic connections closed)\n", ws_ctx->user);
         kasm_audit(KASM_AUDIT_LOGOUT, ip, ws_ctx->user, "basic connections");
+        // With IdentitySource os, jwt holds the login's permissions.
+        logout_answer(req, ws_ctx->user, ws_ctx->jwt_auth && ws_ctx->jwt.write, ip, ok, sizeof(ok));
         send_response(ws_ctx, 200, "OK", NULL, "application/json", ok, ws_ctx->user,
                       origip, ip, path);
         return;
@@ -1398,13 +1457,15 @@ static void auth_logout(ws_ctx_t *ws_ctx, const char *req, const int jwt_mode,
         kasm_identity_forget(id.user);
         wserr("User %s logged out (token revoked)\n", id.user);
         kasm_audit(KASM_AUDIT_LOGOUT, ip, id.user, "token");
+        logout_answer(req, id.user, id.write, ip, ok, sizeof(ok));
         send_response(ws_ctx, 200, "OK", NULL, "application/json", ok, id.user,
                       origip, ip, path);
         return;
     }
     if (tok && !strcmp(reason, KASM_JWT_REVOKED)) {
         // Logged out already (a second click, another tab of the same login).
-        send_response(ws_ctx, 200, "OK", NULL, "application/json", ok, "-", origip, ip, path);
+        send_response(ws_ctx, 200, "OK", NULL, "application/json", "{\"logged_out\": true}", "-",
+                      origip, ip, path);
         return;
     }
     if (tok && toklen > 8192)

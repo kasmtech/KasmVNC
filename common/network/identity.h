@@ -93,7 +93,24 @@ namespace kasm::identity {
 }
 #endif
 
+#include <functional>
+#include <string>
+
 namespace kasm::identity {
+    // Signing a web user out of their desktop session: Log out in the web
+    // client, as opposed to Disconnect, which leaves the desktop running.
+    // A platform that can do it installs the hook: the Windows service
+    // worker with single sign-on (SsoBroker). Elsewhere there is no hook,
+    // desktopSignOutAvailable() is false and the web client offers only
+    // Disconnect. The hook gets the canonical user name and the client
+    // address, and returns false with a short constant reason when it did
+    // not sign the user out. It runs on a connection thread.
+    using DesktopSignOut = std::function<bool(const std::string &user, const char *ip,
+                                              const char *&reason)>;
+    void setDesktopSignOut(DesktopSignOut signOut);
+    bool desktopSignOutAvailable();
+    bool desktopSignOut(const std::string &user, const char *ip, const char *&reason);
+
     // Reads IdentitySource and its parameters. Throws rdr::Exception for a
     // configuration that cannot be enforced (unknown source, no libpam, a
     // group that does not resolve), so the server does not start with a

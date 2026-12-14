@@ -120,6 +120,9 @@ something else.
 | 2055 | Warning | Audit Failure | A process other than LogonUI connected to the single sign-on pipe | Pipe, ClientPid, Reason |
 | 2060 | Warning | Audit Failure | Web user refused: another Windows account is signed in to the session the server shows | Address, User, SessionOwner, SessionId |
 | 2061 | Warning | | Connection closed: another Windows account signed in to the session the server shows | Address, User, SessionOwner, SessionId |
+| 2062 | Information | Audit Success | A web user signed out of Windows from the browser (Log out) | Address, User, SessionOwner, SessionId |
+| 2063 | Information | | The session was locked 10 s after its last web connection closed | SessionOwner, SessionId, Method (`lock` or `disconnect`) |
+| 2064 | Information | | Switch user: another account's locked session was disconnected so a web user can sign in | Address, User, SessionOwner, SessionId |
 
 Notes:
 
@@ -151,7 +154,16 @@ Notes:
   not tell who is signed in and admitted nobody. A sign-in that moves the
   console to another session (a reconnect) restarts the worker instead,
   which ends every connection (2001).
-- 2000/2001, 2010-2012, 2050-2055 and 2060/2061 come from the worker, which runs in the console
+- 2062-2064 need `windows.sso.mode: password`. 2062 is Log out in the web
+  client (Disconnect leaves the session running and writes only 2012).
+  2063 locks only a session a web connection used, so someone working at the
+  PC itself is never locked; Method `disconnect` means `LockWorkStation`
+  failed and the session was disconnected instead (also behind the sign-in
+  screen). 2064 is written when another account's web login finds the
+  session locked with none of the owner's connections open; the console then
+  moves to a new session (worker restart) where single sign-on signs that
+  account in. The owner's programs keep running in the disconnected session.
+- 2000/2001, 2010-2012, 2050-2055 and 2060-2064 come from the worker, which runs in the console
   session. The service events (1000-1012, 1040, 2020, 2021, 2030) come from
   the service process. Both write to the same channels.
 - The interactive server (not the service) writes the same events when the

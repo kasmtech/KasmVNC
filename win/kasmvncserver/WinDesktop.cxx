@@ -27,6 +27,7 @@
 
 #include "EventLog.h"
 #include "ServicePolicy.h"
+#include "SsoBroker.h"
 
 using namespace kasmwin;
 using namespace network;
@@ -402,6 +403,12 @@ void WinDesktop::followInputDesktop()
 // login is a Windows account, and only the account signed in to this
 // session may connect: anyone else would watch and drive another person's
 // desktop. Anyone who authenticated may see the sign-in screen.
+//
+// With single sign-on, a session its browsers left is locked after a grace
+// period (IdleLock), and another account may switch user away from a locked
+// session nobody is connected to, as anyone at a locked PC may: the worker
+// disconnects the session (its programs keep running) and single sign-on
+// signs the other account in at the sign-in screen that follows.
 
 namespace {
   std::wstring wideUtf8(const std::string& s)
@@ -467,6 +474,7 @@ void WinDesktop::refreshSessionOwner()
 {
   std::vector<unsigned char> sid;
   std::string name;
+  bool locked = false;
   WTSINFOEXW* info = nullptr;
   DWORD bytes = 0;
   if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, ownSession, WTSSessionInfoEx,
@@ -474,6 +482,7 @@ void WinDesktop::refreshSessionOwner()
     const WTSINFOEX_LEVEL1_W& l1 = info->Data.WTSInfoExLevel1;
     const std::wstring user = l1.UserName, domain = l1.DomainName;
     if (!user.empty()) {
+      locked = l1.SessionFlags == WTS_SESSIONSTATE_LOCK;
       const std::wstring full = domain.empty() ? user : domain + L"\\" + user;
       name = narrowUtf8(full);
       sid = lookupUserSid(full);
@@ -493,6 +502,76 @@ void WinDesktop::refreshSessionOwner()
   }
   ownerSid = sid;
   ownerName = name;
+  ownerLocked = locked;
+}
+
+void WinDesktop::countClients(unsigned& owner, unsigned& other)
+{
+  owner = other = 0;
+  if (!server)
+    return;
+  // Counts; drops nobody.
+  server->closeClientsIf(
+    [&](const std::string& user, const char*) {
+      if (!ownerSid.empty() && accountSid(user) == ownerSid)
+        owner++;
+      else
+        other++;
+      return false;
+    },
+    "");
+}
+
+bool WinDesktop::switchable(unsigned ownerClients) const
+{
+  return !ownerSid.empty() && ownerSid != unknownOwner &&
+         userSwitchable(sso::active(), ownerLocked, ownerClients);
+}
+
+// Locks the console session; LockWorkStation from this SYSTEM process in
+// the session, or, should Windows refuse that, disconnecting the session,
+// which also leaves its programs running behind the sign-in screen.
+void WinDesktop::lockSession()
+{
+  const char* method = "lock";
+  if (!LockWorkStation()) {
+    const DWORD err = GetLastError();
+    if (!WTSDisconnectSession(WTS_CURRENT_SERVER_HANDLE, ownSession, FALSE)) {
+      vlog.error("Cannot lock session %lu (LockWorkStation error %lu, WTSDisconnectSession error %lu)",
+                 ownSession, err, GetLastError());
+      return;
+    }
+    vlog.info("LockWorkStation failed (error %lu); disconnected session %lu instead", err, ownSession);
+    method = "disconnect";
+  }
+  vlog.info("Locked %s's session %lu: its web connections closed", ownerName.c_str(), ownSession);
+  events::consoleLocked(ownerName, ownSession, method);
+}
+
+// Switch user: disconnects the owner's locked session for another
+// account's web login. The console moves to a new session with the
+// sign-in screen; the service restarts the worker there, the web clients
+// reconnect (closeClientsForReconnect) and single sign-on signs the
+// account in.
+void WinDesktop::switchUser(const std::string& user)
+{
+  std::string ip;
+  server->closeClientsIf(
+    [&](const std::string& u, const char* address) {
+      if (u == user && ip.empty())
+        ip = clientIp(address);
+      return false;
+    },
+    "");
+  vlog.info("Switching user: disconnecting %s's locked session %lu for %s", ownerName.c_str(), ownSession,
+            user.c_str());
+  if (!WTSDisconnectSession(WTS_CURRENT_SERVER_HANDLE, ownSession, FALSE)) {
+    vlog.error("Cannot disconnect session %lu to switch user (error %lu)", ownSession, GetLastError());
+    sso::clearSwitchRequest();
+    return;
+  }
+  switchingUser = true;
+  events::consoleUserSwitched(ip, user, ownerName, ownSession);
 }
 
 bool WinDesktop::authorizeUser(const char* user, const char* address,
@@ -501,7 +580,9 @@ bool WinDesktop::authorizeUser(const char* user, const char* address,
   if (!kasm_identity_os())
     return true;
   refreshSessionOwner();
-  if (consoleAccessAllowed(ownerSid, accountSid(user ? user : "")))
+  unsigned own = 0, other = 0;
+  countClients(own, other);
+  if (consoleAccessAllowed(ownerSid, accountSid(user ? user : ""), switchable(own)))
     return true;
   const std::string ip = clientIp(address);
   vlog.info("Refused %s from %s: %s is signed in to session %lu", user ? user : "",
@@ -520,11 +601,34 @@ void WinDesktop::enforceSessionOwner()
   if (!server || !kasm_identity_os())
     return;
   refreshSessionOwner();
+  unsigned own = 0, other = 0;
+  countClients(own, other);
+  if (sso::active() && !switchingUser &&
+      idleLock.update(GetTickCount64(), own + other, !ownerSid.empty(), ownerLocked)) {
+    lockSession();
+    refreshSessionOwner();
+  }
   if (ownerSid.empty())
     return;
+  const bool sw = switchable(own);
+  if (sw && !switchingUser) {
+    const std::string req = sso::switchRequest();
+    bool connected = false;
+    if (!req.empty())
+      server->closeClientsIf(
+        [&](const std::string& user, const char*) {
+          connected |= user == req;
+          return false;
+        },
+        "");
+    if (connected) {
+      switchUser(req);
+      return;
+    }
+  }
   server->closeClientsIf(
-    [this](const std::string& user, const char* address) {
-      if (consoleAccessAllowed(ownerSid, accountSid(user)))
+    [this, sw](const std::string& user, const char* address) {
+      if (consoleAccessAllowed(ownerSid, accountSid(user), sw))
         return false;
       const std::string ip = clientIp(address);
       vlog.info("Closing %s from %s: %s signed in to session %lu", user.c_str(), ip.c_str(),

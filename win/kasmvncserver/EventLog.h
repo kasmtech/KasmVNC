@@ -77,6 +77,15 @@ namespace events {
                             const std::string& owner, uint32_t session);
   void consoleAccessEnded(const std::string& address, const std::string& user,
                           const std::string& owner, uint32_t session);
+  // Single sign-on: Log out signed the account out of Windows (2062); the
+  // session was locked after its web connections closed (2063, method
+  // "lock" or "disconnect"); another account switched user away from a
+  // locked session (2064).
+  void desktopSignedOut(const std::string& address, const std::string& user,
+                        const std::string& owner, uint32_t session);
+  void consoleLocked(const std::string& owner, uint32_t session, const char* method);
+  void consoleUserSwitched(const std::string& address, const std::string& user,
+                           const std::string& owner, uint32_t session);
   void ssoPipeClientRejected(const std::string& pipe, uint32_t pid,
                              const char* reason);                     // 2055
   // 2000, 2001, 2010, 2011, 2012 and 2040 come from network/audit.h.

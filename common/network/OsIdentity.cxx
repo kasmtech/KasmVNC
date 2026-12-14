@@ -478,6 +478,15 @@ namespace {
     bool osLoginWanted() { return false; }
 #endif
 
+    std::mutex &signOutMutex() {
+        static auto *m = new std::mutex();
+        return *m;
+    }
+    kasm::identity::DesktopSignOut &signOutHook() {
+        static auto *hook = new kasm::identity::DesktopSignOut();
+        return *hook;
+    }
+
 } // namespace
 
 namespace kasm::identity {
@@ -512,6 +521,30 @@ namespace kasm::identity {
         osLoginWantedFn() = std::move(wanted);
     }
 #endif
+
+    void setDesktopSignOut(DesktopSignOut signOut) {
+        std::lock_guard<std::mutex> lock(signOutMutex());
+        signOutHook() = std::move(signOut);
+    }
+
+    bool desktopSignOutAvailable() {
+        std::lock_guard<std::mutex> lock(signOutMutex());
+        return static_cast<bool>(signOutHook());
+    }
+
+    bool desktopSignOut(const std::string &user, const char *ip, const char *&reason) {
+        DesktopSignOut hook;
+        {
+            std::lock_guard<std::mutex> lock(signOutMutex());
+            hook = signOutHook();
+        }
+        if (!hook) {
+            reason = "this server cannot sign users out of their desktop";
+            return false;
+        }
+        reason = "";
+        return hook(user, ip ? ip : "", reason);
+    }
 
 } // namespace kasm::identity
 

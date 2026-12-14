@@ -588,6 +588,19 @@ static void get_system_stats_cb(void *messager, const char **ptr, uint32_t *len)
     msgr->netGetSystemStats(ptr, len);
 }
 
+static int desktopSignOutAvailableCb()
+{
+  return kasm::identity::desktopSignOutAvailable() ? 1 : 0;
+}
+
+static int desktopSignOutCb(const char *user, const char *ip, const char **reason)
+{
+  const char *why = "";
+  const bool ok = kasm::identity::desktopSignOut(user ? user : "", ip, why);
+  *reason = why;
+  return ok ? 1 : 0;
+}
+
 #if OPENSSL_VERSION_NUMBER < 0x1010000f
 
 static pthread_mutex_t *sslmutex;
@@ -749,6 +762,8 @@ WebsocketListener::WebsocketListener(const struct sockaddr *listenaddr,
   settings.clearClipboardCb = clearClipboardCb;
   settings.getSessionsCb = getSessionsCb;
   settings.get_system_stats_cb = get_system_stats_cb;
+  settings.desktopSignOutAvailableCb = desktopSignOutAvailableCb;
+  settings.desktopSignOutCb = desktopSignOutCb;
 
   openssl_threads();
 

@@ -41,6 +41,7 @@
 
 #include "DxgiCapture.h"
 #include "InputDesktop.h"
+#include "ServicePolicy.h"
 #include "SessionMode.h"
 #include "VirtualDisplay.h"
 #include "WinClipboard.h"
@@ -140,6 +141,13 @@ namespace kasmwin {
     void refreshSessionOwner();
     void enforceSessionOwner();
     const std::vector<unsigned char>& accountSid(const std::string& name);
+    // Authenticated web connections of the session's owner and of others.
+    void countClients(unsigned& owner, unsigned& other);
+    // Single sign-on: another account may switch user away from the
+    // owner's locked session (ServicePolicy.h userSwitchable).
+    bool switchable(unsigned ownerClients) const;
+    void lockSession();
+    void switchUser(const std::string& user);
 
     // virtual_display
     void initVirtualDisplay();
@@ -175,8 +183,11 @@ namespace kasmwin {
     DWORD ownSession = 0;                  // the session this process runs in
     std::vector<unsigned char> ownerSid;   // its account; empty: sign-in screen
     std::string ownerName;
+    bool ownerLocked = false;              // the session is locked
     std::map<std::string, std::vector<unsigned char>> sidCache;  // web user -> SID
     ULONGLONG nextOwnerCheck = 0;
+    IdleLock idleLock{10000};              // single sign-on: lock 10 s after the last connection
+    bool switchingUser = false;            // the session was disconnected for another account
   };
 
 }
