@@ -74,6 +74,9 @@ namespace rfb {
     // Tells a client that supports it that the server restarts and it should
     // connect again (disconnect notice, reconnect flag), then closes.
     void closeForReconnect(const char* reason);
+    // Tells a client that supports it that another connection took over the
+    // session (disconnect notice, superseded flag), then closes.
+    void closeSuperseded(const char* reason);
 
     // processMessages() processes incoming messages from the client, invoking
     // various callbacks as a result.  It continues to process messages until

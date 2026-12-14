@@ -135,6 +135,11 @@ namespace rfb {
     // restarting and they should connect again.
     void closeClientsForReconnect(const char* reason);
 
+    // Closes every client except 'except', telling those that support it
+    // that another connection took over the session (they must not
+    // reconnect, which would take it back).
+    void closeClientsSuperseded(const char* reason, network::Socket* except);
+
     // Closes every authenticated client whose user name and address 'drop'
     // selects; returns how many it closed.
     unsigned closeClientsIf(const std::function<bool(const std::string& user,

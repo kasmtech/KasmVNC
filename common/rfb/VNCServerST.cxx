@@ -792,6 +792,17 @@ void VNCServerST::closeClientsForReconnect(const char* reason)
   }
 }
 
+void VNCServerST::closeClientsSuperseded(const char* reason,
+                                        network::Socket* except)
+{
+  std::list<VNCSConnectionST*>::iterator i, next_i;
+  for (i=clients.begin(); i!=clients.end(); i=next_i) {
+    next_i = i; next_i++;
+    if ((*i)->getSock() != except)
+      (*i)->closeSuperseded(reason);
+  }
+}
+
 unsigned VNCServerST::closeClientsIf(
   const std::function<bool(const std::string& user, const char* address)>& drop,
   const char* reason)

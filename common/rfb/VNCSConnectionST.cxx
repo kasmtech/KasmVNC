@@ -246,6 +246,18 @@ void VNCSConnectionST::closeForReconnect(const char* reason)
   close(reason);
 }
 
+void VNCSConnectionST::closeSuperseded(const char* reason)
+{
+  if (authenticated() && cp.supportsDisconnectNotify) {
+    try {
+      writer()->writeDisconnectNotify(false, reason, false, true);
+    } catch (rdr::Exception& e) {
+      vlog.debug("Failed to send disconnect notice: %s", e.str());
+    }
+  }
+  close(reason);
+}
+
 void VNCSConnectionST::close(const char* reason)
 {
   // Log the reason for the close
@@ -955,7 +967,8 @@ void VNCSConnectionST::clientInit(bool shared)
     if (rfb::Server::disconnectClients && (accessRights & AccessNonShared)) {
       // - Close all the other connected clients
       vlog.debug("non-shared connection - closing clients");
-      server->closeClients("Non-shared connection requested", getSock());
+      server->closeClientsSuperseded("Another connection took over the session",
+                                     getSock());
     } else {
       // - Refuse this connection if there are existing clients, in addition to
       // this one
