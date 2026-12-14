@@ -15,6 +15,7 @@
 
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -87,10 +88,10 @@ namespace {
     // closest to expiry is forgotten first, and the server logs it.
     constexpr size_t LOGOUT_MAX_TOKENS = 16384;
     constexpr size_t LOGOUT_MAX_USERS = 4096;
-    constexpr long long LOGOUT_BASIC_HOLD = 120;    // seconds; proxies poll every second
+    constexpr long long LOGOUT_MIN_HOLD = 120;    // seconds; proxies poll every second
 
     kasm::jwt::LogoutRegistry &logouts() {
-        static auto *r = new kasm::jwt::LogoutRegistry(LOGOUT_MAX_TOKENS, LOGOUT_MAX_USERS, LOGOUT_BASIC_HOLD);
+        static auto *r = new kasm::jwt::LogoutRegistry(LOGOUT_MAX_TOKENS, LOGOUT_MAX_USERS, LOGOUT_MIN_HOLD);
         return *r;
     }
 
@@ -304,7 +305,8 @@ int kasm_jwt_verify(const char *token, size_t len, struct kasm_jwt_identity *id,
         }
         return 0;
     }
-    if (logouts().tokenRevoked(claims.tokenId, std::time(nullptr))) {
+    if (logouts().tokenRevoked(claims.tokenId, std::time(nullptr)) ||
+        logouts().userTokenEnded(claims.subject, claims.issuedAt, std::time(nullptr))) {
         *reason = KASM_JWT_REVOKED;
         return 0;
     }
@@ -335,11 +337,22 @@ int kasm_web_logout_token(const struct kasm_jwt_identity *id) {
     return 1;
 }
 
-void kasm_web_logout_basic(const char *user) {
+void kasm_web_logout_user(const char *user, long long token_expires) {
     if (!user || !user[0])
         return;
+    long long lifetime;
+    {
+        State &s = state();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        lifetime = s.lifetime;
+    }
+    // Refuse the user's tokens as long as one issued before now could be
+    // accepted: our own last lifetime + leeway, or longer when the token
+    // presented says so (an external issuer).
+    const long long now = std::time(nullptr);
+    const long long until = std::max(now + lifetime, token_expires) + leeway();
     auto &r = logouts();
-    r.endBasicSessions(user, std::time(nullptr));
+    r.endUserSessions(user, until, now);
     publishGeneration(r.generation());
 }
 
@@ -347,8 +360,8 @@ unsigned long long kasm_web_logout_generation(void) {
     return logoutGeneration.load();
 }
 
-int kasm_web_logout_ended(const char *token_id, const char *basic_user, unsigned long long since) {
-    return logouts().ended(token_id ? token_id : "", basic_user, since, std::time(nullptr));
+int kasm_web_logout_ended(const char *token_id, const char *user, unsigned long long since) {
+    return logouts().ended(token_id ? token_id : "", user, since, std::time(nullptr));
 }
 
 size_t kasm_jwt_issue(const char *user, int read, int write, int owner, char *out, size_t outlen,

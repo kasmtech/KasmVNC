@@ -134,9 +134,13 @@ Notes:
   Bytes is 0 when the size is not known (a clipboard announcement without
   data).
 - 2012 is logged for each `POST /api/auth/logout`. Ended says what it ended:
-  `token` (the token is refused until it expires and its connections close)
-  or `basic connections` (the user's Basic-authenticated connections close;
-  a Basic password cannot be revoked by the server).
+  for a Disconnect, `token` (that browser's token is refused until it
+  expires and its connections close) or `basic login` (that browser's Basic
+  login ended; a Basic password cannot be revoked by the server); for a
+  Log out, `all connections` (every connection of the user closes and the
+  user's earlier tokens are refused). Before 2026-12-14 a Basic logout
+  logged `basic connections` and closed all of the user's Basic
+  connections.
 - 2051 means the credential provider received the ticket, not that Windows
   accepted it: Windows records the logon itself in the Security log (4624
   logon type 2 or 7, process `LogonUI.exe`; 4625 on failure) where audit

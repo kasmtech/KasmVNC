@@ -70,13 +70,16 @@ int kasm_jwt_session_take(const char *identity, struct kasm_jwt_identity *id);
 /*
  * Web logout (POST /api/auth/logout). These work in every WebAuthMethod.
  *
- * kasm_web_logout_token: kasm_jwt_verify refuses the token (id->token_id)
- * until it expires, and every websocket opened with it closes. Returns 0
- * if id names no token.
+ * kasm_web_logout_token (Disconnect, and part of Log Out): kasm_jwt_verify
+ * refuses the token (id->token_id) until it expires, and every websocket
+ * opened with it closes. Returns 0 if id names no token.
  *
- * kasm_web_logout_basic: the websockets user opened with HTTP Basic before
- * this call close. A Basic password cannot be revoked: the browser keeps
- * sending it until the web client replaces it (see webauth.js).
+ * kasm_web_logout_user (Log Out): every websocket user opened before this
+ * call closes, however it was authenticated, and the user's tokens issued
+ * at or before it (by "iat") are refused while one could still be valid:
+ * this server's token lifetime, or token_expires (the presented token's,
+ * 0 if none) when later. A Basic password cannot be revoked: the browser
+ * keeps sending it until the web client replaces it (see webauth.js).
  *
  * kasm_web_logout_generation: a counter that changes with every logout. A
  * websocket records it before its credentials are checked, and the proxy
@@ -84,12 +87,12 @@ int kasm_jwt_session_take(const char *identity, struct kasm_jwt_identity *id);
  * unchanged no lock is needed.
  *
  * kasm_web_logout_ended: nonzero when a websocket that recorded generation
- * since must close. token_id is "" and basic_user NULL when not applicable.
+ * since must close. token_id is "" and user NULL when not applicable.
  */
 int kasm_web_logout_token(const struct kasm_jwt_identity *id);
-void kasm_web_logout_basic(const char *user);
+void kasm_web_logout_user(const char *user, long long token_expires);
 unsigned long long kasm_web_logout_generation(void);
-int kasm_web_logout_ended(const char *token_id, const char *basic_user, unsigned long long since);
+int kasm_web_logout_ended(const char *token_id, const char *user, unsigned long long since);
 
 #ifdef __cplusplus
 }

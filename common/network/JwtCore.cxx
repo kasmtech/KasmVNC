@@ -639,6 +639,7 @@ namespace kasm::jwt {
         out.subject = sub;
         out.issuer = iss;
         out.expires = exp;
+        out.issuedAt = iat;
         out.tokenId = base64urlEncode(std::string_view(reinterpret_cast<char *>(digest), dlen));
         return Result::ok;
     }
@@ -646,13 +647,13 @@ namespace kasm::jwt {
     // --- logout
 
     LogoutRegistry::LogoutRegistry(size_t tokensMax, size_t usersMax, long long hold)
-        : maxTokens(tokensMax), maxUsers(usersMax), basicHold(hold) {}
+        : maxTokens(tokensMax), maxUsers(usersMax), minHold(hold) {}
 
     void LogoutRegistry::prune(long long now) {
         for (auto it = revoked.begin(); it != revoked.end();)
             it = now >= it->second ? revoked.erase(it) : std::next(it);
-        for (auto it = basic.begin(); it != basic.end();)
-            it = now - it->second.at > basicHold ? basic.erase(it) : std::next(it);
+        for (auto it = userLogouts.begin(); it != userLogouts.end();)
+            it = now >= it->second.until ? userLogouts.erase(it) : std::next(it);
     }
 
     bool LogoutRegistry::revokeToken(const std::string &tokenId, long long until, long long now) {
@@ -682,21 +683,34 @@ namespace kasm::jwt {
         return it != revoked.end() && now < it->second;
     }
 
-    void LogoutRegistry::endBasicSessions(const std::string &user, long long now) {
+    void LogoutRegistry::endUserSessions(const std::string &user, long long until, long long now) {
         if (user.empty() || !maxUsers)
             return;
         std::lock_guard<std::mutex> lock(mutex);
         prune(now);
-        if (!basic.count(user)) {
-            while (basic.size() >= maxUsers) {
-                auto oldest = std::min_element(basic.begin(), basic.end(),
+        long long keep = std::max(until, now + minHold);
+        const auto prev = userLogouts.find(user);
+        if (prev != userLogouts.end()) {
+            // An earlier Log Out may cover tokens that live longer.
+            keep = std::max(keep, prev->second.until);
+        } else {
+            while (userLogouts.size() >= maxUsers) {
+                auto oldest = std::min_element(userLogouts.begin(), userLogouts.end(),
                     [](const auto &a, const auto &b) { return a.second.generation < b.second.generation; });
-                basic.erase(oldest);
+                userLogouts.erase(oldest);
             }
         }
         // A websocket authenticated before this records a smaller generation
         // than the logout's; one authenticated afterwards, an equal one.
-        basic[user] = {++gen, now};
+        userLogouts[user] = {++gen, now, keep};
+    }
+
+    bool LogoutRegistry::userTokenEnded(const std::string &user, long long issuedAt, long long now) {
+        if (user.empty() || issuedAt <= 0)
+            return false;
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto it = userLogouts.find(user);
+        return it != userLogouts.end() && now < it->second.until && issuedAt <= it->second.at;
     }
 
     uint64_t LogoutRegistry::generation() {
@@ -704,16 +718,16 @@ namespace kasm::jwt {
         return gen;
     }
 
-    bool LogoutRegistry::ended(const std::string &tokenId, const char *basicUser, uint64_t since, long long now) {
+    bool LogoutRegistry::ended(const std::string &tokenId, const char *user, uint64_t since, long long now) {
         std::lock_guard<std::mutex> lock(mutex);
         if (!tokenId.empty()) {
             const auto it = revoked.find(tokenId);
             if (it != revoked.end() && now < it->second)
                 return true;
         }
-        if (basicUser) {
-            const auto it = basic.find(basicUser);
-            if (it != basic.end() && it->second.generation > since)
+        if (user && user[0]) {
+            const auto it = userLogouts.find(user);
+            if (it != userLogouts.end() && it->second.generation > since)
                 return true;
         }
         return false;
@@ -726,7 +740,7 @@ namespace kasm::jwt {
 
     size_t LogoutRegistry::users() {
         std::lock_guard<std::mutex> lock(mutex);
-        return basic.size();
+        return userLogouts.size();
     }
 
     size_t LogoutRegistry::evicted() {

@@ -1354,25 +1354,30 @@ static void auth_login(ws_ctx_t *ws_ctx, const char *req, const char *ip,
     memset(out, 0, sizeof(out));
 }
 
-/* POST /api/auth/logout: ends the web login the request carries.
+/* POST /api/auth/logout.
  *
- * jwt: the presented token is refused until it expires, the websockets
- * opened with it close, and with IdentitySource os the user's cached Basic
- * successes are dropped. A token already logged out gets 200 again.
+ * Disconnect (no body, or {}): ends the web login of this browser only;
+ * the user's other browsers stay connected.
+ *  - jwt: the presented token is refused until it expires and the
+ *    websockets opened with it close. A token already logged out gets 200
+ *    again.
+ *  - basic: the server cannot revoke a password, which the browser keeps
+ *    sending, and cannot tell which browser sent a request, so it closes
+ *    nothing: the web client has already closed its own connection, and
+ *    then replaces the browser's credentials (see the empty-password case
+ *    in do_handshake).
+ * Either way, with IdentitySource os the user's cached OS logon is dropped.
  *
- * basic: the server cannot revoke a password, which the browser keeps
- * sending. The user's Basic websockets close and the OS credential cache
- * forgets the user; the web client then replaces the browser's credentials
- * (see the empty-password case in do_handshake). Every Basic session of
- * that user name closes, since requests do not say which browser sent them.
+ * Log Out ({"desktop": true}): ends every web login of the user, then signs
+ * them out of their desktop session where the platform can (desktop_logout
+ * in /api/auth/info), for a login that may control the desktop. Every
+ * websocket of that user closes, however it was authenticated, and the
+ * user's tokens issued before now are refused (kasm_web_logout_user). The
+ * web logins end even when the desktop sign-out is refused; the answer says
+ * whether it happened ("desktop_logged_out") and if not, why
+ * ("desktop_error").
  *
- * Without web authentication there is nothing to end: 404.
- *
- * {"desktop": true} also signs the user out of their desktop session where
- * the platform can (desktop_logout in /api/auth/info), for a login that may
- * control the desktop. The web login ends either way; the answer says
- * whether the desktop sign-out happened ("desktop_logged_out") and if not,
- * why ("desktop_error"). */
+ * Without web authentication there is nothing to end: 404. */
 static int logout_wants_desktop(const char *req) {
     const char *body = strstr(req, "\r\n\r\n");
     cJSON *json = body ? cJSON_Parse(body + 4) : NULL;
@@ -1436,11 +1441,18 @@ static void auth_logout(ws_ctx_t *ws_ctx, const char *req, const int jwt_mode,
         return;
     }
 
+    const int everywhere = logout_wants_desktop(req);
     if (!jwt_mode) {
-        kasm_web_logout_basic(ws_ctx->user);
+        if (everywhere)
+            kasm_web_logout_user(ws_ctx->user, 0);
         kasm_identity_forget(ws_ctx->user);
-        wserr("User %s logged out (Basic connections closed)\n", ws_ctx->user);
-        kasm_audit(KASM_AUDIT_LOGOUT, ip, ws_ctx->user, "basic connections");
+        if (everywhere) {
+            wserr("User %s logged out (all of the user's connections closed)\n", ws_ctx->user);
+            kasm_audit(KASM_AUDIT_LOGOUT, ip, ws_ctx->user, "all connections");
+        } else {
+            wserr("User %s disconnected (Basic login ended)\n", ws_ctx->user);
+            kasm_audit(KASM_AUDIT_LOGOUT, ip, ws_ctx->user, "basic login");
+        }
         // With IdentitySource os, jwt holds the login's permissions.
         logout_answer(req, ws_ctx->user, ws_ctx->jwt_auth && ws_ctx->jwt.write, ip, ok, sizeof(ok));
         send_response(ws_ctx, 200, "OK", NULL, "application/json", ok, ws_ctx->user,
@@ -1454,9 +1466,16 @@ static void auth_logout(ws_ctx_t *ws_ctx, const char *req, const int jwt_mode,
     const char *reason = "no token";
     if (tok && toklen <= 8192 && kasm_jwt_verify(tok, toklen, &id, &reason)) {
         kasm_web_logout_token(&id);
+        if (everywhere)
+            kasm_web_logout_user(id.user, id.expires);
         kasm_identity_forget(id.user);
-        wserr("User %s logged out (token revoked)\n", id.user);
-        kasm_audit(KASM_AUDIT_LOGOUT, ip, id.user, "token");
+        if (everywhere) {
+            wserr("User %s logged out (all of the user's tokens and connections ended)\n", id.user);
+            kasm_audit(KASM_AUDIT_LOGOUT, ip, id.user, "all connections");
+        } else {
+            wserr("User %s disconnected (token revoked)\n", id.user);
+            kasm_audit(KASM_AUDIT_LOGOUT, ip, id.user, "token");
+        }
         logout_answer(req, id.user, id.write, ip, ok, sizeof(ok));
         send_response(ws_ctx, 200, "OK", NULL, "application/json", ok, id.user,
                       origip, ip, path);
@@ -1482,7 +1501,7 @@ int ws_logged_out(ws_ctx_t *ctx) {
         return 0;
     ctx->logout_seen = gen;
     return kasm_web_logout_ended(ctx->jwt_auth ? ctx->jwt.token_id : "",
-                                 ctx->basic_auth ? ctx->user : NULL, ctx->logout_since);
+                                 ctx->jwt_auth || ctx->basic_auth ? ctx->user : NULL, ctx->logout_since);
 }
 
 /* Reads the rest of a request body announced by Content-Length, so POST

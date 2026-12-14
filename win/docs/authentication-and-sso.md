@@ -399,8 +399,18 @@ Server side (`auth_logout` in `websocket.c`, `LogoutRegistry` in
   before its credentials are checked, and checks it once a second (the
   `select` timeout in `do_proxy`). This costs one atomic read while nobody
   logs out. A proxy whose token was revoked closes, and with it the RFB
-  connection. Other tokens of the same user stay open: one login ends, not
-  every login of the user.
+  connection. On **Disconnect**, other tokens of the same user stay open:
+  one browser's login ends, not every login of the user.
+- **Log out** (`{"desktop": true}`) ends every login of the user
+  (`kasm_web_logout_user`, `LogoutRegistry::endUserSessions`): every
+  websocket that user name opened before it closes, whether a token or
+  Basic authenticated it, and `kasm_jwt_verify` refuses the user's tokens
+  whose `iat` is at or before the logout. The entry is kept while such a
+  token could still be accepted: this server's `token_lifetime_seconds`, or
+  the presented token's `exp` when later, plus `clock_skew_seconds`. A
+  token without `iat` cannot be told from a later login, so it is not
+  refused; its websockets still close. At most 4096 user logouts are kept
+  (the oldest goes first).
 - **Bounded.** At most 16384 revoked tokens are kept. Expired entries go
   first, then the entry that expires soonest (the server logs an error when
   that happens). Only holders of valid tokens can add entries, and with a
@@ -409,10 +419,11 @@ Server side (`auth_logout` in `websocket.c`, `LogoutRegistry` in
   cache are dropped, matched by the canonical name (`HOST\alice`) as well
   as the typed one.
 - **Basic:** the server **cannot revoke a password**: the browser keeps it
-  and sends it with every request. Logout closes the websockets that user
-  name opened with Basic before the logout (in every browser: requests do
-  not say which browser sent them) and drops the OS cache entry. Then the
-  web client replaces the browser's credentials:
+  and sends it with every request, and requests do not say which browser
+  sent them. So Disconnect closes nothing on the server (the web client
+  has already closed its own connection; the user's other browsers stay
+  connected), and only Log out closes the user's websockets. Both drop the
+  OS cache entry. Then the web client replaces the browser's credentials:
   - Scripts cannot clear the browser's credential cache. A request that
     succeeds with other credentials replaces them, though (Chromium's and
     Firefox's caches hold one set of credentials per realm).
@@ -431,7 +442,8 @@ Server side (`auth_logout` in `websocket.c`, `LogoutRegistry` in
 - **No web authentication** (`disableBasicAuth`, not `jwt`): 404. There is
   no login to end.
 - Audited as event 2012 (Web logout: Address, User, Ended = `token` or
-  `basic connections`; see `win/docs/event-log.md`).
+  `basic login` for Disconnect, `all connections` for Log out; see
+  `win/docs/event-log.md`).
 
 Verified with the unit tests (`websocket_auth_test`, `jwt_test`,
 `identity_test`, `webauth.test.js`). The Basic replacement was checked in
@@ -1080,7 +1092,7 @@ secret is logged (4.5, 6.4).
 |---|---|---|---|---|---|
 | 2010 | Operational | Info | Audit Success | Web login succeeded (**changed**) | Address, User, **Method**, **Role**, **SessionHash** |
 | 2011 | Operational | Warning | Audit Failure | Web login failed (**changed**) | Address, User, **Method**, Reason (`password`, `not_in_group`, `throttled`, `jwt_signature`, `jwt_claims:<name>`, `jwt_expired`, `jwt_replay`, `origin`, …) |
-| 2012 | Operational | Info | Audit Success | Web logout (**implemented**, 4.3). With the session layer, it may become "Web session ended" | Implemented: Address, User, Ended (`token`, `basic connections`). Proposed: SessionHash, Reason (`logout`, `idle`, `max_lifetime`, `revoked`, `worker_restart`) |
+| 2012 | Operational | Info | Audit Success | Web logout (**implemented**, 4.3). With the session layer, it may become "Web session ended" | Implemented: Address, User, Ended (`token`, `basic login`, `all connections`). Proposed: SessionHash, Reason (`logout`, `idle`, `max_lifetime`, `revoked`, `worker_restart`) |
 | 2013 | Operational | Warning | Audit Failure | Account throttled by KasmVNC | User, Address, Failures, WindowSeconds |
 | 2014 | Operational | Info | | Sessions revoked through the API | Actor, Selector, Count |
 | 2050 | Operational | Info | | SSO ticket issued (**implemented**) | Address, User, Scenario (`logon` / `unlock`), SessionId |
@@ -1346,9 +1358,10 @@ users.
 **Disconnect, Log out, idle lock and switch user (implemented 2026-12-14,
 Windows with `windows.sso.mode: password`).**
 
-- The web client has **Disconnect**: it ends the web login (token revoked, or
-  the user's Basic connections closed and the browser's credentials
-  replaced) and leaves the desktop running.
+- The web client has **Disconnect**: it ends this browser's web login (its
+  token revoked, or the browser's Basic credentials replaced) and closes
+  only this browser's connection. The user's other browsers stay connected
+  and the desktop keeps running.
 - **Log out** is shown only when the server offers it (`desktop_logout` in
   `GET /api/auth/info`): today the Windows service worker with single
   sign-on. After a confirmation that names the desktop session and warns
