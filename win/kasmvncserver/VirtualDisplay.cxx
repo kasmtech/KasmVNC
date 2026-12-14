@@ -271,17 +271,33 @@ bool VirtualDisplay::open(unsigned watchdogMs, bool adopt)
   }
 
   KVD_STATUS s;
-  unsigned long long deadline = now() + 10000;
-  for (;;) {
-    if (!status(s))
+  if (!waitReady(s, 10000)) {
+    // The driver can lose its adapter for good, e.g. across sleep and
+    // resume; only a restart of its device brings it back. The worker of
+    // the service (adopt) leaves that to the service, which owns the
+    // device and stops the worker first.
+    if (adopt)
       return false;
-    if (s.adapterReady)
-      break;
-    if (now() > deadline) {
-      error = "the Kasm Virtual Display adapter did not become ready";
-      return false;
+    vlog.error("%s; restarting the driver's device", error.c_str());
+    {
+      std::lock_guard<std::mutex> lock(ioLock);
+      CloseHandle(handle);
+      handle = INVALID_HANDLE_VALUE;
     }
-    Sleep(100);
+    if (!restartDevice())
+      return false;
+    unsigned long long deadline = now() + 10000;
+    while (!openInterface()) {
+      if (now() > deadline) {
+        error = "the Kasm Virtual Display driver did not start again after "
+                "its device restarted";
+        return false;
+      }
+      Sleep(200);
+    }
+    if (!waitReady(s, 10000))
+      return false;
+    vlog.info("The Kasm Virtual Display device restarted and its adapter is ready");
   }
   if (s.driverVersion != KVD_PROTOCOL_VERSION) {
     error = format("the driver speaks protocol %u, this server %u",
@@ -299,6 +315,65 @@ bool VirtualDisplay::open(unsigned watchdogMs, bool adopt)
   pingStop = false;
   pinger = std::thread(&VirtualDisplay::pingLoop, this);
   vlog.info("Kasm Virtual Display driver ready (watchdog %u ms)", watchdog);
+  return true;
+}
+
+bool VirtualDisplay::waitReady(KVD_STATUS& s, unsigned ms)
+{
+  unsigned long long deadline = now() + ms;
+  for (;;) {
+    if (!status(s))
+      return false;
+    if (s.adapterReady)
+      return true;
+    if (now() > deadline) {
+      error = "the Kasm Virtual Display adapter did not become ready";
+      return false;
+    }
+    Sleep(100);
+  }
+}
+
+bool VirtualDisplay::restartDevice()
+{
+  static const wchar_t id[] = L"SWD\\" KVD_SWDEVICE_ENUMERATOR L"\\" KVD_SWDEVICE_INSTANCE;
+  DEVINST dn = 0;
+  CONFIGRET cr = CM_Locate_DevNodeW(&dn, const_cast<wchar_t*>(id), CM_LOCATE_DEVNODE_NORMAL);
+  if (cr != CR_SUCCESS) {
+    error = format("cannot find the Kasm Virtual Display device (CM_Locate_DevNode %lu)", cr);
+    return false;
+  }
+  PNP_VETO_TYPE veto = PNP_VetoTypeUnknown;
+  wchar_t vetoName[MAX_PATH] = L"";
+  cr = CM_Query_And_Remove_SubTreeW(dn, &veto, vetoName, MAX_PATH, CM_REMOVE_NO_RESTART);
+  if (cr != CR_SUCCESS) {
+    char name[MAX_PATH * 3] = "";
+    WideCharToMultiByte(CP_UTF8, 0, vetoName, -1, name, sizeof(name), nullptr, nullptr);
+    error = format("Windows refused to stop the Kasm Virtual Display device "
+                   "(CM_Query_And_Remove_SubTree %lu, veto %d %s)", cr, (int)veto, name);
+    return false;
+  }
+  cr = CM_Setup_DevNode(dn, CM_SETUP_DEVNODE_READY);
+  if (cr != CR_SUCCESS) {
+    error = format("cannot start the Kasm Virtual Display device again (CM_Setup_DevNode %lu)", cr);
+    return false;
+  }
+  return true;
+}
+
+bool VirtualDisplay::healthy(bool expectMonitors)
+{
+  KVD_STATUS s;
+  if (!status(s))
+    return false;
+  if (!s.adapterReady) {
+    error = "the Kasm Virtual Display adapter is no longer ready";
+    return false;
+  }
+  if (expectMonitors && s.monitorCount == 0) {
+    error = "the Kasm Virtual Display driver has no monitors any more";
+    return false;
+  }
   return true;
 }
 

@@ -90,6 +90,12 @@ namespace kasmwin {
     // session) can lay the monitors out.
     bool ensureMonitor(unsigned id, int width, int height);
 
+    // False when the driver no longer has a ready adapter, or when
+    // 'expectMonitors' and every monitor is gone. Seen after the PC resumed
+    // from sleep: the control interface stays, but every request fails
+    // (error 1168) until the device restarts. Sets lastError().
+    bool healthy(bool expectMonitors);
+
     const std::string& lastError() const { return error; }
 
   private:
@@ -98,6 +104,11 @@ namespace kasmwin {
     bool status(KVD_STATUS& s);
     bool openInterface();
     bool createDevice();
+    // Restarts the driver's device (as pnputil /restart-device does). Every
+    // handle to the control interface must be closed first, or Windows
+    // vetoes the removal.
+    bool restartDevice();
+    bool waitReady(KVD_STATUS& s, unsigned ms);
     bool waitForTargets(const std::vector<Request>& want, KVD_STATUS& s);
     bool setLayout(const std::vector<Request>& want, unsigned primary,
                    const KVD_STATUS& s);

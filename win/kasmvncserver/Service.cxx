@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -450,6 +451,10 @@ namespace {
     }
   }
 
+  // Set by the control handler when the PC resumes from sleep; the
+  // supervisor then checks the virtual display at once.
+  std::atomic<bool> g_powerResumed{false};
+
   class Supervisor {
   public:
     Supervisor(ServiceConfig& c, bool loaded) : config(c), configOk(loaded) {}
@@ -466,6 +471,7 @@ namespace {
     void reapWorker();
     void handleSas();
     void openVirtualDisplay();
+    void checkVirtualDisplay(ULONGLONG now);
     void reloadPolicy();
     bool waitPolicySettled(HANDLE stopEvent);
     HANDLE openWorkerLog();
@@ -487,6 +493,7 @@ namespace {
 
     std::unique_ptr<VirtualDisplay> vdisplay;
     RetryBackoff displayBackoff{2000, 30000};
+    ULONGLONG nextDisplayCheck = 0;
   };
 
   bool Supervisor::init()
@@ -653,6 +660,29 @@ namespace {
     char size[32];
     snprintf(size, sizeof(size), "%dx%d", w, h);
     events::virtualDisplayReady(size);
+  }
+
+  // The driver can lose its adapter while the service runs (seen after
+  // sleep and resume: every request then fails with error 1168 and the
+  // screen is gone until the device restarts). Drop the monitors and the
+  // worker, which holds its own handle to the driver and would veto the
+  // device restart, then open again: open() restarts the device.
+  void Supervisor::checkVirtualDisplay(ULONGLONG now)
+  {
+    const bool resumed = g_powerResumed.exchange(false);
+    if (!vdisplay || (!resumed && now < nextDisplayCheck))
+      return;
+    nextDisplayCheck = now + 5000;
+    if (vdisplay->healthy(false))
+      return;
+    const std::string why = vdisplay->lastError();
+    vlog.error("Virtual display: %s; recreating it", why.c_str());
+    events::virtualDisplayUnavailable(why);
+    stopWorker("the virtual display was lost");
+    restartBackoff.succeeded();
+    vdisplay.reset();
+    displayBackoff.succeeded();
+    openVirtualDisplay();
   }
 
   HANDLE Supervisor::openWorkerLog()
@@ -844,6 +874,7 @@ namespace {
   {
     for (;;) {
       openVirtualDisplay();
+      checkVirtualDisplay(GetTickCount64());
 
       const DWORD console = WTSGetActiveConsoleSessionId();
       const ULONGLONG now = GetTickCount64();
@@ -909,7 +940,7 @@ namespace {
     g_status.dwControlsAccepted = state == SERVICE_START_PENDING
                                     ? 0
                                     : SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN |
-                                        SERVICE_ACCEPT_SESSIONCHANGE;
+                                        SERVICE_ACCEPT_SESSIONCHANGE | SERVICE_ACCEPT_POWEREVENT;
     g_status.dwCheckPoint = (state == SERVICE_RUNNING || state == SERVICE_STOPPED) ? 0 : checkPoint++;
     SetServiceStatus(g_statusHandle, &g_status);
   }
@@ -929,6 +960,13 @@ namespace {
       SetEvent(g_wakeEvent);
       return NO_ERROR;
     }
+    case SERVICE_CONTROL_POWEREVENT:
+      if (type == PBT_APMRESUMEAUTOMATIC) {
+        vlog.info("The system resumed from sleep");
+        g_powerResumed = true;
+        SetEvent(g_wakeEvent);
+      }
+      return NO_ERROR;
     case SERVICE_CONTROL_INTERROGATE:
       return NO_ERROR;
     default:
