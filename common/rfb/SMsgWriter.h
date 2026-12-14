@@ -137,7 +137,10 @@ namespace rfb {
 
       void writeUserJoinedSession(const std::string &username);
       void writeUserLeftSession(const std::string &username);
-      void writeDisconnectNotify(bool graceful, const char *reason);
+      // Flags: graceful (0x01) - an orderly end, do not reconnect;
+      // reconnect (0x02) - the server is restarting and expects the client
+      // to connect again, e.g. the Windows console moved to another session.
+      void writeDisconnectNotify(bool graceful, const char *reason, bool reconnect = false);
 
       // Connection-approval prompt (msgTypeConnectionQuery). No-ops unless
       // the client announced pseudoEncodingConnectionQuery.

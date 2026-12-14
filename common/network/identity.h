@@ -85,6 +85,11 @@ namespace kasm::identity {
     // Installs the hook (empty removes it). Set it once at startup. It runs
     // on the connection thread that checked the password and must not block.
     void setOsLoginHook(std::function<void(const OsLogin &)> hook);
+    // Whether the hook would act on a login now. While it returns true, a
+    // cached Basic success is checked by the OS again so the hook runs.
+    // Called for every Basic request: keep it cheap, and return false once
+    // the hook has what it needs (e.g. a single sign-on ticket is pending).
+    void setOsLoginWanted(std::function<bool()> wanted);
 }
 #endif
 

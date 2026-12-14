@@ -458,7 +458,25 @@ namespace {
                   describeSid(s.owners).c_str(), describeSid(s.users).c_str(), describeSid(s.viewers).c_str());
     }
 
+    std::function<bool()> &osLoginWantedFn() {
+        static auto *wanted = new std::function<bool()>();
+        return *wanted;
+    }
+
+    bool osLoginWanted() {
+        std::function<bool()> wanted;
+        {
+            std::lock_guard<std::mutex> lock(hookMutex);
+            wanted = osLoginWantedFn();
+        }
+        return wanted && wanted();
+    }
+
 #endif  // _WIN32
+
+#ifndef _WIN32
+    bool osLoginWanted() { return false; }
+#endif
 
 } // namespace
 
@@ -488,6 +506,11 @@ namespace kasm::identity {
         std::lock_guard<std::mutex> lock(hookMutex);
         osLoginHook() = std::move(hook);
     }
+
+    void setOsLoginWanted(std::function<bool()> wanted) {
+        std::lock_guard<std::mutex> lock(hookMutex);
+        osLoginWantedFn() = std::move(wanted);
+    }
 #endif
 
 } // namespace kasm::identity
@@ -513,7 +536,11 @@ int kasm_identity_check(const char *user, const char *password, const char *otp,
     const std::string u = user;
     const auto now = Clock::now();
 
-    if (cached && s.cache->lookup(u, password, *id, now))
+    // A cached success never reaches the OS login hook. When the hook would
+    // act now (single sign-on into a locked or signed-out console), the OS
+    // checks the password again so the hook gets it: otherwise a reconnect
+    // within CACHE_TTL of the last login would leave the console locked.
+    if (cached && !osLoginWanted() && s.cache->lookup(u, password, *id, now))
         return KASM_IDENTITY_OK;
     if (s.throttle->blocked(u, now)) {
         *reason = "too many failed attempts for this user; try again later";

@@ -835,7 +835,7 @@ void SMsgWriter::writeUserLeftSession(const std::string& username)
   endMsg();
 }
 
-void SMsgWriter::writeDisconnectNotify(bool graceful, const char *reason)
+void SMsgWriter::writeDisconnectNotify(bool graceful, const char *reason, bool reconnect)
 {
   if (!cp->supportsDisconnectNotify)
     return;
@@ -844,7 +844,7 @@ void SMsgWriter::writeDisconnectNotify(bool graceful, const char *reason)
   size_t len = strlen(msg);
 
   startMsg(msgTypeServerDisconnect);
-  os->writeU8(graceful ? 1 : 0);
+  os->writeU8((graceful ? 0x01 : 0) | (reconnect ? 0x02 : 0));
   os->pad(3);
   os->writeU32(len);
   if (len > 0)

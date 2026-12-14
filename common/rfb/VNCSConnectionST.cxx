@@ -234,6 +234,18 @@ bool VNCSConnectionST::init()
   return true;
 }
 
+void VNCSConnectionST::closeForReconnect(const char* reason)
+{
+  if (authenticated() && cp.supportsDisconnectNotify) {
+    try {
+      writer()->writeDisconnectNotify(false, reason, true);
+    } catch (rdr::Exception& e) {
+      vlog.debug("Failed to send disconnect notice: %s", e.str());
+    }
+  }
+  close(reason);
+}
+
 void VNCSConnectionST::close(const char* reason)
 {
   // Log the reason for the close

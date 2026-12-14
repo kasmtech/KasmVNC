@@ -131,6 +131,10 @@ namespace rfb {
     // any), and logs the specified reason for closure.
     void closeClients(const char* reason, network::Socket* sock);
 
+    // Closes every client, telling those that support it that the server is
+    // restarting and they should connect again.
+    void closeClientsForReconnect(const char* reason);
+
     // Closes every authenticated client whose user name and address 'drop'
     // selects; returns how many it closed.
     unsigned closeClientsIf(const std::function<bool(const std::string& user,

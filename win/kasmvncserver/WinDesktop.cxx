@@ -803,6 +803,17 @@ void WinDesktop::run()
       pollSockets(0);
     }
   }
+  // The service stops this worker when the console moves to another
+  // session and starts one there at once: the web clients should connect
+  // again by themselves, as after a dropped connection.
+  if (serviceWorker && WTSGetActiveConsoleSessionId() != ownSession) {
+    vlog.info("The console moved to another session; asking the web clients to reconnect");
+    server->closeClientsForReconnect("The Windows console moved to another session");
+    // Let the notices reach the websocket layer before the process exits.
+    const ULONGLONG until = GetTickCount64() + 300;
+    while (GetTickCount64() < until)
+      pollSockets(50);
+  }
   vlog.info("Event loop stopped");
 }
 

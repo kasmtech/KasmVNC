@@ -307,6 +307,36 @@ namespace {
   }
 
   // Runs on the connection thread that just checked the password.
+  // Whether onLogin() would issue a ticket now: this worker is on the
+  // console, nobody is signed in there or the session is locked, and no
+  // ticket is pending. The identity code then checks a cached Basic login
+  // with Windows again, so a reconnect to a locked console unlocks it.
+  bool loginWanted()
+  {
+    DWORD session = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &session);
+    if (WTSGetActiveConsoleSessionId() != session)
+      return false;
+    {
+      State& s = state();
+      std::lock_guard<std::mutex> lock(s.mutex);
+      if (s.stopping || (s.ticket && GetTickCount64() < s.ticket->expires))
+        return false;
+    }
+    WTSINFOEXW* info = nullptr;
+    DWORD bytes = 0;
+    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session, WTSSessionInfoEx,
+                                     (LPWSTR*)&info, &bytes) || !info || info->Level != 1) {
+      if (info)
+        WTSFreeMemory(info);
+      return false;
+    }
+    const WTSINFOEX_LEVEL1_W& l1 = info->Data.WTSInfoExLevel1;
+    const bool wanted = l1.UserName[0] == L'\0' || l1.SessionFlags == WTS_SESSIONSTATE_LOCK;
+    WTSFreeMemory(info);
+    return wanted;
+  }
+
   void onLogin(const kasm::identity::OsLogin& login)
   {
     const std::string user = login.id.user, address = login.ip;
@@ -482,6 +512,7 @@ bool sso::configure(bool serviceWorker, bool tlsRequired, std::string& error)
     return false;
   }
   kasm::identity::setOsLoginHook(onLogin);
+  kasm::identity::setOsLoginWanted(loginWanted);
   vlog.info("Single sign-on: password (web logins sign the same Windows account in or unlock it)");
   return true;
 }
@@ -536,6 +567,7 @@ int sso::uninstallProvider()
 void sso::shutdown()
 {
   State& s = state();
+  kasm::identity::setOsLoginWanted(nullptr);
   kasm::identity::setOsLoginHook(nullptr);
   std::thread t;
   {
