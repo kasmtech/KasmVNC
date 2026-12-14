@@ -22,21 +22,10 @@ Sec-WebSocket-Protocol: %s\r\n\
 #define OPCODE_BINARY  0x02
 
 typedef struct {
-    char path[1024+1];
-    char host[1024+1];
-    char origin[1024+1];
-    char version[1024+1];
-    char connection[1024+1];
-    char protocols[1024+1];
-    char key1[1024+1];
-} headers_t;
-
-typedef struct {
     int        sockfd;
     SSL_CTX   *ssl_ctx;
     SSL       *ssl;
     int        opcode;
-    headers_t *headers;
     char      *cin_buf;
     char      *cout_buf;
     char      *tin_buf;
