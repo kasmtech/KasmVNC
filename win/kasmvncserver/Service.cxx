@@ -494,6 +494,7 @@ namespace {
     std::unique_ptr<VirtualDisplay> vdisplay;
     RetryBackoff displayBackoff{2000, 30000};
     ULONGLONG nextDisplayCheck = 0;
+    bool noMonitorsSeen = false;  // the last check found no monitors
   };
 
   bool Supervisor::init()
@@ -664,17 +665,30 @@ namespace {
 
   // The driver can lose its adapter while the service runs (seen after
   // sleep and resume: every request then fails with error 1168 and the
-  // screen is gone until the device restarts). Drop the monitors and the
-  // worker, which holds its own handle to the driver and would veto the
-  // device restart, then open again: open() restarts the device.
+  // screen is gone until the device restarts), or IddCx can drop the
+  // monitors across a power transition while the adapter stays. Drop the
+  // monitors and the worker, which holds its own handle to the driver and
+  // would veto a device restart, then open again: open() restarts the
+  // device if the adapter is gone and adds monitor 0 back. No monitors
+  // counts only when two checks 5 s apart see it: a worker changing the
+  // layout removes monitors before it adds the new ones.
   void Supervisor::checkVirtualDisplay(ULONGLONG now)
   {
     const bool resumed = g_powerResumed.exchange(false);
     if (!vdisplay || (!resumed && now < nextDisplayCheck))
       return;
     nextDisplayCheck = now + 5000;
-    if (vdisplay->healthy(false))
-      return;
+    if (vdisplay->healthy(false)) {
+      if (vdisplay->healthy(true)) {
+        noMonitorsSeen = false;
+        return;
+      }
+      if (!noMonitorsSeen) {
+        noMonitorsSeen = true;
+        return;
+      }
+    }
+    noMonitorsSeen = false;
     const std::string why = vdisplay->lastError();
     vlog.error("Virtual display: %s; recreating it", why.c_str());
     events::virtualDisplayUnavailable(why);
