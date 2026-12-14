@@ -1288,6 +1288,16 @@ void VNCSConnectionST::handleClipboardAnnounce(bool available)
   server->handleClipboardAnnounce(this, available);
 }
 
+bool VNCSConnectionST::canReceiveClipboard() const
+{
+  return (accessRights & AccessCutText) && rfb::Server::acceptCutText;
+}
+
+bool VNCSConnectionST::acceptsUnixRelay(const char *name) const
+{
+  return name[0] && isSubscribedToUnixRelay(name);
+}
+
 void VNCSConnectionST::handleClipboardAnnounceBinary(const unsigned num, const char mimes[][32])
 {
   if (!(accessRights & AccessCutText)) return;
@@ -2109,13 +2119,8 @@ void VNCSConnectionST::subscribeUnixRelay(const char *name)
 
 void VNCSConnectionST::unixRelay(const char *name, const rdr::U8 *buf, const unsigned len)
 {
-  unsigned i;
-  for (i = 0; i < MAX_UNIX_RELAYS; i++) {
-    if (!strcmp(unixRelaySubscriptions[i], name)) {
+  if (acceptsUnixRelay(name))
       server->desktop->receivedUnixRelayData(name, buf, len);
-      return;
-    }
-  }
 }
 
 void VNCSConnectionST::videoEncodersRequest(const std::vector<int32_t> &encoders) {

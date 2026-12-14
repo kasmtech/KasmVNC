@@ -120,6 +120,7 @@ namespace rfb {
     size_t payloadLen;
 
     rdr::U8 clipNum, clipIndex, clipValid;
+    bool clipAllowed;
     rdr::U32 clipTotal;
     char clipMime[32];
     char clipMimes[255][32];

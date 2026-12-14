@@ -50,7 +50,7 @@ static const rdr::U8* payloadData(const std::vector<rdr::U8>& payload)
 SMsgReader::SMsgReader(SMsgHandler* handler_, rdr::InStream* is_)
   : handler(handler_), is(is_), state(MSGSTATE_IDLE), currentMsgType(0),
     skipRemaining(0), payloadStage(PAYLOAD_HEADER), payloadLen(0),
-    clipNum(0), clipIndex(0), clipValid(0), clipTotal(0)
+    clipNum(0), clipIndex(0), clipValid(0), clipAllowed(false), clipTotal(0)
 {
   clipMime[0] = '\0';
   relayName[0] = '\0';
@@ -427,7 +427,12 @@ bool SMsgReader::readBinaryClipboard()
     clipValid = 0;
     clipTotal = 0;
 
-    handler->clearBinaryClipboard();
+    clipAllowed = handler->canReceiveClipboard();
+    if (clipAllowed)
+      handler->clearBinaryClipboard();
+    else
+      vlog.info("Ignoring binary clipboard from client without clipboard permission");
+
     payloadStage = PAYLOAD_ENTRY_HEADER;
   }
 
@@ -461,7 +466,10 @@ bool SMsgReader::readBinaryClipboard()
       const rdr::U32 len = is->readU32();
       payloadLen = len;
 
-      if ((len > MAX_BINARY_CLIPBOARD_SIZE || clipTotal + len > MAX_BINARY_CLIPBOARD_SIZE) ||
+      if (!clipAllowed) {
+        skipRemaining = len;
+        payloadStage = PAYLOAD_ENTRY_SKIP;
+      } else if ((len > MAX_BINARY_CLIPBOARD_SIZE || clipTotal + len > MAX_BINARY_CLIPBOARD_SIZE) ||
           (Server::DLP_ClipAcceptMax && (len > static_cast<unsigned>(Server::DLP_ClipAcceptMax) ||
           clipTotal + len > static_cast<unsigned>(Server::DLP_ClipAcceptMax)))) {
         vlog.info("DLP: refused to receive binary clipboard, too large");
@@ -498,7 +506,8 @@ bool SMsgReader::readBinaryClipboard()
     }
   }
 
-  handler->handleClipboardAnnounceBinary(clipValid, clipMimes);
+  if (clipAllowed)
+    handler->handleClipboardAnnounceBinary(clipValid, clipMimes);
   return true;
 }
 
@@ -679,6 +688,11 @@ bool SMsgReader::readUnixRelay()
     const rdr::U32 len = is->readU32();
     if (len >= maxRelayData) {
       vlog.error("Ignoring relay packet with too large data");
+      return skipMessage(len);
+    }
+
+    if (!handler->acceptsUnixRelay(relayName)) {
+      vlog.info("Ignoring relay packet for unsubscribed channel %s", relayName);
       return skipMessage(len);
     }
 

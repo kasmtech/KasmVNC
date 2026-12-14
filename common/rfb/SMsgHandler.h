@@ -72,6 +72,9 @@ namespace rfb {
 
     virtual bool canChangeKasmSettings() const = 0;
 
+    virtual bool canReceiveClipboard() const = 0;
+    virtual bool acceptsUnixRelay(const char *name) const = 0;
+
     // InputHandler interface
     // The InputHandler methods will be called for the corresponding messages.
 

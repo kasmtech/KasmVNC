@@ -114,6 +114,14 @@ namespace benchmarking {
             return true;
         }
 
+        [[nodiscard]] bool canReceiveClipboard() const override {
+            return false;
+        }
+
+        [[nodiscard]] bool acceptsUnixRelay(const char *name) const override {
+            return false;
+        }
+
         void subscribeUnixRelay(const char *name) override {}
 
         void unixRelay(const char *name, const rdr::U8 *buf, const unsigned len) override {}
