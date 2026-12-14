@@ -249,6 +249,26 @@ ssize_t ws_send(ws_ctx_t *ctx, const void *buf, size_t len) {
     }
 }
 
+void ws_send_close(ws_ctx_t *ctx, unsigned code, const char *reason) {
+    unsigned char frame[2 + 2 + 120];
+    size_t rlen = reason ? strlen(reason) : 0;
+    if (rlen > 120)
+        rlen = 120;
+    frame[0] = 0x88;                      // FIN, opcode 8 (close)
+    frame[1] = (unsigned char) (2 + rlen);    // unmasked, < 126
+    frame[2] = (unsigned char) (code >> 8);
+    frame[3] = (unsigned char) code;
+    if (rlen)
+        memcpy(frame + 4, reason, rlen);
+    size_t sent = 0;
+    while (sent < 4 + rlen) {
+        const ssize_t n = ws_send(ctx, frame + sent, 4 + rlen - sent);
+        if (n <= 0)
+            return;
+        sent += n;
+    }
+}
+
 ws_ctx_t *alloc_ws_ctx() {
     ws_ctx_t *ctx;
     if (! (ctx = calloc(sizeof(ws_ctx_t), 1)) )

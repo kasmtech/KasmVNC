@@ -49,6 +49,7 @@ static void do_proxy(ws_ctx_t *ws_ctx, int target) {
     unsigned int tout_start, tout_end, cout_start, cout_end;
     unsigned int tin_end;
     ssize_t len, bytes;
+    int logged_out = 0;
 
     tout_start = tout_end = cout_start = cout_end =
     tin_end = 0;
@@ -89,6 +90,7 @@ static void do_proxy(ws_ctx_t *ws_ctx, int target) {
         // second later, closing the websocket closes the RFB connection.
         if (ws_logged_out(ws_ctx)) {
             wserr("Closing the connection of %s: logged out\n", ws_ctx->user);
+            logged_out = 1;
             break;
         }
 
@@ -217,6 +219,24 @@ static void do_proxy(ws_ctx_t *ws_ctx, int target) {
             tout_start = 0;
             tout_end = len;
         }
+    }
+
+    // Tell the browser it was logged out, so it forgets its credentials
+    // instead of reconnecting. Also when the server closed first: Log out
+    // signs Windows out, which restarts the server, which ends the RFB
+    // connection, perhaps before the check above ran.
+    if (!logged_out)
+        logged_out = ws_logged_out(ws_ctx);
+    if (logged_out) {
+        // Finish a frame already started, then the close frame.
+        while (cout_start < cout_end) {
+            bytes = ws_send(ws_ctx, ws_ctx->cout_buf + cout_start, cout_end - cout_start);
+            if (bytes <= 0)
+                break;
+            cout_start += bytes;
+        }
+        if (cout_start >= cout_end)
+            ws_send_close(ws_ctx, KASM_WS_CLOSE_LOGGED_OUT, "logged out");
     }
 }
 

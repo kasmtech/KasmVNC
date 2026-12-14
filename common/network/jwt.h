@@ -94,6 +94,13 @@ void kasm_web_logout_user(const char *user, long long token_expires);
 unsigned long long kasm_web_logout_generation(void);
 int kasm_web_logout_ended(const char *token_id, const char *user, unsigned long long since);
 
+/* Keeps logouts in the file path (token ids and user names, no tokens), so
+ * a server process that restarts still refuses what was logged out: the
+ * Windows worker restarts whenever the console moves, e.g. after Log out
+ * signed the user out of Windows. Restores what the file holds; call once
+ * at start-up, before any login. NULL or "" keeps them in memory only. */
+void kasm_web_logout_persist(const char *path);
+
 #ifdef __cplusplus
 }
 

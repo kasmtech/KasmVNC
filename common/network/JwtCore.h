@@ -176,6 +176,15 @@ namespace kasm::jwt {
         size_t users();
         size_t evicted();
 
+        // The entries still in force at now, one per line, for a server
+        // whose process restarts (the Windows worker after a console move)
+        // to keep its logouts. Holds token ids (digests) and user names,
+        // never tokens. load() adds the valid lines of such a text and
+        // skips the rest; a loaded user logout refuses older tokens but
+        // closes no websocket opened after the load.
+        std::string save(long long now);
+        void load(const std::string &text, long long now);
+
     private:
         void prune(long long now);
 

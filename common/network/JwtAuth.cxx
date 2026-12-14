@@ -21,7 +21,9 @@
 #include <condition_variable>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -93,6 +95,31 @@ namespace {
     kasm::jwt::LogoutRegistry &logouts() {
         static auto *r = new kasm::jwt::LogoutRegistry(LOGOUT_MAX_TOKENS, LOGOUT_MAX_USERS, LOGOUT_MIN_HOLD);
         return *r;
+    }
+
+    // Where logouts outlive the process (kasm_web_logout_persist); "" keeps
+    // them in memory only.
+    std::mutex persistMutex;
+    std::string persistPath;
+
+    void persistLogouts() {
+        std::lock_guard<std::mutex> lock(persistMutex);
+        if (persistPath.empty())
+            return;
+        const std::string text = logouts().save(std::time(nullptr));
+        const std::string tmp = persistPath + ".tmp";
+        {
+            std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+            f << text;
+            if (!f.flush()) {
+                vlog.error("Cannot write %s: logouts are kept in memory only until the next restart", tmp.c_str());
+                return;
+            }
+        }
+        std::error_code ec;
+        std::filesystem::rename(tmp, persistPath, ec);
+        if (ec)
+            vlog.error("Cannot replace %s: %s", persistPath.c_str(), ec.message().c_str());
     }
 
     // Mirrors logouts().generation(), so the proxies' once-a-second poll
@@ -334,6 +361,7 @@ int kasm_web_logout_token(const struct kasm_jwt_identity *id) {
         vlog.error("More than %zu tokens revoked at once: the one closest to expiry is accepted again",
             LOGOUT_MAX_TOKENS);
     publishGeneration(r.generation());
+    persistLogouts();
     return 1;
 }
 
@@ -354,6 +382,23 @@ void kasm_web_logout_user(const char *user, long long token_expires) {
     auto &r = logouts();
     r.endUserSessions(user, until, now);
     publishGeneration(r.generation());
+    persistLogouts();
+}
+
+void kasm_web_logout_persist(const char *path) {
+    std::lock_guard<std::mutex> lock(persistMutex);
+    persistPath = path ? path : "";
+    if (persistPath.empty())
+        return;
+    std::ifstream f(persistPath, std::ios::binary);
+    if (!f)
+        return;    // nothing logged out yet
+    std::ostringstream text;
+    text << f.rdbuf();
+    auto &r = logouts();
+    r.load(text.str(), std::time(nullptr));
+    if (r.tokens() || r.users())
+        vlog.info("Restored %zu token and %zu user logout(s) from %s", r.tokens(), r.users(), persistPath.c_str());
 }
 
 unsigned long long kasm_web_logout_generation(void) {

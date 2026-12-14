@@ -35,6 +35,7 @@
 
 #include <network/TcpSocket.h>
 #include <network/iceip.h>
+#include <network/jwt.h>
 #include <rfb/Configuration.h>
 #include <rfb/LogWriter.h>
 #include <rfb/Logger_file.h>
@@ -906,6 +907,13 @@ int main(int argc, char** argv)
       return 1;
     }
   }
+
+  // The service restarts its worker whenever the console moves, e.g. after
+  // a web Log out signed the user out of Windows: web logouts must outlive
+  // the worker, or a revoked token would sign straight back in. The data
+  // folder is SYSTEM and Administrators only.
+  if (underService())
+    kasm_web_logout_persist((dataDir() / "web-logouts.state").string().c_str());
 
   // websocket.c wakes the main loop through this pipe.
   if (_pipe(wakeuppipe, 256, _O_BINARY) != 0) {

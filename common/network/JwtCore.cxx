@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 #include <openssl/bio.h>
@@ -741,6 +742,55 @@ namespace kasm::jwt {
     size_t LogoutRegistry::users() {
         std::lock_guard<std::mutex> lock(mutex);
         return userLogouts.size();
+    }
+
+    // Format: "t <until> <token id>" and "u <at> <until> <user>", the user
+    // name last since it may contain spaces.
+    std::string LogoutRegistry::save(long long now) {
+        std::lock_guard<std::mutex> lock(mutex);
+        prune(now);
+        std::string out;
+        for (const auto &t : revoked)
+            out += "t " + std::to_string(t.second) + " " + t.first + "\n";
+        for (const auto &u : userLogouts)
+            if (u.first.find_first_of("\r\n") == std::string::npos)
+                out += "u " +std::to_string(u.second.at) + " " + std::to_string(u.second.until) + " " + u.first + "\n";
+        return out;
+    }
+
+    void LogoutRegistry::load(const std::string &text, long long now) {
+        size_t pos = 0;
+        while (pos < text.size()) {
+            size_t end = text.find('\n', pos);
+            if (end == std::string::npos)
+                end = text.size();
+            std::string line = text.substr(pos, end - pos);
+            pos = end + 1;
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            char kind = 0;
+            long long a = 0, b = 0;
+            int used = 0;
+            if (line.size() > 2 && line[0] == 't' &&
+                std::sscanf(line.c_str(), "%c %lld %n", &kind, &a, &used) == 2 && used > 0) {
+                const std::string id = line.substr(used);
+                if (id.size() == TOKEN_ID_BYTES && id.find(' ') == std::string::npos)
+                    revokeToken(id, a, now);
+            } else if (line.size() > 2 && line[0] == 'u' &&
+                       std::sscanf(line.c_str(), "%c %lld %lld %n", &kind, &a, &b, &used) == 3 && used > 0) {
+                const std::string user = line.substr(used);
+                if (user.empty() || b <= now || a > now || !maxUsers)
+                    continue;
+                std::lock_guard<std::mutex> lock(mutex);
+                if (!userLogouts.count(user) && userLogouts.size() >= maxUsers)
+                    continue;
+                UserLogout &e = userLogouts[user];
+                // Generation 0: no websocket of this process predates it.
+                e.generation = 0;
+                e.at = std::max(e.at, a);
+                e.until = std::max(e.until, b);
+            }
+        }
     }
 
     size_t LogoutRegistry::evicted() {

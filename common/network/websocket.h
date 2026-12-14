@@ -137,6 +137,14 @@ ssize_t ws_send(ws_ctx_t *ctx, const void *buf, size_t len);
  * proxy then closes it. Cheap while nobody logs out. */
 int ws_logged_out(ws_ctx_t *ctx);
 
+/* WebSocket close code (RFC 6455 private range) the proxy sends when a
+ * logout ended the login: the web client forgets its credentials and does
+ * not reconnect. */
+#define KASM_WS_CLOSE_LOGGED_OUT 4001
+
+/* Sends a close frame with code and a short reason (under 120 bytes). */
+void ws_send_close(ws_ctx_t *ctx, unsigned code, const char *reason);
+
 /* base64.c declarations */
 //int b64_ntop(u_char const *src, size_t srclength, char *target, size_t targsize);
 //int b64_pton(char const *src, u_char *target, size_t targsize);

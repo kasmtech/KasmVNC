@@ -411,6 +411,22 @@ Server side (`auth_logout` in `websocket.c`, `LogoutRegistry` in
   token without `iat` cannot be told from a later login, so it is not
   refused; its websockets still close. At most 4096 user logouts are kept
   (the oldest goes first).
+- **The browsers are told.** A websocket closed by a logout gets close
+  code **4001** ("logged out"), also when the server ended the connection
+  first. The web client then forgets that browser's credentials (token,
+  or Basic replacement), does not reconnect even if the server asked it to,
+  and shows "You were logged out from another browser or tab". Without
+  this, the other browser kept its token, and Connect signed straight back
+  in.
+- **Logouts survive a worker restart (Windows service).** Log out signs
+  Windows out, the console moves, and the service starts a new worker. The
+  revocations used to live only in the worker's memory, so the new worker
+  accepted the revoked tokens again. The service worker now keeps them in
+  `%ProgramData%\KasmVNC\web-logouts.state` (SYSTEM and Administrators
+  only, like the rest of that folder; token ids and user names, never
+  tokens) and restores them at start-up. Xvnc on Linux keeps them in
+  memory: a server restart there ends every session anyway, but a token
+  revoked before an Xvnc restart is accepted again (follow-up).
 - **Bounded.** At most 16384 revoked tokens are kept. Expired entries go
   first, then the entry that expires soonest (the server logs an error when
   that happens). Only holders of valid tokens can add entries, and with a
@@ -1366,7 +1382,9 @@ Windows with `windows.sso.mode: password`).**
   `GET /api/auth/info`): today the Windows service worker with single
   sign-on. After a confirmation that names the desktop session and warns
   about unsaved work, it ends the web login and posts
-  `{"desktop": true}` to `/api/auth/logout`; the worker signs the account out
+  `{"desktop": true}` to `/api/auth/logout`, which ends every web login of
+  the user in every browser (each is closed with code 4001 and forgets its
+  credentials); the worker signs the account out
   of Windows (`WTSLogoffSession`) if it is the one signed in to the console,
   and the login may control the desktop (not view-only). Event 2062. The
   answer says whether the sign-out happened and why not.
