@@ -1316,13 +1316,57 @@ signed in (2060); both admitted at the sign-in screen; signing in as
 its reconnect was refused. A sign-in that reconnects an existing session
 moves the console, restarts the worker and ends every connection.
 
-**Not covered, decision pending:** with `identity_source: kasmpasswd` (or JWT
-subjects that are not Windows accounts) logins are not Windows accounts, and
-the worker still shows whoever is signed in, as before. Whether that mode
-should refuse connections while someone is signed in, and how concurrent
-users of different accounts should be configured once KasmVNC can host
-several sessions (RDS-style sessions on Windows, a system service on Linux),
-is a follow-up.
+With `identity_source: kasmpasswd` (or JWT subjects that are not Windows
+accounts) logins are not Windows accounts, and the worker shows whoever is
+signed in, as before. Section 11.3 records that this stays.
+
+### 11.3 Concurrent users (decided 2026-12-14)
+
+Every connection has two identities: the **web identity** (the KasmVNC user
+and its role: owner, user, viewer) and the **desktop account** (the OS account
+whose desktop it sees). KasmVNC shows one desktop today, on both platforms.
+
+**Session settings ignore who connects.** `user_session.session_type`,
+`new_session_disconnects_existing_exclusive_session` and
+`concurrent_connections_prompt` apply to every additional connection, whether
+it is the same KasmVNC user in another browser or a different user. A
+different user is prompted, takes over or is refused exactly as the same user
+would be. This is intended and stays: there is no separate rule for different
+users.
+
+**Behaviour by identity source (current, kept):**
+
+| Identity source | Platform | Different web user | Desktop account |
+|---|---|---|---|
+| `kasmpasswd` | Linux | Joins the desktop; session settings and its role apply | The Unix account Xvnc runs as |
+| `kasmpasswd` | Windows | Joins the desktop; session settings and its role apply | Whoever is signed in to the console session |
+| `os` | Linux | Only the Unix account Xvnc runs as can log in (`OsIdentity`) | That account |
+| `os` | Windows | Refused while another Windows account is signed in (11.2); admitted at the sign-in screen | The account signed in to the console |
+
+So several KasmVNC users with different roles can share one desktop with
+`kasmpasswd`, on both platforms. That covers the training case: the teacher
+logs in as an owner, the students as viewers.
+
+With OS logins, identities are OS accounts, and a desktop belongs to its
+account. Letting a different OS account join someone else's desktop (for
+example students with their own Windows accounts watching the teacher) is
+**not supported, by decision**. It needs planning with stakeholders before
+any setting is added, so there is no configuration for it.
+
+**Eventual behaviour (not built).** When KasmVNC can host several desktops
+(Windows sessions per user; on Linux one Xvnc per Unix user):
+
+- A setting limits the number of concurrent **desktops**, default 1. It
+  counts desktops, not connections or web users: any number of web users that
+  map to one desktop account share that desktop, so a limit of 1 still allows
+  the `kasmpasswd` shared case above.
+- A login goes to its own account's desktop if one exists. Otherwise it gets a
+  new desktop while the limit allows one, and is refused with "No desktop
+  session is available" when it does not.
+- The session settings and the prompt apply per desktop; only the users of a
+  desktop answer its prompts.
+- Whether, and how, one OS account may join another account's desktop is
+  decided then (see above).
 
 ## 12. Phased plan
 
