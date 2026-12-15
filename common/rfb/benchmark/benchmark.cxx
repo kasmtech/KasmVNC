@@ -38,8 +38,8 @@
 
 namespace benchmarking {
     class MockBufferStream final : public rdr::BufferedInStream {
-        bool fillBuffer(size_t maxSize, bool wait) override {
-            return true;
+        bool fillBuffer(size_t maxSize) override {
+            return false;
         }
     };
 
@@ -112,6 +112,14 @@ namespace benchmarking {
 
         [[nodiscard]] bool canChangeKasmSettings() const override {
             return true;
+        }
+
+        [[nodiscard]] bool canReceiveClipboard() const override {
+            return false;
+        }
+
+        [[nodiscard]] bool acceptsUnixRelay(const char *name) const override {
+            return false;
         }
 
         void subscribeUnixRelay(const char *name) override {}

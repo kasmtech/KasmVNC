@@ -102,7 +102,7 @@ ConnParams::~ConnParams()
 bool ConnParams::readVersion(rdr::InStream* is, bool* done)
 {
   if (verStrPos >= 12) return false;
-  while (is->checkNoWait(1) && verStrPos < 12) {
+  while (verStrPos < 12 && is->hasData(1)) {
     verStr[verStrPos++] = is->readU8();
   }
 

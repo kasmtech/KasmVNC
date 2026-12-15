@@ -307,6 +307,9 @@ namespace rfb {
                (AccessPtrEvents | AccessKeyEvents);
     }
 
+    bool canReceiveClipboard() const override;
+    bool acceptsUnixRelay(const char *name) const override;
+
     // Timer callbacks
     virtual bool handleTimeout(Timer* t);
 

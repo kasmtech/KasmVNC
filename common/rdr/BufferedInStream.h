@@ -24,6 +24,8 @@
 #ifndef __RDR_BUFFEREDINSTREAM_H__
 #define __RDR_BUFFEREDINSTREAM_H__
 
+#include <sys/time.h>
+
 #include <rdr/InStream.h>
 
 namespace rdr {
@@ -36,14 +38,17 @@ namespace rdr {
     virtual size_t pos();
 
   private:
-    virtual bool fillBuffer(size_t maxSize, bool wait) = 0;
+    virtual bool fillBuffer(size_t maxSize) = 0;
 
-    virtual bool overrun(size_t needed, bool wait);
+    virtual bool overrun(size_t needed);
 
   private:
     size_t bufSize;
     size_t offset;
     U8* start;
+
+    struct timeval lastSizeCheck;
+    size_t peakUsage;
 
   protected:
     BufferedInStream();

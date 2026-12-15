@@ -58,6 +58,7 @@ static Cursor emptyCursor(0, 0, Point(0, 0), nullptr);
 
 namespace {
 const rdr::U32 CLIENT_KEEPALIVE_KEYSYM = 1;
+const size_t MAX_OUT_BUFFER_SIZE = MAX_BINARY_CLIPBOARD_SIZE + 32 * 1024 * 1024;
 }
 
 extern rfb::BoolParameter disablebasicauth;
@@ -94,6 +95,7 @@ VNCSConnectionST::VNCSConnectionST(
     clientUsername("username_unavailable"),
     webrtc(*this) {
     setStreams(&sock->inStream(), &sock->outStream());
+    sock->outStream().setMaxBufferSize(MAX_OUT_BUFFER_SIZE);
     peerEndpoint.buf = sock->getPeerEndpoint();
     VNCServerST::connectionsLog.write(1, "accepted: %s", peerEndpoint.buf);
 
@@ -225,10 +227,10 @@ void VNCSConnectionST::close(const char* reason)
   }
 
   try {
-    if (sock->outStream().bufferUsage() > 0) {
+    if (sock->outStream().hasBufferedData()) {
       sock->cork(false);
       sock->outStream().flush();
-      if (sock->outStream().bufferUsage() > 0)
+      if (sock->outStream().hasBufferedData())
         vlog.error("Failed to flush remaining socket data on close");
     }
   } catch (rdr::Exception& e) {
@@ -257,17 +259,22 @@ void VNCSConnectionST::processMessages()
     // multiple small responses.
     sock->cork(true);
 
-    while (getInStream()->checkNoWait(1)) {
-      if (pendingSyncFence) {
+    // processMsg() never blocks: it returns false once it needs more data
+    // than has arrived, and any partial message is resumed on the next read
+    // event. A slow client therefore cannot stall the server for others.
+    while (state() != RFBSTATE_CLOSING) {
+      if (pendingSyncFence)
         syncFence = true;
-        pendingSyncFence = false;
-      }
 
-      processMsg();
+      if (!processMsg()) {
+        syncFence = false;
+        break;
+      }
 
       if (syncFence) {
         writer()->writeFence(fenceFlags, fenceDataLen, fenceData);
         syncFence = false;
+        pendingSyncFence = false;
       }
     }
 
@@ -295,7 +302,7 @@ void VNCSConnectionST::flushSocket()
     sock->outStream().flush();
     // Flushing the socket might release an update that was previously
     // delayed because of congestion.
-    if (sock->outStream().bufferUsage() == 0)
+    if (!sock->outStream().hasBufferedData())
       writeFramebufferUpdate();
   } catch (rdr::Exception &e) {
     close(e.str());
@@ -533,6 +540,15 @@ void VNCSConnectionST::sendBinaryClipboardDataOrClose(const char* mime,
     if (!rfb::Server::sendCutText) return;
     if (rfb::Server::DLP_ClipSendMax && len > (unsigned) rfb::Server::DLP_ClipSendMax) {
       vlog.info("DLP: client %s: refused to send binary clipboard, too large",
+                sock->getPeerAddress());
+      return;
+    }
+
+    size_t clipTotal = len;
+    for (const auto &bin : binaryClipboard)
+      clipTotal += bin.data.size();
+    if (clipTotal > MAX_BINARY_CLIPBOARD_SIZE) {
+      vlog.info("client %s: refused to send binary clipboard, too large",
                 sock->getPeerAddress());
       return;
     }
@@ -1272,6 +1288,16 @@ void VNCSConnectionST::handleClipboardAnnounce(bool available)
   server->handleClipboardAnnounce(this, available);
 }
 
+bool VNCSConnectionST::canReceiveClipboard() const
+{
+  return (accessRights & AccessCutText) && rfb::Server::acceptCutText;
+}
+
+bool VNCSConnectionST::acceptsUnixRelay(const char *name) const
+{
+  return name[0] && isSubscribedToUnixRelay(name);
+}
+
 void VNCSConnectionST::handleClipboardAnnounceBinary(const unsigned num, const char mimes[][32])
 {
   if (!(accessRights & AccessCutText)) return;
@@ -1428,7 +1454,7 @@ bool VNCSConnectionST::isCongested()
   // Stuff still waiting in the send buffer?
   sock->outStream().flush();
   congestion.debugTrace("congestion-trace.csv", sock->getFd());
-  if (sock->outStream().bufferUsage() > 0)
+  if (sock->outStream().hasBufferedData())
     return true;
 
   if (cp.supportsImageChannel) {
@@ -1936,7 +1962,7 @@ void VNCSConnectionST::setSocketTimeouts()
   soonestTimeout(&timeoutms, secsToMillis(rfb::Server::idleTimeout));
   if (timeoutms == 0)
     timeoutms = -1;
-  sock->inStream().setTimeout(timeoutms);
+  // Input is always non-blocking; only output still has a timeout
   sock->outStream().setTimeout(timeoutms);
 }
 
@@ -2093,13 +2119,8 @@ void VNCSConnectionST::subscribeUnixRelay(const char *name)
 
 void VNCSConnectionST::unixRelay(const char *name, const rdr::U8 *buf, const unsigned len)
 {
-  unsigned i;
-  for (i = 0; i < MAX_UNIX_RELAYS; i++) {
-    if (!strcmp(unixRelaySubscriptions[i], name)) {
+  if (acceptsUnixRelay(name))
       server->desktop->receivedUnixRelayData(name, buf, len);
-      return;
-    }
-  }
 }
 
 void VNCSConnectionST::videoEncodersRequest(const std::vector<int32_t> &encoders) {
