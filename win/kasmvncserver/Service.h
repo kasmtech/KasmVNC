@@ -36,6 +36,7 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace kasmwin {
 
@@ -80,8 +81,15 @@ namespace kasmwin {
   struct WorkerHandles {
     HANDLE stop = nullptr;  // signalled when the worker must exit
     HANDLE sas = nullptr;   // set by the worker to request Ctrl+Alt+Del
+    // Anonymous pipes for the single sign-on ticket of a switch of user
+    // (SsoHandoff.h): written by this worker for the next one, and the
+    // one the previous worker wrote (null when there is none).
+    HANDLE handoffOut = nullptr;
+    HANDLE handoffIn = nullptr;
   };
-  bool parseWorkerHandles(const char* stop, const char* sas, WorkerHandles& out);
+  // The arguments after -ServiceWorker: stop sas [handoffOut handoffIn],
+  // handle values in decimal; handoffIn is 0 when there is none.
+  bool parseWorkerHandles(const std::vector<std::string>& args, WorkerHandles& out);
 
 }
 

@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include "kasmpasswd.h"
 #include "jwt.h"
+#include "websocket_reconnect.h"
 
 #define BUFSIZE 65536
 #define DBUFSIZE (BUFSIZE * 3) / 4 - 20
@@ -141,6 +142,20 @@ int ws_logged_out(ws_ctx_t *ctx);
  * logout ended the login: the web client forgets its credentials and does
  * not reconnect. */
 #define KASM_WS_CLOSE_LOGGED_OUT 4001
+
+/* WebSocket close code the proxy sends once the server has asked its
+ * clients to connect again (ws_request_reconnect): the web client then
+ * reconnects by itself. The RFB disconnect notice says the same, but it
+ * can be lost: closing the RFB side while the browser's latest messages
+ * are still unread resets the internal connection, and the reset discards
+ * the notice before the proxy reads it. The close frame does not travel
+ * on that connection. */
+#define KASM_WS_CLOSE_RECONNECT 4002
+
+/* The close code, if any, the proxy sends when a connection ends:
+ * KASM_WS_CLOSE_LOGGED_OUT when a logout ended it, else
+ * KASM_WS_CLOSE_RECONNECT after ws_request_reconnect(), else 0. */
+unsigned ws_final_close_code(int logged_out, int reconnect);
 
 /* Sends a close frame with code and a short reason (under 120 bytes). */
 void ws_send_close(ws_ctx_t *ctx, unsigned code, const char *reason);

@@ -827,7 +827,7 @@ int main(int argc, char** argv)
     }
     runMode = RunMode::Service;
   } else if (!cli.empty() && cli[0] == "-ServiceWorker") {
-    if (cli.size() != 3 || !kasmwin::parseWorkerHandles(cli[1].c_str(), cli[2].c_str(), worker)) {
+    if (!kasmwin::parseWorkerHandles(std::vector<std::string>(cli.begin() + 1, cli.end()), worker)) {
       fprintf(stderr, "-ServiceWorker is started by the KasmVNC service only\n");
       return 1;
     }
@@ -905,6 +905,10 @@ int main(int argc, char** argv)
       if (runMode == RunMode::Interactive)
         kasmwin::events::configurationError(ssoError);
       return 1;
+    }
+    if (runMode == RunMode::Worker) {
+      kasmwin::sso::setHandoffPipe(worker.handoffOut);
+      kasmwin::sso::adoptHandoff(worker.handoffIn);
     }
   }
 

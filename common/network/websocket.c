@@ -1515,6 +1515,26 @@ static void auth_logout(ws_ctx_t *ws_ctx, const char *req, const int jwt_mode,
     send401bearer(ws_ctx, origip, ip, path);
 }
 
+/* Set once, by the thread that stops the server; read by the proxy threads
+ * after their RFB connection closed, which happens after it is set. */
+static volatile int reconnect_requested;
+
+void ws_request_reconnect(void) {
+    reconnect_requested = 1;
+}
+
+int ws_reconnect_requested(void) {
+    return reconnect_requested;
+}
+
+unsigned ws_final_close_code(int logged_out, int reconnect) {
+    if (logged_out)
+        return KASM_WS_CLOSE_LOGGED_OUT;
+    if (reconnect)
+        return KASM_WS_CLOSE_RECONNECT;
+    return 0;
+}
+
 int ws_logged_out(ws_ctx_t *ctx) {
     const unsigned long long gen = kasm_web_logout_generation();
     if (gen == ctx->logout_seen)

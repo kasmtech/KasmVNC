@@ -18,6 +18,7 @@
 
 #include <network/TcpSocket.h>
 #include <network/identity.h>
+#include <network/websocket_reconnect.h>
 #include <rfb/Configuration.h>
 #include <rfb/LogWriter.h>
 #include <rfb/ServerCore.h>
@@ -570,6 +571,7 @@ void WinDesktop::switchUser(const std::string& user)
     sso::clearSwitchRequest();
     return;
   }
+  sso::handOffSwitchTicket();
   switchingUser = true;
   events::consoleUserSwitched(ip, user, ownerName, ownSession);
 }
@@ -912,6 +914,8 @@ void WinDesktop::run()
   // again by themselves, as after a dropped connection.
   if (serviceWorker && WTSGetActiveConsoleSessionId() != ownSession) {
     vlog.info("The console moved to another session; asking the web clients to reconnect");
+    // Also as the websocket close code: the notice below can be lost.
+    ws_request_reconnect();
     server->closeClientsForReconnect("The Windows console moved to another session");
     // Let the notices reach the websocket layer before the process exits.
     const ULONGLONG until = GetTickCount64() + 300;

@@ -225,9 +225,12 @@ static void do_proxy(ws_ctx_t *ws_ctx, int target) {
     // instead of reconnecting. Also when the server closed first: Log out
     // signs Windows out, which restarts the server, which ends the RFB
     // connection, perhaps before the check above ran.
+    // Likewise tell it to connect again when the server is restarting for
+    // that (ws_request_reconnect).
     if (!logged_out)
         logged_out = ws_logged_out(ws_ctx);
-    if (logged_out) {
+    const unsigned close_code = ws_final_close_code(logged_out, ws_reconnect_requested());
+    if (close_code) {
         // Finish a frame already started, then the close frame.
         while (cout_start < cout_end) {
             bytes = ws_send(ws_ctx, ws_ctx->cout_buf + cout_start, cout_end - cout_start);
@@ -236,7 +239,8 @@ static void do_proxy(ws_ctx_t *ws_ctx, int target) {
             cout_start += bytes;
         }
         if (cout_start >= cout_end)
-            ws_send_close(ws_ctx, KASM_WS_CLOSE_LOGGED_OUT, "logged out");
+            ws_send_close(ws_ctx, close_code,
+                          close_code == KASM_WS_CLOSE_LOGGED_OUT ? "logged out" : "reconnect");
     }
 }
 

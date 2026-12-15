@@ -418,6 +418,14 @@ Server side (`auth_logout` in `websocket.c`, `LogoutRegistry` in
   and shows "You were logged out from another browser or tab". Without
   this, the other browser kept its token, and Connect signed straight back
   in.
+- **Asked to reconnect.** When the Windows console moves, the worker
+  stops and the service starts one in the new session; every websocket then
+  closes with code **4002** ("reconnect") and the web client connects again
+  by itself. The RFB disconnect notice (reconnect flag) says the same, but
+  it was lost when the worker closed a connection whose latest client
+  messages it had not read yet: that resets the internal connection to the
+  websocket proxy, which drops the notice. The close frame does not travel
+  on that connection. A logout (4001) wins over it.
 - **Logouts survive a worker restart (Windows service).** Log out signs
   Windows out, the console moves, and the service starts a new worker. The
   revocations used to live only in the worker's memory, so the new worker
@@ -1400,7 +1408,14 @@ Windows with `windows.sso.mode: password`).**
   the desktop asks to switch; once its connection is in, the worker
   disconnects the locked session (its programs keep running) and the console
   moves to a new session, the browser reconnects and single sign-on signs
-  the account in. Event 2064. Without single sign-on, or while the session is
+  the account in. Event 2064. The new session has a new worker, and the
+  browser reconnects to it with its login token, never the password: so
+  the worker that switched writes the ticket to an anonymous pipe that only
+  the service reads, the service keeps it encrypted in memory and passes it
+  through another anonymous pipe to the worker it starts next, which offers
+  it to LogonUI if nobody is signed in to that session yet
+  (`SsoHandoff.h`). Before 2026-12-15 the ticket stayed in the old worker
+  and the new sign-in screen waited for a password. Without single sign-on, or while the session is
   unlocked or the owner is connected, other accounts are refused as before
   (11.2).
 

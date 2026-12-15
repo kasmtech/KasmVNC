@@ -11,6 +11,7 @@
 #include <aclapi.h>
 #include <sddl.h>
 #include <userenv.h>
+#include <dpapi.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +25,8 @@
 #include "EventLog.h"
 #include "PolicyRegistry.h"
 #include "ServicePolicy.h"
+#include "SsoHandoff.h"
+#include "SsoProtocol.h"
 #include "VirtualDisplay.h"
 #include "WinDesktop.h"
 
@@ -412,20 +415,30 @@ int kasmwin::stopService()
   return 0;
 }
 
-bool kasmwin::parseWorkerHandles(const char* stop, const char* sas, WorkerHandles& out)
+bool kasmwin::parseWorkerHandles(const std::vector<std::string>& args, WorkerHandles& out)
 {
-  char* end = nullptr;
-  unsigned long long a = strtoull(stop, &end, 10);
-  if (!*stop || *end)
+  if (args.size() != 2 && args.size() != 4)
     return false;
-  unsigned long long b = strtoull(sas, &end, 10);
-  if (!*sas || *end)
+  HANDLE h[4] = {};
+  for (size_t i = 0; i < args.size(); i++) {
+    char* end = nullptr;
+    const unsigned long long v = strtoull(args[i].c_str(), &end, 10);
+    if (args[i].empty() || *end)
+      return false;
+    h[i] = (HANDLE)(uintptr_t)v;
+  }
+  out.stop = h[0];
+  out.sas = h[1];
+  out.handoffOut = h[2];
+  out.handoffIn = h[3];
+  // The events and pipes must be handles this process inherited.
+  if (WaitForSingleObject(out.stop, 0) == WAIT_FAILED || WaitForSingleObject(out.sas, 0) == WAIT_FAILED)
     return false;
-  out.stop = (HANDLE)(uintptr_t)a;
-  out.sas = (HANDLE)(uintptr_t)b;
-  // Both must be events this process inherited.
-  return WaitForSingleObject(out.stop, 0) != WAIT_FAILED &&
-         WaitForSingleObject(out.sas, 0) != WAIT_FAILED;
+  if (out.handoffOut && GetFileType(out.handoffOut) != FILE_TYPE_PIPE)
+    return false;
+  if (out.handoffIn && GetFileType(out.handoffIn) != FILE_TYPE_PIPE)
+    return false;
+  return true;
 }
 
 ///////////////////////////////////////////////////////////////////////////
@@ -455,6 +468,17 @@ namespace {
   // supervisor then checks the virtual display at once.
   std::atomic<bool> g_powerResumed{false};
 
+  // Larger than any hand-off message, so the worker's single write never
+  // waits for the service to read.
+  const DWORD kHandoffPipeBuffer = 16384;
+
+  void wipeBytes(std::vector<BYTE>& v)
+  {
+    if (!v.empty())
+      SecureZeroMemory(v.data(), v.size());
+    v.clear();
+  }
+
   class Supervisor {
   public:
     Supervisor(ServiceConfig& c, bool loaded) : config(c), configOk(loaded) {}
@@ -476,6 +500,10 @@ namespace {
     bool waitPolicySettled(HANDLE stopEvent);
     HANDLE openWorkerLog();
     void cleanup();
+    // The single sign-on ticket of a switch of user (SsoHandoff.h).
+    void collectHandoff();
+    HANDLE passHandoff();
+    void dropHandoff();
 
     ServiceConfig& config;
     // A configuration (YAML or policy) that does not load runs no worker
@@ -489,6 +517,10 @@ namespace {
     PROCESS_INFORMATION worker = {};
     DWORD workerSession = 0;
     ULONGLONG workerStarted = 0;
+    HANDLE handoffRead = nullptr;        // read end of the running worker's pipe
+    std::vector<BYTE> pendingHandoff;    // CryptProtectMemory'd message
+    DWORD pendingLength = 0;
+    ULONGLONG pendingAt = 0;
     RetryBackoff restartBackoff{2000, 60000};
 
     std::unique_ptr<VirtualDisplay> vdisplay;
@@ -613,6 +645,7 @@ namespace {
   void Supervisor::cleanup()
   {
     stopWorker("service stopping");
+    dropHandoff();
     if (vdisplay) {
       vlog.info("Removing the virtual monitors");
       vdisplay.reset();
@@ -721,6 +754,9 @@ namespace {
   bool Supervisor::startWorker(DWORD session)
   {
     HANDLE self = nullptr, restricted = nullptr;
+    // The single sign-on hand-off (SsoHandoff.h): a pipe this worker may
+    // write for the next one, and the ticket the previous one wrote.
+    HANDLE outRead = nullptr, outWrite = nullptr, inRead = nullptr;
     void* env = nullptr;
     HANDLE log = nullptr;
     LPPROC_THREAD_ATTRIBUTE_LIST attrs = nullptr;
@@ -758,6 +794,20 @@ namespace {
       std::vector<HANDLE> inherit = { workerStop, sasEvent };
       if (log)
         inherit.push_back(log);
+      {
+        SECURITY_ATTRIBUTES pipeSa = { sizeof(pipeSa), nullptr, TRUE };
+        if (CreatePipe(&outRead, &outWrite, &pipeSa, kHandoffPipeBuffer)) {
+          SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
+          inherit.push_back(outWrite);
+          inRead = passHandoff();
+          if (inRead)
+            inherit.push_back(inRead);
+        } else {
+          vlog.error("%s", lastErrorText("CreatePipe").c_str());
+          outRead = outWrite = nullptr;
+          dropHandoff();
+        }
+      }
 
       SIZE_T size = 0;
       InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
@@ -784,6 +834,8 @@ namespace {
       std::wstring cmd = widen(quoteArgument(narrow(exe))) + L" -ServiceWorker " +
                          std::to_wstring((uintptr_t)workerStop) + L" " +
                          std::to_wstring((uintptr_t)sasEvent);
+      if (outWrite)
+        cmd += L" " + std::to_wstring((uintptr_t)outWrite) + L" " + std::to_wstring((uintptr_t)inRead);
       std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
       cmdBuf.push_back(L'\0');
       const std::wstring dir = serviceDataDir();
@@ -803,6 +855,10 @@ namespace {
       CloseHandle(pi.hThread);
       pi.hThread = nullptr;
 
+      if (handoffRead)
+        CloseHandle(handoffRead);
+      handoffRead = outRead;
+      outRead = nullptr;
       worker = pi;
       workerSession = session;
       workerStarted = GetTickCount64();
@@ -818,6 +874,10 @@ namespace {
       DeleteProcThreadAttributeList(attrs);
       HeapFree(GetProcessHeap(), 0, attrs);
     }
+    // The worker has its own copies; a failed start drops them all.
+    if (outRead) CloseHandle(outRead);
+    if (outWrite) CloseHandle(outWrite);
+    if (inRead) CloseHandle(inRead);
     if (log) CloseHandle(log);
     if (env) DestroyEnvironmentBlock(env);
     if (restricted) CloseHandle(restricted);
@@ -841,10 +901,89 @@ namespace {
     stopping = false;
   }
 
+  // After the worker exited: the ticket it wrote when it switched user, kept
+  // encrypted for the worker that starts next.
+  void Supervisor::collectHandoff()
+  {
+    if (!handoffRead)
+      return;
+    DWORD avail = 0;
+    if (PeekNamedPipe(handoffRead, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+      std::vector<BYTE> buf(avail);
+      DWORD n = 0;
+      ssohandoff::Handoff h;
+      const bool ok = avail <= ssohandoff::kMaxMessage && ReadFile(handoffRead, buf.data(), avail, &n, nullptr) &&
+                      n == avail && ssohandoff::decode(buf.data(), n, h);
+      wipeBytes(h.ticket);
+      if (!ok) {
+        vlog.error("Worker %lu handed over a malformed single sign-on ticket; dropped", worker.dwProcessId);
+      } else {
+        dropHandoff();
+        pendingLength = n;
+        buf.resize((n + CRYPTPROTECTMEMORY_BLOCK_SIZE - 1) / CRYPTPROTECTMEMORY_BLOCK_SIZE *
+                   CRYPTPROTECTMEMORY_BLOCK_SIZE, 0);
+        if (CryptProtectMemory(buf.data(), (DWORD)buf.size(), CRYPTPROTECTMEMORY_SAME_PROCESS)) {
+          pendingHandoff.swap(buf);
+          pendingAt = GetTickCount64();
+          vlog.info("Keeping the single sign-on ticket of %s's switch of user for the next worker",
+                    h.user.c_str());
+        } else {
+          vlog.error("%s", lastErrorText("CryptProtectMemory").c_str());
+          pendingLength = 0;
+        }
+      }
+      wipeBytes(buf);
+    }
+    CloseHandle(handoffRead);
+    handoffRead = nullptr;
+  }
+
+  // The read end of a pipe holding the kept ticket, for the worker about to
+  // start; the service forgets the ticket either way.
+  HANDLE Supervisor::passHandoff()
+  {
+    if (pendingHandoff.empty())
+      return nullptr;
+    HANDLE r = nullptr, w = nullptr;
+    if (!ssohandoff::fresh(pendingAt, GetTickCount64(), kasmsso::kTicketLifetimeMs)) {
+      vlog.info("The single sign-on ticket of the switch of user expired before a worker started");
+    } else if (!CryptUnprotectMemory(pendingHandoff.data(), (DWORD)pendingHandoff.size(),
+                                     CRYPTPROTECTMEMORY_SAME_PROCESS)) {
+      vlog.error("%s", lastErrorText("CryptUnprotectMemory").c_str());
+    } else {
+      SECURITY_ATTRIBUTES sa = { sizeof(sa), nullptr, TRUE };
+      if (CreatePipe(&r, &w, &sa, kHandoffPipeBuffer)) {
+        SetHandleInformation(w, HANDLE_FLAG_INHERIT, 0);
+        DWORD n = 0;
+        if (!WriteFile(w, pendingHandoff.data(), pendingLength, &n, nullptr) || n != pendingLength) {
+          vlog.error("%s", lastErrorText("Writing the single sign-on hand-off").c_str());
+          CloseHandle(r);
+          r = nullptr;
+        }
+        CloseHandle(w);   // the worker reads to the end of the pipe
+      } else {
+        vlog.error("%s", lastErrorText("CreatePipe").c_str());
+        r = nullptr;
+      }
+    }
+    dropHandoff();
+    if (r)
+      vlog.info("Passing the single sign-on ticket of the switch of user to the new worker");
+    return r;
+  }
+
+  void Supervisor::dropHandoff()
+  {
+    wipeBytes(pendingHandoff);
+    pendingLength = 0;
+    pendingAt = 0;
+  }
+
   void Supervisor::reapWorker()
   {
     if (!worker.hProcess)
       return;
+    collectHandoff();
     DWORD code = 0;
     GetExitCodeProcess(worker.hProcess, &code);
     const ULONGLONG ran = GetTickCount64() - workerStarted;

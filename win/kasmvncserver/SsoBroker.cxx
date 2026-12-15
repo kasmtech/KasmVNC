@@ -28,6 +28,7 @@
 
 #include "EventLog.h"
 #include "InputDesktop.h"
+#include "SsoHandoff.h"
 #include "SsoProtocol.h"
 
 using namespace kasmwin;
@@ -62,6 +63,8 @@ namespace {
     bool active = false;        // configured: hooks installed
     std::string switchUser;     // sso::switchRequest()
     ULONGLONG switchExpires = 0;
+    std::optional<Ticket> switchTicket;  // for the worker after the switch
+    HANDLE handoffOut = nullptr;         // pipe to the service (setHandoffPipe)
   };
 
   State& state()
@@ -309,6 +312,42 @@ namespace {
     return !sid.empty() && EqualSid((PSID)buf, (PSID)sid.data());
   }
 
+  const char* protect(Ticket& t);
+
+  // The provider message for login, protected for this process, valid for
+  // kTicketLifetimeMs. Returns the refusal reason, or nullptr.
+  const char* makeTicket(const kasm::identity::OsLogin& login, Ticket& t)
+  {
+    if (login.user.size() > kasmsso::kMaxFieldChars || login.domain.size() > kasmsso::kMaxFieldChars ||
+        login.password.empty() || login.password.size() > kasmsso::kMaxFieldChars)
+      return "user name, domain or password too long for the ticket";
+    t.blob.assign(kasmsso::kTicketMagic, kasmsso::kTicketMagic + kasmsso::kMagicLen);
+    append(t.blob, login.user);
+    append(t.blob, login.domain);
+    append(t.blob, login.password);
+    return protect(t);
+  }
+
+  // Pads and encrypts t.blob, whose first t.length bytes (set here when
+  // zero) are the message, and sets the expiry. Returns the refusal
+  // reason, or nullptr.
+  const char* protect(Ticket& t)
+  {
+    if (!t.length)
+      t.length = (DWORD)t.blob.size();
+    t.blob.resize((t.length + CRYPTPROTECTMEMORY_BLOCK_SIZE - 1) / CRYPTPROTECTMEMORY_BLOCK_SIZE *
+                  CRYPTPROTECTMEMORY_BLOCK_SIZE, 0);
+    if (!CryptProtectMemory(t.blob.data(), (DWORD)t.blob.size(), CRYPTPROTECTMEMORY_SAME_PROCESS)) {
+      wipe(t.blob);
+      vlog.error("Cannot protect the single sign-on ticket (error %lu)", GetLastError());
+      return "the ticket cannot be protected in memory";
+    }
+    t.expires = GetTickCount64() + kasmsso::kTicketLifetimeMs;
+    return nullptr;
+  }
+
+  void offer(Ticket&& t);
+
   // Runs on the connection thread that just checked the password.
   // Whether onLogin() would issue a ticket now: this worker is on the
   // console, nobody is signed in there or the session is locked, and no
@@ -379,10 +418,24 @@ namespace {
       // Switch user, as at a locked PC. WinDesktop decides whether it may
       // (no connection of the signed-in account) and disconnects the
       // session; this login signs in at the sign-in screen that follows.
+      // That screen is in a new session, with a new worker: this one hands
+      // the ticket to the service when it switches (handOffSwitchTicket).
+      Ticket t;
+      const char* why = makeTicket(login, t);
+      if (why)
+        events::ssoRefused(address, user, why);   // the switch still happens
+      t.address = address;
+      t.user = user;
+      t.scenario = "logon";
       State& s = state();
       std::lock_guard<std::mutex> lock(s.mutex);
       s.switchUser = user;
       s.switchExpires = GetTickCount64() + kasmsso::kTicketLifetimeMs;
+      if (s.switchTicket)
+        wipe(s.switchTicket->blob);
+      s.switchTicket.reset();
+      if (!why)
+        s.switchTicket = std::move(t);
       vlog.info("%s asks to switch user away from %s's locked session", user.c_str(),
                 narrow(consoleDomain + L"\\" + consoleUser).c_str());
       return;
@@ -402,32 +455,25 @@ namespace {
       return;
     }
 
-    if (login.user.size() > kasmsso::kMaxFieldChars || login.domain.size() > kasmsso::kMaxFieldChars ||
-        login.password.empty() || login.password.size() > kasmsso::kMaxFieldChars) {
-      events::ssoRefused(address, user, "user name, domain or password too long for the ticket");
-      return;
-    }
-
     Ticket t;
-    t.blob.assign(kasmsso::kTicketMagic, kasmsso::kTicketMagic + kasmsso::kMagicLen);
-    append(t.blob, login.user);
-    append(t.blob, login.domain);
-    append(t.blob, login.password);
-    t.length = (DWORD)t.blob.size();
-    t.blob.resize((t.length + CRYPTPROTECTMEMORY_BLOCK_SIZE - 1) / CRYPTPROTECTMEMORY_BLOCK_SIZE *
-                  CRYPTPROTECTMEMORY_BLOCK_SIZE, 0);
-    if (!CryptProtectMemory(t.blob.data(), (DWORD)t.blob.size(), CRYPTPROTECTMEMORY_SAME_PROCESS)) {
-      wipe(t.blob);
-      vlog.error("Cannot protect the single sign-on ticket (error %lu)", GetLastError());
-      events::ssoRefused(address, user, "the ticket cannot be protected in memory");
+    if (const char* why = makeTicket(login, t)) {
+      events::ssoRefused(address, user, why);
       return;
     }
-    t.expires = GetTickCount64() + kasmsso::kTicketLifetimeMs;
     t.address = address;
     t.user = user;
     t.scenario = scenario;
     t.session = session;
+    offer(std::move(t));
+  }
 
+  // Makes t the ticket waiting for LogonUI in this worker's session, and
+  // starts the pipe for it.
+  void offer(Ticket&& t)
+  {
+    const std::string user = t.user, address = t.address;
+    const char* scenario = t.scenario;
+    const DWORD session = t.session;
     State& s = state();
     std::unique_lock<std::mutex> lock(s.mutex);
     if (s.stopping) {
@@ -627,6 +673,9 @@ void sso::clearSwitchRequest()
   std::lock_guard<std::mutex> lock(s.mutex);
   s.switchUser.clear();
   s.switchExpires = 0;
+  if (s.switchTicket)
+    wipe(s.switchTicket->blob);
+  s.switchTicket.reset();
 }
 
 int sso::installProvider()
@@ -686,6 +735,9 @@ void sso::shutdown()
   {
     std::lock_guard<std::mutex> lock(s.mutex);
     s.stopping = true;
+    if (s.switchTicket)
+      wipe(s.switchTicket->blob);
+    s.switchTicket.reset();
     if (s.ticket)
       wipe(s.ticket->blob);
     s.ticket.reset();
@@ -695,4 +747,112 @@ void sso::shutdown()
   }
   if (t.joinable())
     t.join();
+}
+
+void sso::setHandoffPipe(void* out)
+{
+  State& s = state();
+  std::lock_guard<std::mutex> lock(s.mutex);
+  s.handoffOut = (HANDLE)out;
+}
+
+void sso::handOffSwitchTicket()
+{
+  State& s = state();
+  std::optional<Ticket> t;
+  HANDLE out = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(s.mutex);
+    t = std::move(s.switchTicket);
+    s.switchTicket.reset();
+    out = s.handoffOut;
+  }
+  if (!t)
+    return;
+  if (!out || GetTickCount64() >= t->expires) {
+    wipe(t->blob);
+    return;
+  }
+  if (!CryptUnprotectMemory(t->blob.data(), (DWORD)t->blob.size(), CRYPTPROTECTMEMORY_SAME_PROCESS)) {
+    vlog.error("Cannot decrypt the single sign-on ticket for the switch of user (error %lu)", GetLastError());
+    wipe(t->blob);
+    return;
+  }
+  ssohandoff::Handoff h;
+  h.address = t->address;
+  h.user = t->user;
+  h.ticket.assign(t->blob.begin(), t->blob.begin() + t->length);
+  wipe(t->blob);
+  std::vector<BYTE> msg = ssohandoff::encode(h);
+  wipe(h.ticket);
+  DWORD n = 0;
+  // The service made the pipe's buffer larger than any message: this
+  // write does not wait for the service to read.
+  const bool sent = !msg.empty() && WriteFile(out, msg.data(), (DWORD)msg.size(), &n, nullptr) &&
+                    n == msg.size();
+  const DWORD err = GetLastError();
+  wipe(msg);
+  if (sent)
+    vlog.info("Single sign-on ticket for %s handed to the service for the sign-in screen after the switch",
+              h.user.c_str());
+  else
+    vlog.error("Handing the single sign-on ticket for %s to the service failed (error %lu)", h.user.c_str(), err);
+}
+
+void sso::adoptHandoff(void* in)
+{
+  if (!in)
+    return;
+  std::vector<BYTE> buf(ssohandoff::kMaxMessage + 1);
+  DWORD total = 0, n = 0;
+  // The service wrote the whole message and closed its end: read to EOF.
+  while (total < buf.size() &&
+         ReadFile((HANDLE)in, buf.data() + total, (DWORD)(buf.size() - total), &n, nullptr) && n > 0)
+    total += n;
+  CloseHandle((HANDLE)in);
+  ssohandoff::Handoff h;
+  const bool ok = ssohandoff::decode(buf.data(), total, h);
+  wipe(buf);
+  if (!ok || h.ticket.size() < kasmsso::kMagicLen || h.ticket.size() > kasmsso::kMaxMessage ||
+      memcmp(h.ticket.data(), kasmsso::kTicketMagic, kasmsso::kMagicLen) != 0) {
+    vlog.error("The single sign-on ticket from the previous worker is malformed; not used");
+    wipe(h.ticket);
+    return;
+  }
+  const char* why = nullptr;
+  DWORD session = 0;
+  ProcessIdToSessionId(GetCurrentProcessId(), &session);
+  if (!active()) {
+    why = "single sign-on is off";
+  } else if (WTSGetActiveConsoleSessionId() != session) {
+    why = "this worker is not on the console session";
+  } else {
+    WTSINFOEXW* info = nullptr;
+    DWORD bytes = 0;
+    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session, WTSSessionInfoEx, (LPWSTR*)&info,
+                                     &bytes) || !info || info->Level != 1)
+      why = "the console session cannot be queried";
+    else if (info->Data.WTSInfoExLevel1.UserName[0] != L'\0')
+      why = "an account is already signed in to this session";
+    if (info)
+      WTSFreeMemory(info);
+  }
+  if (why) {
+    vlog.info("Single sign-on ticket for %s from the switch of user not used: %s", h.user.c_str(), why);
+    events::ssoRefused(h.address, h.user, why);
+    wipe(h.ticket);
+    return;
+  }
+  Ticket t;
+  t.blob = std::move(h.ticket);
+  h.ticket.clear();
+  if (const char* failed = protect(t)) {
+    events::ssoRefused(h.address, h.user, failed);
+    return;
+  }
+  t.address = h.address;
+  t.user = h.user;
+  t.scenario = "logon";
+  t.session = session;
+  offer(std::move(t));
 }

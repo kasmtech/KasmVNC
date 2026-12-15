@@ -54,6 +54,22 @@ namespace sso {
   std::string switchRequest();
   void clearSwitchRequest();
 
+  // Service worker: the write end of an anonymous pipe that only the
+  // service reads (-ServiceWorker, SsoHandoff.h).
+  void setHandoffPipe(void* out);
+
+  // After WinDesktop disconnected the locked session for the switch: the
+  // ticket of the login that asked for it goes to the service, which hands
+  // it to the worker it starts in the session with the sign-in screen. The
+  // browser reconnects there with its token, never the password.
+  void handOffSwitchTicket();
+
+  // At worker start, after configure(): reads the ticket the previous
+  // worker handed off, if the service passed one (the read end of an
+  // anonymous pipe, closed here), and offers it to LogonUI when nobody is
+  // signed in to this console session yet.
+  void adoptHandoff(void* in);
+
   // -InstallCredentialProvider / -UninstallCredentialProvider (elevated):
   // registers KasmVNCCredentialProvider.dll from the executable's folder
   // with COM and as a credential provider, or removes both registrations
