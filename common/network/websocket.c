@@ -1255,9 +1255,29 @@ static int desktop_signout_available(void) {
 /* GET /api/auth/info: tells the web client how to authenticate, and
  * whether Log out can also sign the user out of their desktop session
  * (desktop_logout; otherwise the client offers only Disconnect). Needs no
- * credentials in jwt mode; in basic mode the request has passed Basic auth. */
-static void auth_info(ws_ctx_t *ws_ctx, const char *ip, const char *origip, const char *path) {
-    char body[192];
+ * credentials in jwt mode; in basic mode the request has passed Basic auth.
+ *
+ * In jwt mode a request with "Authorization: Bearer <token>" also learns
+ * whether the server still takes that token ("token": "ok" or "refused").
+ * A browser is not told why a websocket upgrade failed, so this is how the
+ * web client tells a revoked or expired token (show the login form) from an
+ * unreachable server. Not counted as a failure or audited: the websocket
+ * refusal that prompts the question already was, and only the holder of a
+ * token can ask about it (a signature cannot be guessed). */
+static void auth_info(ws_ctx_t *ws_ctx, const char *handshake, const char *ip,
+                      const char *origip, const char *path) {
+    char body[224];
+    const char *token_state = "";
+    if (kasm_jwt_enabled()) {
+        size_t toklen;
+        const char *tok = bearer_token(handshake, &toklen);
+        struct kasm_jwt_identity id;
+        const char *reason = "";
+        if (tok)
+            token_state = toklen <= 8192 && kasm_jwt_verify(tok, toklen, &id, &reason)
+                              ? ", \"token\": \"ok\"" : ", \"token\": \"refused\"";
+        memset(&id, 0, sizeof(id));
+    }
     const char *desktop = desktop_signout_available() ? "true" : "false";
 #ifdef _WIN32
     const char *os = "Windows";    /* desktop_os: names the session in the web client */
@@ -1266,8 +1286,8 @@ static void auth_info(ws_ctx_t *ws_ctx, const char *ip, const char *origip, cons
 #endif
     if (kasm_jwt_enabled())
         snprintf(body, sizeof(body),
-                 "{\"method\": \"jwt\", \"login\": %s, \"desktop_logout\": %s, \"desktop_os\": \"%s\"}",
-                 kasm_jwt_login_enabled() ? "true" : "false", desktop, os);
+                 "{\"method\": \"jwt\", \"login\": %s, \"desktop_logout\": %s, \"desktop_os\": \"%s\"%s}",
+                 kasm_jwt_login_enabled() ? "true" : "false", desktop, os, token_state);
     else
         snprintf(body, sizeof(body),
                  "{\"method\": \"basic\", \"login\": false, \"desktop_logout\": %s, \"desktop_os\": \"%s\"}",
@@ -2480,7 +2500,7 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
             handler_emsg("HTTP request under /api/\n");
 
             if (!strcmp(reqpath, "/api/auth/info")) {
-                auth_info(ws_ctx, ip, origip, reqpath);
+                auth_info(ws_ctx, handshake, ip, origip, reqpath);
                 goto done;
             }
             if (!strcmp(reqpath, "/api/auth/login")) {

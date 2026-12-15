@@ -313,6 +313,16 @@ and the Windows server both have it. This replaces the earlier proposal
    and are audited. An unknown user costs a password hash too, so timing does
    not reveal user names.
 
+**Token check.** A browser is not told why a websocket failed to open. So
+when a connection fails before it opens, kasmweb sends its token again, as
+`Authorization: Bearer`, to `GET /api/auth/info`. In jwt mode the answer then
+also carries `"token": "ok"` or `"token": "refused"`. For a refused token (a
+Log out revoked it, or it expired), kasmweb forgets the token. It shows the
+login form, or, for a token handed over by an issuer, asks the user to open
+the session again from the issuer. The check is neither audited nor counted
+toward the blacklist: the websocket refusal before it already was, and only
+the holder of a token can ask about it.
+
 **Owner API.** `/api/*` (other than `/api/auth/*`) needs
 `Authorization: Bearer` with a token carrying owner permission (`o`).
 Subprotocol tokens are not accepted there.
