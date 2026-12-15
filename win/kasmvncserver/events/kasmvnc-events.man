@@ -124,6 +124,11 @@
             <data name="User" inType="win:UnicodeString"/>
             <data name="Reason" inType="win:UnicodeString"/>
           </template>
+          <template tid="T_ConnectionDecision">
+            <data name="Address" inType="win:UnicodeString"/>
+            <data name="User" inType="win:UnicodeString"/>
+            <data name="Decision" inType="win:UnicodeString"/>
+          </template>
           <template tid="T_Logout">
             <data name="Address" inType="win:UnicodeString"/>
             <data name="User" inType="win:UnicodeString"/>
@@ -213,6 +218,8 @@
                  task="VirtualDisplay" template="T_Message" message="$(string.e1030)"/>
           <event value="1031" symbol="KASMVNC_VIRTUAL_DISPLAY_READY" version="0" channel="Admin" level="win:Informational"
                  task="VirtualDisplay" template="T_Size" message="$(string.e1031)"/>
+          <event value="1032" symbol="KASMVNC_VIRTUAL_DISPLAY_STALLED" version="0" channel="Admin" level="win:Error"
+                 task="VirtualDisplay" template="T_Message" message="$(string.e1032)"/>
           <event value="1040" symbol="KASMVNC_SAS_POLICY_BLOCKS" version="0" channel="Admin" level="win:Warning"
                  task="SecureAttention" template="T_SasPolicy" message="$(string.e1040)"/>
 
@@ -221,6 +228,10 @@
                  task="Connection" template="T_Client" message="$(string.e2000)"/>
           <event value="2001" symbol="KASMVNC_CLIENT_DISCONNECTED" version="0" channel="Operational" level="win:Informational"
                  task="Connection" template="T_ClientDisconnected" message="$(string.e2001)"/>
+          <event value="2002" symbol="KASMVNC_CONNECTION_APPROVED" version="0" channel="Operational" level="win:Informational"
+                 task="Connection" keywords="win:AuditSuccess" template="T_ConnectionDecision" message="$(string.e2002)"/>
+          <event value="2003" symbol="KASMVNC_CONNECTION_REFUSED" version="0" channel="Operational" level="win:Warning"
+                 task="Connection" keywords="win:AuditFailure" template="T_ConnectionDecision" message="$(string.e2003)"/>
           <event value="2010" symbol="KASMVNC_AUTH_SUCCEEDED" version="0" channel="Operational" level="win:Informational"
                  task="Authentication" keywords="win:AuditSuccess" template="T_Client" message="$(string.e2010)"/>
           <event value="2011" symbol="KASMVNC_AUTH_FAILED" version="0" channel="Operational" level="win:Warning"
@@ -298,10 +309,13 @@
         <string id="e1022" value="KasmVNC is using a self-signed TLS certificate (%1). Browsers will warn; configure a certificate from your PKI."/>
         <string id="e1030" value="The Kasm Virtual Display driver is unavailable: %1"/>
         <string id="e1031" value="The Kasm virtual display is ready: monitor 0 at %1."/>
+        <string id="e1032" value="A monitor stopped delivering frames to KasmVNC: %1"/>
         <string id="e1040" value="Ctrl+Alt+Del from the browser is ignored by Windows: the SoftwareSASGeneration policy is %1; it must be 1 (services) or 3."/>
 
         <string id="e2000" value="Client connected.%n%nAddress: %1%nUser: %2"/>
         <string id="e2001" value="Client disconnected.%n%nAddress: %1%nUser: %2%nReason: %3%nConnected for: %4 seconds"/>
+        <string id="e2002" value="A user of the session approved a connection.%n%nAddress: %1%nUser: %2%nDecision: %3"/>
+        <string id="e2003" value="A connection that needed approval was refused.%n%nAddress: %1%nUser: %2%nDecision: %3"/>
         <string id="e2010" value="Web authentication succeeded.%n%nAddress: %1%nUser: %2"/>
         <string id="e2011" value="Web authentication failed.%n%nAddress: %1%nUser: %2%nReason: %3"/>
         <string id="e2012" value="Web logout.%n%nAddress: %1%nUser: %2%nEnded: %3"/>

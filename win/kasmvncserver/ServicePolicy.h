@@ -64,6 +64,54 @@ namespace kasmwin {
     uint64_t nextAt;
   };
 
+  // Capture that Windows blocks far past its timeout. After a mode change
+  // the Kasm virtual display can stop delivering frames while
+  // AcquireNextFrame, asked to wait a few milliseconds, holds the thread
+  // for seconds; the worker's one thread then serves no input and no new
+  // connections. Two slow attempts in a row mark the output stalled: it is
+  // then tried only after a pause, doubling from initialMs to maxMs, until
+  // an attempt returns in time.
+  class CaptureStall {
+  public:
+    enum class Change { None, Began, Ended };
+
+    CaptureStall(uint64_t slowMs = 1000, uint64_t initialMs = 1000, uint64_t maxMs = 10000)
+      : slow(slowMs), initial(initialMs ? initialMs : 1),
+        maximum(maxMs < initial ? initial : maxMs), delay(initial) {}
+
+    // Whether to attempt capture at 'now' (milliseconds, monotonic).
+    bool due(uint64_t now) const { return !isStalled || now >= nextAt; }
+    bool stalled() const { return isStalled; }
+
+    // Records an attempt that ended at 'now' and took 'tookMs'.
+    Change attempted(uint64_t now, uint64_t tookMs) {
+      if (tookMs < slow) {
+        slowRun = 0;
+        if (!isStalled)
+          return Change::None;
+        isStalled = false;
+        delay = initial;
+        nextAt = 0;
+        return Change::Ended;
+      }
+      if (slowRun < 2)
+        slowRun++;
+      if (!isStalled && slowRun < 2)
+        return Change::None;
+      const bool began = !isStalled;
+      isStalled = true;
+      nextAt = now + delay;
+      delay = delay * 2 < maximum ? delay * 2 : maximum;
+      return began ? Change::Began : Change::None;
+    }
+
+  private:
+    uint64_t slow, initial, maximum, delay;
+    uint64_t nextAt = 0;
+    unsigned slowRun = 0;
+    bool isStalled = false;
+  };
+
   // What the service does with its worker, given the console session.
   enum class WorkerAction {
     None,     // keep things as they are

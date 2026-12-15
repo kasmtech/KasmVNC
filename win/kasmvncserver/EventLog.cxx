@@ -125,6 +125,12 @@ namespace {
     case KASM_AUDIT_CLIENT_DISCONNECTED:
       EventWriteKASMVNC_CLIENT_DISCONNECTED(orDash(address), orDash(user), orDash(detail), r->bytes);
       break;
+    case KASM_AUDIT_CONNECTION_APPROVED:
+      EventWriteKASMVNC_CONNECTION_APPROVED(orDash(address), orDash(user), orDash(detail));
+      break;
+    case KASM_AUDIT_CONNECTION_REFUSED:
+      EventWriteKASMVNC_CONNECTION_REFUSED(orDash(address), orDash(user), orDash(detail));
+      break;
     case KASM_AUDIT_CLIPBOARD_BLOCKED:
       EventWriteKASMVNC_CLIPBOARD_BLOCKED(orDash(address), orDash(user), directionName(r->direction),
                                   orDash(detail), r->bytes);
@@ -242,6 +248,11 @@ void events::virtualDisplayUnavailable(const std::string& message)
 void events::virtualDisplayReady(const std::string& size)
 {
   EventWriteKASMVNC_VIRTUAL_DISPLAY_READY(field(size.c_str()).c_str());
+}
+
+void events::virtualDisplayStalled(const std::string& message)
+{
+  EventWriteKASMVNC_VIRTUAL_DISPLAY_STALLED(field(message.c_str()).c_str());
 }
 
 void events::sasPolicyBlocks(uint32_t policy) { EventWriteKASMVNC_SAS_POLICY_BLOCKS(policy); }

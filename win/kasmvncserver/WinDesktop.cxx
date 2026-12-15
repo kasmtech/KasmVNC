@@ -819,12 +819,40 @@ void WinDesktop::captureOnce(unsigned timeoutMs)
       }
     }
 
+    // A stalled output is tried only now and then: each attempt can hold
+    // this thread for seconds, and input and connections wait meanwhile.
+    if (!o.stall.due(GetTickCount64()))
+      continue;
+
     // Each output writes straight into its own part of the framebuffer.
     rdr::U8* base = fb + ((size_t)o.rect.tl.y * stride + o.rect.tl.x) * 4;
     CaptureUpdate update;
-    DxgiCapture::Result r = c.acquire(waited ? 0 : timeoutMs, base, stride,
-                                      update);
+    const unsigned asked = waited ? 0 : timeoutMs;
+    const ULONGLONG started = GetTickCount64();
+    DxgiCapture::Result r = c.acquire(asked, base, stride, update);
     waited = true;
+    const ULONGLONG ended = GetTickCount64();
+    switch (o.stall.attempted(ended, ended - started)) {
+    case CaptureStall::Change::Began: {
+      char msg[512];
+      snprintf(msg, sizeof(msg),
+               "%s: Windows held a capture %llu ms (asked to wait %u ms) and "
+               "delivers no frames. Capture is retried every few seconds; "
+               "connections and input are served meanwhile. If the screen "
+               "stays black, restart Windows.",
+               o.gdiName.empty() ? c.outputName().c_str() : o.gdiName.c_str(),
+               (unsigned long long)(ended - started), asked);
+      vlog.error("%s", msg);
+      events::virtualDisplayStalled(msg);
+      break;
+    }
+    case CaptureStall::Change::Ended:
+      vlog.info("%s: capture returns in time again",
+                o.gdiName.empty() ? c.outputName().c_str() : o.gdiName.c_str());
+      break;
+    case CaptureStall::Change::None:
+      break;
+    }
 
     switch (r) {
     case DxgiCapture::Result::NoChange:

@@ -110,6 +110,12 @@ namespace {
         const std::string tmp = persistPath + ".tmp";
         {
             std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+            // User names and token ids: owner only, set before anything is
+            // written. On Windows the data folder's ACL does this.
+            std::error_code pec;
+            std::filesystem::permissions(tmp,
+                std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                std::filesystem::perm_options::replace, pec);
             f << text;
             if (!f.flush()) {
                 vlog.error("Cannot write %s: logouts are kept in memory only until the next restart", tmp.c_str());

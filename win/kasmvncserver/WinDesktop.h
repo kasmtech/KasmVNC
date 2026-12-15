@@ -115,6 +115,7 @@ namespace kasmwin {
       bool open = false;
       DWORD lastRetry = 0;
       bool cursorVisible = false;  // the pointer is on this output
+      CaptureStall stall;          // Windows blocking capture, no frames
     };
 
     // Decides, among other things, whether clients may resize.

@@ -948,7 +948,11 @@ void VNCSConnectionST::connectionQueryReply(rdr::U32 id, rdr::U8 decision)
     return;
 
   const bool accept = decision == 1;
-  if (server->connectionQuery.answer(this, id, accept)) {
+  // The decision is made, and audited, inside answer().
+  server->queryAnsweredBy = clientUsername;
+  const bool answered = server->connectionQuery.answer(this, id, accept);
+  server->queryAnsweredBy.clear();
+  if (answered) {
     vlog.info("User %s (%s) %s the pending connection", clientUsername.c_str(),
               auditPeer(), accept ? "accepted" : "rejected");
   } else {

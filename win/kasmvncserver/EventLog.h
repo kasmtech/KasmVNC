@@ -54,6 +54,7 @@ namespace events {
   void certificateSelfSigned(const std::string& path);                // 1022
   void virtualDisplayUnavailable(const std::string& message);         // 1030
   void virtualDisplayReady(const std::string& size);                  // 1031
+  void virtualDisplayStalled(const std::string& message);            // 1032
   void sasPolicyBlocks(uint32_t policy);                              // 1040
 
   // KasmVNC/Operational

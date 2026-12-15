@@ -66,6 +66,7 @@
 #include <rfb/util.h>
 #include <rfb/ledStates.h>
 #include <rfb/SMsgWriter.h>
+#include <network/audit.h>
 
 #include <rdr/types.h>
 
@@ -152,6 +153,12 @@ VNCServerST::VNCServerST(const char* name_, SDesktop* desktop_, const video_enco
                                 client->auditPeer(), client->getUsername().c_str(),
                                 accept ? "accepted" : "rejected",
                                 reason ? ": " : "", reason ? reason : "");
+          // Audit who let the connection in, or why it was kept out.
+          std::string detail = reason ? reason : (accept ? "accepted" : "rejected");
+          if (!queryAnsweredBy.empty())
+            detail = std::string(accept ? "accepted" : "rejected") + " by user " + queryAnsweredBy;
+          kasm_audit(accept ? KASM_AUDIT_CONNECTION_APPROVED : KASM_AUDIT_CONNECTION_REFUSED,
+                     client->auditPeer(), client->getUsername().c_str(), detail.c_str());
           client->approveConnectionOrClose(accept, reason);
           return;
         }
@@ -936,6 +943,8 @@ VNCServerST::queryConnection(VNCSConnectionST* requester,
     connectionsLog.status("%s (user %s): connection rejected: %s",
                           requester->auditPeer(), requester->getUsername().c_str(),
                           reason.c_str());
+    kasm_audit(KASM_AUDIT_CONNECTION_REFUSED, requester->auditPeer(),
+               requester->getUsername().c_str(), reason.c_str());
     return REJECT;
   case ConnectionQuery::Result::Pending:
     break;

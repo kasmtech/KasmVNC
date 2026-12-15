@@ -432,9 +432,9 @@ Server side (`auth_logout` in `websocket.c`, `LogoutRegistry` in
   accepted the revoked tokens again. The service worker now keeps them in
   `%ProgramData%\KasmVNC\web-logouts.state` (SYSTEM and Administrators
   only, like the rest of that folder; token ids and user names, never
-  tokens) and restores them at start-up. Xvnc on Linux keeps them in
-  memory: a server restart there ends every session anyway, but a token
-  revoked before an Xvnc restart is accepted again (follow-up).
+  tokens) and restores them at start-up. Xvnc on Linux does the same in
+  `~/.vnc/web-logouts.<display>.state` (mode 0600, one file per display), so
+  a token revoked before an Xvnc restart stays refused.
 - **Bounded.** At most 16384 revoked tokens are kept. Expired entries go
   first, then the entry that expires soonest (the server logs an error when
   that happens). Only holders of valid tokens can add entries, and with a

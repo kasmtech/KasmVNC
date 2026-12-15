@@ -96,6 +96,7 @@ something else.
 | 1022 | Warning | Self-signed certificate in use | Path |
 | 1030 | Error | Virtual display driver unavailable (`virtual_display` mode) | Message |
 | 1031 | Information | Virtual display ready | Size |
+| 1032 | Error | A monitor stopped delivering frames | Message |
 | 1040 | Warning | `SoftwareSASGeneration` blocks Ctrl+Alt+Del from the service | SoftwareSASGeneration |
 
 ### KasmVNC/Operational (audit)
@@ -104,6 +105,8 @@ something else.
 |----|-------|---------|-------|--------|
 | 2000 | Information | | Client connected | Address, User |
 | 2001 | Information | | Client disconnected | Address, User, Reason, ConnectedSeconds |
+| 2002 | Information | Audit Success | Connection approved at the connection prompt | Address, User, Decision |
+| 2003 | Warning | Audit Failure | Connection that needed approval refused | Address, User, Decision |
 | 2010 | Information | Audit Success | Web login succeeded | Address, User |
 | 2011 | Warning | Audit Failure | Web login failed | Address, User, Reason |
 | 2012 | Information | Audit Success | Web logout | Address, User, Ended |
@@ -167,7 +170,20 @@ Notes:
   session locked with none of the owner's connections open; the console then
   moves to a new session (worker restart) where single sign-on signs that
   account in. The owner's programs keep running in the disconnected session.
-- 2000/2001, 2010-2012, 2050-2055 and 2060-2064 come from the worker, which runs in the console
+- 2002/2003 need `user_session.concurrent_connections_prompt: true`. They are
+  written when a connection waited for the users already connected to approve
+  it: Address and User are the waiting connection, Decision says who decided
+  (`accepted by user kasm_user`, `rejected by user kasm_user`) or why nobody
+  did (`No user of the session answered the connection request in time`,
+  `No connected user can approve the connection`, `Another connection is
+  waiting for approval`). A connection made while nobody else is connected
+  needs no approval and writes neither.
+- 1032 comes from the worker: a monitor that KasmVNC captures has delivered
+  no frames and Windows blocks each capture attempt far past its timeout.
+  Seen with the Kasm virtual display after a mode change; only a restart of
+  Windows recovers the display. KasmVNC keeps serving connections meanwhile,
+  and writes 1032 once per stall.
+- 2000-2003, 2010-2012, 2050-2055 and 2060-2064 come from the worker, which runs in the console
   session. The service events (1000-1012, 1040, 2020, 2021, 2030) come from
   the service process. Both write to the same channels.
 - The interactive server (not the service) writes the same events when the

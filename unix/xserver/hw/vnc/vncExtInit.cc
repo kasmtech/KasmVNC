@@ -18,6 +18,7 @@
  */
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -38,6 +39,7 @@
 #include <rfb/ledStates.h>
 #include <rfb/Watermark.h>
 #include <network/iceip.h>
+#include <network/jwt.h>
 #include <network/TcpSocket.h>
 #include <network/UnixSocket.h>
 
@@ -291,11 +293,24 @@ void vncExtensionInit(void)
           port += 1000 * scr;
           if (strcasecmp(addr, "all") == 0)
             addr = 0;
-          if (!noWebsocket)
+          if (!noWebsocket) {
+            // A logged-out web login must stay logged out when Xvnc
+            // restarts: the signing key, and so the token, outlive it. One
+            // file per display, since displays may differ in who may log in.
+            const char *home = getenv("HOME");
+            if (home && home[0] == '/') {
+              std::string dir = std::string(home) + "/.vnc";
+              if (mkdir(dir.c_str(), 0700) == 0 || errno == EEXIST) {
+                std::string file = dir + "/web-logouts." + vncGetDisplay() + ".state";
+                kasm_web_logout_persist(file.c_str());
+              } else {
+                vlog.error("Cannot create %s: web logouts are kept in memory only", dir.c_str());
+              }
+            }
             network::createWebsocketListeners(&listeners, websocketPort,
                                               localhostOnly ? "local" : addr,
                                               sslonly, cert, certkey, disablebasicauth, httpDir);
-          else if (localhostOnly)
+          } else if (localhostOnly)
             network::createLocalTcpListeners(&listeners, port);
           else
             network::createTcpListeners(&listeners, addr, port);

@@ -296,6 +296,8 @@ namespace rfb {
     QueryConnectionHandler* queryConnectionHandler;
     // The browser prompt; see queryConnection().
     ConnectionQuery connectionQuery;
+    // Who answered the prompt, for the audit record of the decision.
+    std::string queryAnsweredBy;
     Timer queryTimer;
     KeyRemapper* keyRemapper;
 
