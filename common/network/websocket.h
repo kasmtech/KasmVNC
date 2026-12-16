@@ -138,6 +138,19 @@ ssize_t ws_send(ws_ctx_t *ctx, const void *buf, size_t len);
  * proxy then closes it. Cheap while nobody logs out. */
 int ws_logged_out(ws_ctx_t *ctx);
 
+/* The proxy registers each signed-in websocket while it runs (user is the
+ * login's user), so that Log out can wait for them to close with
+ * KASM_WS_CLOSE_LOGGED_OUT before it signs the desktop out: the sign-out
+ * may end this server before a proxy thread sends that close, and a
+ * browser without it reconnects (with Basic, successfully). */
+void ws_login_opened(const char *user);
+void ws_login_closed(const char *user);
+/* Open websockets of user (case-insensitive, as OS account names are). */
+unsigned ws_logins_open(const char *user);
+/* Waits until user has no websocket open, at most ms milliseconds. Returns
+ * nonzero when none is left. */
+int ws_wait_logins_closed(const char *user, unsigned ms);
+
 /* WebSocket close code (RFC 6455 private range) the proxy sends when a
  * logout ended the login: the web client forgets its credentials and does
  * not reconnect. */

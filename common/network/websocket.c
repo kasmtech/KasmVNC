@@ -1428,6 +1428,11 @@ static int logout_wants_desktop(const char *req) {
 
 /* Fills out with the logout answer, signing user out of the desktop first
  * when the request asks for it. */
+/* How long Log out waits for the user's websockets to close (each proxy
+ * thread checks for a logout once a second) before it signs the desktop
+ * out. */
+#define LOGOUT_CLOSE_WAIT_MS 2500
+
 static void logout_answer(const char *req, const char *user, const int write,
                           const char *ip, char *out, const size_t outlen) {
     if (!logout_wants_desktop(req)) {
@@ -1438,8 +1443,16 @@ static void logout_answer(const char *req, const char *user, const int write,
     int ok = 0;
     if (!write)
         reason = "a view-only login cannot sign the desktop out";
-    else if (desktop_signout_available())
+    else if (desktop_signout_available()) {
+        // Signing out may end this server at once. Let every browser of
+        // the user hear "logged out" first: one that only sees its
+        // connection drop reconnects, and with Basic its credentials still
+        // work, so single sign-on would sign the desktop straight back in.
+        if (!ws_wait_logins_closed(user, LOGOUT_CLOSE_WAIT_MS))
+            wserr("Log out of %s: %u connection(s) still open; signing the desktop out anyway\n",
+                  user, ws_logins_open(user));
         ok = settings.desktopSignOutCb(user, ip, &reason);
+    }
     if (ok) {
         wserr("User %s signed out of the desktop session\n", user);
         snprintf(out, outlen, "{\"logged_out\": true, \"desktop_logged_out\": true}");
@@ -1533,6 +1546,74 @@ static void auth_logout(ws_ctx_t *ws_ctx, const char *req, const int jwt_mode,
     kasm_audit(KASM_AUDIT_AUTH_FAILED, ip, "", reason);
     bl_addFailure(ip);
     send401bearer(ws_ctx, origip, ip, path);
+}
+
+/* Open websockets per user (ws_login_opened). A user past the table's size
+ * is not counted, so Log out does not wait for them: as before. */
+#define LIVE_LOGINS_MAX 128
+static pthread_mutex_t live_logins_mutex = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    char user[USERNAME_LEN];
+    unsigned open;
+} live_logins[LIVE_LOGINS_MAX];
+
+void ws_login_opened(const char *user) {
+    if (!user || !user[0] || !strcmp(user, "-"))
+        return;
+    pthread_mutex_lock(&live_logins_mutex);
+    int slot = -1;
+    for (int i = 0; i < LIVE_LOGINS_MAX; i++) {
+        if (live_logins[i].open && !strcasecmp(live_logins[i].user, user)) {
+            slot = i;
+            break;
+        }
+        if (slot < 0 && !live_logins[i].open)
+            slot = i;
+    }
+    if (slot >= 0) {
+        if (!live_logins[slot].open)
+            snprintf(live_logins[slot].user, sizeof(live_logins[slot].user), "%s", user);
+        live_logins[slot].open++;
+    }
+    pthread_mutex_unlock(&live_logins_mutex);
+}
+
+void ws_login_closed(const char *user) {
+    if (!user || !user[0])
+        return;
+    pthread_mutex_lock(&live_logins_mutex);
+    for (int i = 0; i < LIVE_LOGINS_MAX; i++) {
+        if (live_logins[i].open && !strcasecmp(live_logins[i].user, user)) {
+            live_logins[i].open--;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&live_logins_mutex);
+}
+
+unsigned ws_logins_open(const char *user) {
+    unsigned n = 0;
+    if (!user || !user[0])
+        return 0;
+    pthread_mutex_lock(&live_logins_mutex);
+    for (int i = 0; i < LIVE_LOGINS_MAX; i++) {
+        if (live_logins[i].open && !strcasecmp(live_logins[i].user, user)) {
+            n = live_logins[i].open;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&live_logins_mutex);
+    return n;
+}
+
+int ws_wait_logins_closed(const char *user, unsigned ms) {
+    for (unsigned waited = 0;; waited += 50) {
+        if (!ws_logins_open(user))
+            return 1;
+        if (waited >= ms)
+            return 0;
+        usleep(50 * 1000);
+    }
 }
 
 /* Set once, by the thread that stops the server; read by the proxy threads

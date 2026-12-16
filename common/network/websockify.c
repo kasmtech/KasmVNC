@@ -55,6 +55,11 @@ static void do_proxy(ws_ctx_t *ws_ctx, int target) {
     tin_end = 0;
     maxfd = client > target ? client+1 : target+1;
 
+    // Counted while open, so Log out can wait for the close below.
+    const int counted = ws_ctx->jwt_auth || ws_ctx->basic_auth;
+    if (counted)
+        ws_login_opened(ws_ctx->user);
+
     while (1) {
         tv.tv_sec = 1;
         tv.tv_usec = 0;
@@ -242,6 +247,8 @@ static void do_proxy(ws_ctx_t *ws_ctx, int target) {
             ws_send_close(ws_ctx, close_code,
                           close_code == KASM_WS_CLOSE_LOGGED_OUT ? "logged out" : "reconnect");
     }
+    if (counted)
+        ws_login_closed(ws_ctx->user);
 }
 
 void proxy_handler(ws_ctx_t *ws_ctx) {

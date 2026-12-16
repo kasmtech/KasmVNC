@@ -1405,7 +1405,11 @@ Windows with `windows.sso.mode: password`).**
   credentials); the worker signs the account out
   of Windows (`WTSLogoffSession`) if it is the one signed in to the console,
   and the login may control the desktop (not view-only). Event 2062. The
-  answer says whether the sign-out happened and why not.
+  answer says whether the sign-out happened and why not. The sign-out ends
+  the worker, so the worker first waits, up to 2.5 s, for the user's other
+  websockets to send that close. A browser that only saw its connection drop
+  would reconnect: with Basic its credentials still work, and single sign-on
+  would sign Windows straight back in.
 - **Idle lock.** When the last web connection to a signed-in, unlocked
   session closes, the worker locks it after 10 s (a page reload reconnects
   in time). Only a session a web connection used is locked, so someone
