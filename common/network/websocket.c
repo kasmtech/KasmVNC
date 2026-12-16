@@ -1377,7 +1377,7 @@ static void auth_login(ws_ctx_t *ws_ctx, const char *req, const char *ip,
 
     long long lifetime = 0;
     if (!ok || !kasm_jwt_issue(user, read, write, owner, token, sizeof(token), &lifetime)) {
-        wserr("Login failed for user %s\n", user);
+        wserr("Login failed for user %s: %s\n", user, ok ? "user has no permissions or no token" : reason);
         kasm_audit(KASM_AUDIT_AUTH_FAILED, ip, user, ok ? "user has no permissions" : reason);
         bl_addFailure(ip);
         send_response(ws_ctx, 401, "Unauthorized", NULL, "application/json",
@@ -2485,6 +2485,7 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
 
         unsigned char auth_ok = 0;
         const char *os_reason = NULL;
+        int os_rc = KASM_IDENTITY_DENIED;
 
         // Do we need to read it from the file?
         char *resppw = strchr(response, ':');
@@ -2512,8 +2513,8 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
             if (len > 0 && resppw && resppw - response < KASM_JWT_MAX_SUBJECT + 2) {
                 memcpy(inuser, response, resppw - response - 1);
                 inuser[resppw - response - 1] = '\0';
-                if (kasm_identity_check(inuser, resppw, NULL, ip, 1, &ws_ctx->jwt,
-                                        &os_reason) == KASM_IDENTITY_OK) {
+                os_rc = kasm_identity_check(inuser, resppw, NULL, ip, 1, &ws_ctx->jwt, &os_reason);
+                if (os_rc == KASM_IDENTITY_OK) {
                     auth_ok = 1;
                     ws_ctx->jwt_auth = 1;    // the RFB connection takes these permissions
                     strcpy(ws_ctx->user, ws_ctx->jwt.user);
@@ -2555,7 +2556,14 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
         }
 
         if (len <= 0 || !auth_ok) {
-            wserr("Authentication attempt failed, wrong password for user %s\n", inuser);
+            // wserr is a block: keep the braces.
+            if (os_rc == KASM_IDENTITY_OTP_REQUIRED) {
+                wserr("Authentication attempt failed for user %s: one-time code required, which HTTP Basic cannot send (use the jwt login page)\n", inuser);
+            } else if (os_reason) {
+                wserr("Authentication attempt failed for user %s: %s\n", inuser, os_reason);
+            } else {
+                wserr("Authentication attempt failed, wrong password for user %s\n", inuser);
+            }
             kasm_audit(KASM_AUDIT_AUTH_FAILED, ip, inuser,
                        os_reason ? os_reason :
                        settings.passwdfile ? "unknown user or wrong password"
