@@ -809,12 +809,17 @@ namespace {
         }
       }
 
+      // The worker joins the kill-on-close job as it is created: assigning
+      // it afterwards failed (error 5) for workers started as a new
+      // console session came up, which then outlived a crashed service.
       SIZE_T size = 0;
-      InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+      InitializeProcThreadAttributeList(nullptr, 2, 0, &size);
       attrs = (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0, size);
-      if (!attrs || !InitializeProcThreadAttributeList(attrs, 1, 0, &size) ||
+      if (!attrs || !InitializeProcThreadAttributeList(attrs, 2, 0, &size) ||
           !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit.data(),
-                                     inherit.size() * sizeof(HANDLE), nullptr, nullptr)) {
+                                     inherit.size() * sizeof(HANDLE), nullptr, nullptr) ||
+          !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job,
+                                     sizeof(job), nullptr, nullptr)) {
         fail(lastErrorText("UpdateProcThreadAttribute"));
         break;
       }
@@ -842,15 +847,35 @@ namespace {
 
       ResetEvent(workerStop);
       PROCESS_INFORMATION pi = {};
-      if (!CreateProcessAsUserW(restricted, exe.c_str(), cmdBuf.data(), nullptr, nullptr, TRUE,
-                                CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT |
-                                  EXTENDED_STARTUPINFO_PRESENT,
-                                env, dir.c_str(), &si.StartupInfo, &pi)) {
+      auto create = [&]() {
+        return CreateProcessAsUserW(restricted, exe.c_str(), cmdBuf.data(), nullptr, nullptr, TRUE,
+                                    CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT |
+                                      EXTENDED_STARTUPINFO_PRESENT,
+                                    env, dir.c_str(), &si.StartupInfo, &pi);
+      };
+      bool created = create();
+      if (!created && GetLastError() == ERROR_ACCESS_DENIED) {
+        // Should the job refuse the worker, a worker outside it beats none:
+        // only a crash of the service would then leave it running.
+        vlog.error("%s; starting the worker outside the service's job",
+                   lastErrorText("CreateProcessAsUser with the job").c_str());
+        DeleteProcThreadAttributeList(attrs);
+        SIZE_T one = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &one);
+        if (one <= size && InitializeProcThreadAttributeList(attrs, 1, 0, &one) &&
+            UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit.data(),
+                                      inherit.size() * sizeof(HANDLE), nullptr, nullptr)) {
+          created = create();
+        } else {
+          HeapFree(GetProcessHeap(), 0, attrs);   // not initialized: no Delete
+          attrs = nullptr;
+          SetLastError(ERROR_ACCESS_DENIED);
+        }
+      }
+      if (!created) {
         fail(lastErrorText("CreateProcessAsUser"));
         break;
       }
-      if (!AssignProcessToJobObject(job, pi.hProcess))
-        vlog.error("%s", lastErrorText("AssignProcessToJobObject").c_str());
       ResumeThread(pi.hThread);
       CloseHandle(pi.hThread);
       pi.hThread = nullptr;
@@ -999,7 +1024,10 @@ namespace {
       restartBackoff.succeeded();
     // An exit the service did not ask for, with an error code: a crash
     // (0xC...), a fatal error, or a configuration the worker rejected.
-    if (code != 0 && !stopping)
+    // Not one Windows caused by ending the worker's session.
+    if (endedByWindows(code))
+      vlog.info("Worker %lu was ended by Windows with its session", worker.dwProcessId);
+    else if (code != 0 && !stopping)
       events::workerFailed(worker.dwProcessId, code, ran / 1000, restartBackoff.remaining(now));
     CloseHandle(worker.hProcess);
     worker = PROCESS_INFORMATION();

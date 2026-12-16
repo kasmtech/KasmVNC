@@ -35,6 +35,7 @@
 
 #include <network/TcpSocket.h>
 #include <network/iceip.h>
+#include <network/internalsock_win32.h>
 #include <network/jwt.h>
 #include <rfb/Configuration.h>
 #include <rfb/LogWriter.h>
@@ -983,11 +984,13 @@ int main(int argc, char** argv)
     g_desktop = NULL;
   } catch (rdr::Exception& e) {
     kasmwin::sso::shutdown();
+    kasm_internal_cleanup();
     vlog.error("%s", e.str());
     return 1;
   }
 
   kasmwin::sso::shutdown();
+  kasm_internal_cleanup();   // the socket directory in %TEMP%
   kasmwin::events::close();
   WSACleanup();
   return 0;

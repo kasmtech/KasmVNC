@@ -168,7 +168,7 @@ namespace {
     }
 
     int checkOs(const std::string &user, const std::string &password, const std::string &otp,
-                const char *ip, kasm_jwt_identity &id, const char *&reason, bool &usedOtp) {
+                const char *ip, bool, kasm_jwt_identity &id, const char *&reason, bool &usedOtp) {
         State &s = state();
         // Only the account this server runs as: unix_chkpwd cannot check
         // anyone else for an unprivileged process anyway, and asking PAM
@@ -457,7 +457,8 @@ namespace {
     }
 
     int checkOs(const std::string &user, const std::string &password, const std::string &,
-                const char *ip, kasm_jwt_identity &id, const char *&reason, bool &usedOtp) {
+                const char *ip, bool signIn, kasm_jwt_identity &id, const char *&reason,
+                bool &usedOtp) {
         State &s = state();
         usedOtp = false;
         AccountName acct;
@@ -513,7 +514,7 @@ namespace {
                        : user.c_str());
 
         std::function<void(const OsLogin &)> hook;
-        {
+        if (signIn) {
             std::lock_guard<std::mutex> lock(hookMutex);
             hook = osLoginHook();
         }
@@ -640,7 +641,7 @@ int kasm_identity_os(void) {
 }
 
 int kasm_identity_check(const char *user, const char *password, const char *otp,
-                        const char *ip, int cached, struct kasm_jwt_identity *id,
+                        const char *ip, int flags, struct kasm_jwt_identity *id,
                         const char **reason) {
     State &s = state();
     *reason = "";
@@ -653,10 +654,13 @@ int kasm_identity_check(const char *user, const char *password, const char *otp,
     const auto now = Clock::now();
 
     // A cached success never reaches the OS login hook. When the hook would
-    // act now (single sign-on into a locked or signed-out console), the OS
-    // checks the password again so the hook gets it: otherwise a reconnect
-    // within CACHE_TTL of the last login would leave the console locked.
-    if (cached && !osLoginWanted() && s.cache->lookup(u, password, *id, now))
+    // act now (single sign-on into a locked or signed-out console) and this
+    // login may sign in, the OS checks the password again so the hook gets
+    // it: otherwise a reconnect within CACHE_TTL of the last login would
+    // leave the console locked.
+    const bool signIn = flags & KASM_IDENTITY_SIGN_IN;
+    if ((flags & KASM_IDENTITY_CACHED) && !(signIn && osLoginWanted()) &&
+        s.cache->lookup(u, password, *id, now))
         return KASM_IDENTITY_OK;
     if (s.throttle->blocked(u, now)) {
         *reason = "too many failed attempts for this user; try again later";
@@ -665,7 +669,7 @@ int kasm_identity_check(const char *user, const char *password, const char *otp,
 
     bool usedOtp = false;
     const char *why = "";
-    const int rc = checkOs(u, password, otp ? otp : "", ip, *id, why, usedOtp);
+    const int rc = checkOs(u, password, otp ? otp : "", ip, signIn, *id, why, usedOtp);
     *reason = why;
     if (rc == KASM_IDENTITY_OK) {
         s.throttle->success(u);

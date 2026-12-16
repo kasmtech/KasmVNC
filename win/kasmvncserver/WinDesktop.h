@@ -171,6 +171,11 @@ namespace kasmwin {
     rfb::ScreenSet vlayout;  // virtual_display: the layout in effect
 
     bool running;          // clients connected (between start and stop)
+    // Display (and system) required while clients are connected: a
+    // locked console turns its display off after a minute, and capture
+    // then shows black until someone moves the mouse (E1).
+    HANDLE powerRequest = nullptr;
+    void holdDisplay(bool hold);
     std::atomic<bool> stopRequested;
 
     InputDesktop inputDesktop;

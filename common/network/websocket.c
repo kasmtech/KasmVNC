@@ -1365,7 +1365,8 @@ static void auth_login(ws_ctx_t *ws_ctx, const char *req, const char *ip,
         // carries the canonical one.
         struct kasm_jwt_identity id;
         const char *otp = cJSON_IsString(jotp) ? jotp->valuestring : NULL;
-        os_rc = kasm_identity_check(user, jpw->valuestring, otp, ip, 0, &id, &reason);
+        os_rc = kasm_identity_check(user, jpw->valuestring, otp, ip, KASM_IDENTITY_SIGN_IN, &id,
+                                    &reason);
         ok = os_rc == KASM_IDENTITY_OK;
         if (ok) {
             strcpy(user, id.user);
@@ -2530,7 +2531,15 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
             if (len > 0 && resppw && resppw - response < KASM_JWT_MAX_SUBJECT + 2) {
                 memcpy(inuser, response, resppw - response - 1);
                 inuser[resppw - response - 1] = '\0';
-                os_rc = kasm_identity_check(inuser, resppw, NULL, ip, 1, &ws_ctx->jwt, &os_reason);
+                // Only the websocket (the connection to the desktop) may
+                // sign the user in to the console; the page's files and
+                // API calls answer from the cache (identity.h).
+                size_t uplen = 0;
+                const char *up = header_value(handshake, "Upgrade", &uplen);
+                const int upgrade = up && uplen == 9 && !strncasecmp(up, "websocket", 9);
+                os_rc = kasm_identity_check(inuser, resppw, NULL, ip,
+                                            KASM_IDENTITY_CACHED | (upgrade ? KASM_IDENTITY_SIGN_IN : 0),
+                                            &ws_ctx->jwt, &os_reason);
                 if (os_rc == KASM_IDENTITY_OK) {
                     auth_ok = 1;
                     ws_ctx->jwt_auth = 1;    // the RFB connection takes these permissions

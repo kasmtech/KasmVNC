@@ -49,12 +49,20 @@ int kasm_identity_os(void);
  * for logs and the audit record; the browser should get a generic error.
  * ip is the client address, given to PAM as PAM_RHOST.
  *
- * cached: nonzero lets a recent success for the same user and password
- * answer without asking the OS again (for HTTP Basic, which resends the
- * password with every request). A success that needed a one-time code is
- * never cached. */
+ * flags:
+ *   KASM_IDENTITY_CACHED lets a recent success for the same user and
+ *   password answer without asking the OS again (for HTTP Basic, which
+ *   resends the password with every request). A success that needed a
+ *   one-time code is never cached.
+ *   KASM_IDENTITY_SIGN_IN lets this login sign the user in to the console
+ *   (Windows single sign-on): the login page, and a Basic websocket
+ *   upgrade, which is the connection to the desktop. The page's other
+ *   requests (files, API) never do: a page load would otherwise issue a
+ *   ticket per request while the console is locked. */
+#define KASM_IDENTITY_CACHED  1
+#define KASM_IDENTITY_SIGN_IN 2
 int kasm_identity_check(const char *user, const char *password, const char *otp,
-                        const char *ip, int cached, struct kasm_jwt_identity *id,
+                        const char *ip, int flags, struct kasm_jwt_identity *id,
                         const char **reason);
 
 /* Drops the cached successes of user (as typed or canonical), so the next

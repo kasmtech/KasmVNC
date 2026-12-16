@@ -130,6 +130,9 @@ WinDesktop::WinDesktop(std::list<SocketListener*> listeners_,
 
 WinDesktop::~WinDesktop()
 {
+  holdDisplay(false);
+  if (powerRequest)
+    CloseHandle(powerRequest);
   clipboard.stop();
   input.releaseAll();
   delete server;
@@ -956,10 +959,41 @@ void WinDesktop::run()
 ///////////////////////////////////////////////////////////////////////////
 // SDesktop
 
+void WinDesktop::holdDisplay(bool hold)
+{
+  if (!powerRequest) {
+    if (!hold)
+      return;
+    static wchar_t reason[] = L"KasmVNC: a browser is connected to this desktop";
+    REASON_CONTEXT ctx = {};
+    ctx.Version = POWER_REQUEST_CONTEXT_VERSION;
+    ctx.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING;
+    ctx.Reason.SimpleReasonString = reason;
+    powerRequest = PowerCreateRequest(&ctx);
+    if (powerRequest == INVALID_HANDLE_VALUE)
+      powerRequest = nullptr;
+    if (!powerRequest) {
+      vlog.error("PowerCreateRequest failed (error %lu)", GetLastError());
+      return;
+    }
+  }
+  if (hold) {
+    // Turns a display that is already off back on, then keeps it on.
+    SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+    if (!PowerSetRequest(powerRequest, PowerRequestDisplayRequired) ||
+        !PowerSetRequest(powerRequest, PowerRequestSystemRequired))
+      vlog.error("PowerSetRequest failed (error %lu)", GetLastError());
+  } else {
+    PowerClearRequest(powerRequest, PowerRequestDisplayRequired);
+    PowerClearRequest(powerRequest, PowerRequestSystemRequired);
+  }
+}
+
 void WinDesktop::start(rfb::VNCServer* /*vs*/)
 {
   vlog.debug("First client connected, starting capture");
   running = true;
+  holdDisplay(true);
   reopenOutputs();
 }
 
@@ -967,6 +1001,7 @@ void WinDesktop::stop()
 {
   vlog.debug("Last client gone, pausing capture");
   running = false;
+  holdDisplay(false);
   input.releaseAll();
   // Free the duplications (and their GPU resources) while nobody watches.
   // virtual_display keeps the monitors, so windows stay where they are.

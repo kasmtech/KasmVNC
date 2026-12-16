@@ -137,6 +137,16 @@ namespace kasmwin {
     return workerSession == consoleSession ? WorkerAction::None : WorkerAction::Restart;
   }
 
+  // A worker exit Windows caused, not the worker: the session it ran in
+  // was signed out or torn down (DBG_TERMINATE_PROCESS), or it got the
+  // console's close or logoff signal (STATUS_CONTROL_C_EXIT). Not reported
+  // as a worker failure; the restart backoff still applies, so a session
+  // that keeps ending the worker does not make it spin.
+  inline bool endedByWindows(uint32_t exitCode)
+  {
+    return exitCode == 0x40010004u || exitCode == 0xC000013Au;
+  }
+
   inline bool sameDesktopName(const std::string& a, const char* b)
   {
     size_t n = 0;
