@@ -580,8 +580,10 @@ static void trim_header(const char **start, const char **end) {
 
 typedef struct {
     const char *p;
-    size_t n;
+    size_t size;
 } str_view_t;
+
+#define STR_VIEW(begin, end) ((str_view_t) {(begin), (size_t) ((end) - (begin))})
 
 typedef struct {
     str_view_t method, target, path, query, version;
@@ -594,57 +596,63 @@ typedef struct {
 #define HDR_MAX 1024
 
 static int str_view_eq(const str_view_t s, const char *lit) {
-    const size_t n = strlen(lit);
-    return s.p && s.n == n && !memcmp(s.p, lit, n);
+    const size_t size = strlen(lit);
+    return s.p && s.size == size && !memcmp(s.p, lit, size);
 }
 
 static int str_view_ieq(const str_view_t s, const char *lit) {
-    const size_t n = strlen(lit);
-    return s.p && s.n == n && !strncasecmp(s.p, lit, n);
+    const size_t size = strlen(lit);
+    return s.p && s.size == size && !strncasecmp(s.p, lit, size);
 }
 
 static int str_view_has_prefix(const str_view_t s, const char *lit) {
-    const size_t n = strlen(lit);
-    return s.p && s.n >= n && !memcmp(s.p, lit, n);
+    const size_t size = strlen(lit);
+    return s.p && s.size >= size && !memcmp(s.p, lit, size);
 }
 
 static str_view_t str_view_trim(const char *p, const char *end) {
     trim_header(&p, &end);
-    return (str_view_t){ p, (size_t)(end - p) };
+    return STR_VIEW(p, end);
 }
 
 static int str_view_has_token(const str_view_t list, const char *tok) {
     if (!list.p)
         return 0;
 
-    const char *p = list.p, *end = list.p + list.n;
+    const char *p = list.p, *end = list.p + list.size;
 
     while (p < end) {
         const char *comma = memchr(p, ',', end - p);
         const char *e = comma ? comma : end;
         if (str_view_ieq(str_view_trim(p, e), tok))
             return 1;
+
         p = e + 1;
     }
 
     return 0;
 }
 
+#define HDR(name, field) {name, sizeof(name) - 1, offsetof(http_req_t, field)}
+
 static const struct {
     const char *name;
-    size_t off;
+    size_t len;
+    size_t offset;
 } hdr_map[] = {
-    { "Host",                   offsetof(http_req_t, host) },
-    { "Origin",                 offsetof(http_req_t, origin) },
-    { "Sec-WebSocket-Origin",   offsetof(http_req_t, ws_origin) },
-    { "Upgrade",                offsetof(http_req_t, upgrade) },
-    { "Connection",             offsetof(http_req_t, connection) },
-    { "Sec-WebSocket-Version",  offsetof(http_req_t, ws_version) },
-    { "Sec-WebSocket-Key",      offsetof(http_req_t, ws_key) },
-    { "Sec-WebSocket-Protocol", offsetof(http_req_t, ws_protocol) },
-    { "Authorization",          offsetof(http_req_t, authorization) },
-    { "X-Forwarded-For",        offsetof(http_req_t, xff) },
+    HDR("Host", host),
+    HDR("Origin", origin),
+    HDR("Sec-WebSocket-Origin", ws_origin),
+    HDR("Upgrade", upgrade),
+    HDR("Connection", connection),
+    HDR("Sec-WebSocket-Version", ws_version),
+    HDR("Sec-WebSocket-Key", ws_key),
+    HDR("Sec-WebSocket-Protocol", ws_protocol),
+    HDR("Authorization", authorization),
+    HDR("X-Forwarded-For", xff),
 };
+
+#undef HDR
 
 static int parse_http_request(const char *buf, http_req_t *req) {
     memset(req, 0, sizeof(*req));
@@ -657,18 +665,20 @@ static int parse_http_request(const char *buf, http_req_t *req) {
     const char *method_end = memchr(buf, ' ', eol - buf);
     if (!method_end)
         return 0;
-    const char *target_end = memchr(method_end + 1, ' ', eol - (method_end + 1));
+
+    const char *target_begin = method_end + 1;
+    const char *target_end = memchr(target_begin, ' ', eol - target_begin);
     if (!target_end)
         return 0;
 
-    req->method = (str_view_t){ buf, (size_t)(method_end - buf) };
-    req->target = (str_view_t){ method_end + 1, (size_t)(target_end - (method_end + 1)) };
-    req->version = (str_view_t){ target_end + 1, (size_t)(eol - (target_end + 1)) };
+    req->method = STR_VIEW(buf, method_end);
+    req->target = STR_VIEW(target_begin, target_end);
+    req->version = STR_VIEW(target_end + 1, eol);
 
-    const char *q = memchr(req->target.p, '?', req->target.n);
-    req->path = (str_view_t){ req->target.p, q ? (size_t)(q - req->target.p) : req->target.n };
-    if (q)
-        req->query = (str_view_t){ q + 1, (size_t)(req->target.p + req->target.n - (q + 1)) };
+    const char *str = memchr(req->target.p, '?', req->target.size);
+    req->path = STR_VIEW(target_begin, str ? str : target_end);
+    if (str)
+        req->query = STR_VIEW(str + 1, target_end);
 
     for (const char *line = eol + 2; line < head_end + 2; line = eol + 2) {
         eol = strstr(line, "\r\n");
@@ -678,13 +688,13 @@ static int parse_http_request(const char *buf, http_req_t *req) {
 
         const size_t name_len = colon - line;
         for (size_t i = 0; i < sizeof(hdr_map) / sizeof(hdr_map[0]); i++) {
-            if (strlen(hdr_map[i].name) != name_len || strncasecmp(line, hdr_map[i].name, name_len))
+            if (hdr_map[i].len != name_len || strncasecmp(line, hdr_map[i].name, name_len))
                 continue;
 
-            if (hdr_map[i].off == offsetof(http_req_t, authorization))
+            if (hdr_map[i].offset == offsetof(http_req_t, authorization))
                 req->authorization_count++;
 
-            str_view_t *field = (str_view_t *) ((char *) req + hdr_map[i].off);
+            str_view_t *field = (str_view_t *) ((char *) req + hdr_map[i].offset);
             if (!field->p)
                 *field = str_view_trim(colon + 1, eol);
             break;
@@ -695,7 +705,7 @@ static int parse_http_request(const char *buf, http_req_t *req) {
 }
 
 static int is_ws_upgrade(const http_req_t *r) {
-    const uint8_t extralogs = r->path.n && memmem(r->path.p, r->path.n, "/websockify", 11);
+    const uint8_t extralogs = r->path.size && memmem(r->path.p, r->path.size, "/websockify", 11);
 
 #define err(x)                                                                 \
     do {                                                                       \
@@ -710,29 +720,28 @@ static int is_ws_upgrade(const http_req_t *r) {
         }                                                                      \
     } while (0)
 
-    REQUIRE(str_view_eq(r->method, "GET") && str_view_has_token(r->upgrade, "websocket"),
-            "not a GET request, or missing Upgrade header");
+    REQUIRE(str_view_eq(r->method, "GET") && str_view_has_token(r->upgrade, "websocket"), "not a GET request, or missing Upgrade header");
     REQUIRE(str_view_eq(r->version, "HTTP/1.1"), "not HTTP");
-    REQUIRE(r->target.n <= HDR_MAX, "request path exceeds allowed length");
+    REQUIRE(r->target.size <= HDR_MAX, "request path exceeds allowed length");
 
     REQUIRE(r->host.p, "missing Host header");
-    REQUIRE(r->host.n <= HDR_MAX, "request host exceeds allowed length");
+    REQUIRE(r->host.size <= HDR_MAX, "request host exceeds allowed length");
 
     const str_view_t origin = r->origin.p ? r->origin : r->ws_origin;
     REQUIRE(origin.p, "missing Sec-WebSocket-Origin header");
-    REQUIRE(origin.n <= HDR_MAX, "Origin exceeds allowed length");
+    REQUIRE(origin.size <= HDR_MAX, "Origin exceeds allowed length");
 
     REQUIRE(r->ws_version.p, "Unsupported WebSocket protocol");
     REQUIRE(str_view_eq(r->ws_version, "13"), "Unsupported WebSocket protocol version");
 
     REQUIRE(r->ws_key.p, "missing Sec-WebSocket-Key header");
-    REQUIRE(r->ws_key.n <= HDR_MAX, "request Sec-WebSocket-Key exceeds allowed length");
+    REQUIRE(r->ws_key.size <= HDR_MAX, "request Sec-WebSocket-Key exceeds allowed length");
 
     REQUIRE(r->connection.p, "missing Connection header");
-    REQUIRE(r->connection.n <= HDR_MAX, "request Connection exceeds allowed length");
+    REQUIRE(r->connection.size <= HDR_MAX, "request Connection exceeds allowed length");
 
     REQUIRE(r->ws_protocol.p, "missing Sec-WebSocket-Protocol header");
-    REQUIRE(r->ws_protocol.n <= HDR_MAX, "request Sec-WebSocket-Protocol exceeds allowed length");
+    REQUIRE(r->ws_protocol.size <= HDR_MAX, "request Sec-WebSocket-Protocol exceeds allowed length");
 
 #undef REQUIRE
 #undef err
@@ -745,7 +754,7 @@ static void gen_sha1(const str_view_t key, char *target) {
     unsigned char hash[SHA_DIGEST_LENGTH];
 
     SHA1_Init(&c);
-    SHA1_Update(&c, key.p, key.n);
+    SHA1_Update(&c, key.p, key.size);
     SHA1_Update(&c, HYBI_GUID, 36);
     SHA1_Final(hash, &c);
 
@@ -1857,8 +1866,8 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
     memcpy(origin_ip, ip, origin_ip_len);
     if (req.xff.p) {
         const char *fwd = req.xff.p;
-        const char *end = fwd + req.xff.n;
-        const char *comma = memchr(fwd, ',', req.xff.n);
+        const char *end = fwd + req.xff.size;
+        const char *comma = memchr(fwd, ',', req.xff.size);
         if (comma)
             end = comma;
 
@@ -1876,8 +1885,8 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
 
     // Early URL parsing for the auth denies
     char url[2048] = "-";
-    if (req.target.n) {
-        const size_t n = req.target.n > 1024 ? 1024 : req.target.n;
+    if (req.target.size) {
+        const size_t n = req.target.size > 1024 ? 1024 : req.target.size;
         memcpy(url, req.target.p, n);
         url[n] = '\0';
     }
@@ -1896,7 +1905,7 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
     char inuser[USERNAME_LEN] = "-";
     if (!settings.disablebasicauth) {
         const char *hdr = req.authorization.p;
-        const size_t header_len = req.authorization.n;
+        const size_t header_len = req.authorization.size;
         const unsigned nauth = req.authorization_count;
 
         const uint8_t basic = nauth && header_len > 6 && !strncasecmp(hdr, "Basic", 5) &&
@@ -2040,8 +2049,8 @@ done:
     }
 
     char protocol[HDR_MAX + 1];
-    memcpy(protocol, req.ws_protocol.p, req.ws_protocol.n);
-    protocol[req.ws_protocol.n] = '\0';
+    memcpy(protocol, req.ws_protocol.p, req.ws_protocol.size);
+    protocol[req.ws_protocol.size] = '\0';
 
     response_protocol = strtok(protocol, ",");
     if (!response_protocol || !strlen(response_protocol)) {
