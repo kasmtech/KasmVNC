@@ -12,6 +12,7 @@
 
 #include "jwt.h"
 #include "JwtCore.h"
+#include "identity.h"
 
 #include <sys/stat.h>
 
@@ -338,14 +339,32 @@ int kasm_jwt_verify(const char *token, size_t len, struct kasm_jwt_identity *id,
         }
         return 0;
     }
+    // With Windows accounts as the identity source, an outside issuer may
+    // name the user "user" where a password login says "DOMAIN\user": use
+    // the account name, so Log Out, the console owner rule and the audit
+    // records see one user.
+    kasm::jwt::CanonicalName canonical;
+    if (kasm_identity_os())
+        canonical = [](const std::string &name, std::string &out) {
+            char buf[KASM_JWT_MAX_SUBJECT * 4 + 1];
+            if (!kasm_identity_canonical(name.c_str(), buf, sizeof(buf)))
+                return false;
+            out = buf;
+            return true;
+        };
+    std::string user;
+    if (!kasm::jwt::accountName(claims, SELF_ISSUER, canonical, user)) {
+        *reason = "account name too long or not a valid subject";
+        return 0;
+    }
     if (logouts().tokenRevoked(claims.tokenId, std::time(nullptr)) ||
-        logouts().userTokenEnded(claims.subject, claims.issuedAt, std::time(nullptr))) {
+        logouts().userTokenEnded(user, claims.issuedAt, std::time(nullptr))) {
         *reason = KASM_JWT_REVOKED;
         return 0;
     }
 
     memset(id, 0, sizeof(*id));
-    snprintf(id->user, sizeof(id->user), "%s", claims.subject.c_str());
+    snprintf(id->user, sizeof(id->user), "%s", user.c_str());
     id->read = claims.read;
     id->write = claims.write;
     id->owner = claims.owner;

@@ -25,6 +25,7 @@
 #define KASM_NETWORK_JWTCORE_H
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -109,6 +110,20 @@ namespace kasm::jwt {
 
     // 1-64 characters of A-Z a-z 0-9 . _ - @ + and backslash (DOMAIN\user)
     bool subjectValid(std::string_view sub);
+
+    // Maps a user name to the platform's canonical account name (Windows:
+    // DOMAIN\name). Returns false when the name is not a known account.
+    using CanonicalName = std::function<bool(const std::string &name, std::string &canonical)>;
+
+    // The name a verified token's user is known by on this server: what
+    // Log Out, revocation, the console owner rule, prompts and audit records
+    // all compare. A token this server signed (selfIssuer) already carries
+    // that name. An outside issuer's subject goes through canonical (when
+    // set), so "user" and "DOMAIN\user" are one user; a subject canonical
+    // does not know is kept as it is. Returns false, to refuse the token,
+    // when the canonical name is not a valid subject (e.g. too long).
+    bool accountName(const Claims &claims, const std::string &selfIssuer,
+        const CanonicalName &canonical, std::string &out);
 
     // Parses a kasmvnc_perms value ("r", "rw", "rwo", ...). Owner and write
     // imply read. Returns false for an empty string or another character.

@@ -325,6 +325,80 @@ namespace {
         return out;
     }
 
+    // A user account's canonical name, DOMAIN\name, as a password login
+    // reports it. A name without a domain is a local account, as for
+    // LogonUserExW with domain ".". Returns "" for anything else.
+    std::string lookupCanonical(const std::string &typed) {
+        AccountName acct;
+        if (!parseAccountName(typed, acct))
+            return std::string();
+        std::wstring query;
+        if (acct.upn) {
+            query = widen(acct.user);
+        } else if (acct.domain == ".") {
+            wchar_t computer[MAX_COMPUTERNAME_LENGTH + 1];
+            DWORD cl = MAX_COMPUTERNAME_LENGTH + 1;
+            if (!GetComputerNameW(computer, &cl))
+                return std::string();
+            query = std::wstring(computer) + L"\\" + widen(acct.user);
+        } else {
+            query = widen(acct.domain) + L"\\" + widen(acct.user);
+        }
+        if (query.empty())
+            return std::string();
+
+        DWORD sidLen = 0, domLen = 0;
+        SID_NAME_USE use;
+        LookupAccountNameW(nullptr, query.c_str(), nullptr, &sidLen, nullptr, &domLen, &use);
+        if (!sidLen)
+            return std::string();
+        std::vector<unsigned char> sid(sidLen);
+        std::wstring dom(domLen ? domLen : 1, L'\0');
+        if (!LookupAccountNameW(nullptr, query.c_str(), sid.data(), &sidLen, &dom[0], &domLen, &use) ||
+            use != SidTypeUser)
+            return std::string();
+        wchar_t name[256], domain[256];
+        DWORD nl = 256, dl = 256;
+        if (!LookupAccountSidW(nullptr, (PSID) sid.data(), name, &nl, domain, &dl, &use) || !domain[0])
+            return std::string();
+        return narrow(domain) + "\\" + narrow(name);
+    }
+
+    // Token subjects come with every request, so lookups (which may ask a
+    // domain controller) are remembered for a minute, unknown names too.
+    struct CanonicalEntry {
+        std::string name;    // "" when not a user account
+        Clock::time_point expires;
+    };
+    constexpr std::chrono::seconds CANONICAL_TTL(60);
+    constexpr size_t CANONICAL_ENTRIES = 256;
+    std::mutex canonicalMutex;
+    std::map<std::string, CanonicalEntry> &canonicalCache() {
+        static auto *m = new std::map<std::string, CanonicalEntry>();
+        return *m;
+    }
+
+    std::string canonicalName(const std::string &typed) {
+        std::string key = typed;
+        for (char &c : key)
+            if (c >= 'A' && c <= 'Z')
+                c = (char) (c - 'A' + 'a');
+        const auto now = Clock::now();
+        {
+            std::lock_guard<std::mutex> lock(canonicalMutex);
+            auto it = canonicalCache().find(key);
+            if (it != canonicalCache().end() && it->second.expires > now)
+                return it->second.name;
+        }
+        const std::string name = lookupCanonical(typed);
+        std::lock_guard<std::mutex> lock(canonicalMutex);
+        auto &cache = canonicalCache();
+        if (cache.size() >= CANONICAL_ENTRIES && !cache.count(key))
+            cache.clear();
+        cache[key] = CanonicalEntry{name, now + CANONICAL_TTL};
+        return name;
+    }
+
     // Membership as recorded in the logon token. Deny-only groups count:
     // UAC filters a local administrator's network logon so that
     // Administrators is deny-only, but the account is still a member.
@@ -604,6 +678,20 @@ void kasm_identity_forget(const char *user) {
     if (!kasm_identity_os() || !user || !user[0])
         return;
     s.cache->forget(user);
+}
+
+int kasm_identity_canonical(const char *user, char *out, size_t outlen) {
+    if (!kasm_identity_os() || !user || !user[0] || !out || !outlen)
+        return 0;
+#ifdef _WIN32
+    const std::string name = canonicalName(user);
+    if (name.empty() || name.size() >= outlen)
+        return 0;
+    memcpy(out, name.c_str(), name.size() + 1);
+    return 1;
+#else
+    return 0;
+#endif
 }
 
 }

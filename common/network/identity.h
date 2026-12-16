@@ -61,6 +61,15 @@ int kasm_identity_check(const char *user, const char *password, const char *otp,
  * Basic request asks the OS again. Called on logout. */
 void kasm_identity_forget(const char *user);
 
+/* Writes the canonical name of the user account user (as typed: "user",
+ * "DOMAIN\user", "user@upn.suffix") to out and returns 1. Returns 0, and
+ * leaves out unchanged, when IdentitySource is not os, the name is not a
+ * user account, or the canonical name does not fit outlen.
+ *   Windows: DOMAIN\name, as a password login reports it.
+ *   Linux:   always 0. Only this server's own user signs in, under the
+ *            name it was given, so there is nothing to map. */
+int kasm_identity_canonical(const char *user, char *out, size_t outlen);
+
 #ifdef __cplusplus
 }
 

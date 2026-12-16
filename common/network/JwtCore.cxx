@@ -503,6 +503,20 @@ namespace kasm::jwt {
         return true;
     }
 
+    bool accountName(const Claims &claims, const std::string &selfIssuer,
+        const CanonicalName &canonical, std::string &out) {
+        out = claims.subject;
+        if (claims.issuer == selfIssuer || !canonical)
+            return true;
+        std::string name;
+        if (!canonical(claims.subject, name))
+            return true;
+        if (!subjectValid(name))
+            return false;
+        out = name;
+        return true;
+    }
+
     bool parsePerms(std::string_view perms, bool &read, bool &write, bool &owner) {
         read = write = owner = false;
         if (perms.empty())

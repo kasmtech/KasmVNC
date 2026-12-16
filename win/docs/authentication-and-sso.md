@@ -348,8 +348,10 @@ failure):
   - `aud` (string or array) must contain `jwt.audience` (default `kasmvnc`).
   - `exp` is required; `nbf` and `iat`, if present, must not be in the
     future. All allow `clock_skew_seconds` (default 60, maximum 300).
-  - `sub` is required: 1–64 characters of `A-Z a-z 0-9 . _ - @ +`. It
-    becomes the session user name.
+  - `sub` is required: 1–64 characters of `A-Z a-z 0-9 . _ - @ + \`. It
+    becomes the session user name. With `identity_source: os` on Windows,
+    an outside issuer's `sub` that names a user account becomes that
+    account's canonical name (see below).
   - `kasmvnc_perms`: `r`, `w`, `o` as in kasmvncpasswd (owner and write imply
     read). Without it, `jwt.default_permissions` applies (default `rw`; empty
     refuses such tokens).
@@ -706,6 +708,17 @@ so a stack with a second factor refuses every `basic` login.
   audit records and issued tokens carry. JWT subjects therefore accept `\`.
   A local account whose name contains a space can use `basic` but cannot get
   a login token (subjects allow no spaces).
+- An outside issuer's token (`jwt.issuer`) is mapped to the same name once
+  its signature checks out: `sub` `user` (a local account, as for a
+  password login), `DOMAIN\user` or a UPN becomes `DOMAIN\user` as Windows
+  spells it. So a Log out by the password login also ends the token's
+  connections and refuses the token, and the prompts, the console owner
+  rule and the audit records see one user. A `sub` that is not a user
+  account is kept as it is. A token whose account name is not a valid
+  subject (longer than 64 characters, or with a space in it) is refused.
+  Lookups are remembered for a minute. Tokens KasmVNC issues already carry
+  the canonical name. On Linux the subject is kept: only the server's own
+  user signs in, under the name it was given.
 - No one-time codes: Windows has no generic password-plus-code API.
 
 **Both platforms.**
