@@ -42,6 +42,7 @@
 #include <rfb/Timer.h>
 #include <rfb/msgTypes.h>
 #include <rfb/unixRelayLimits.h>
+#include <rfb/ViewOnly.h>
 
 #include <rfb/encoders/EncoderProbe.h>
 #include "kasmpasswd.h"
@@ -329,7 +330,8 @@ namespace rfb {
     bool isPointerEventValid();
 
     bool canChangeKasmSettings() const override {
-        return (accessRights & (AccessPtrEvents | AccessKeyEvents)) ==
+        return mayControl &&
+               (accessRights & (AccessPtrEvents | AccessKeyEvents)) ==
                (AccessPtrEvents | AccessKeyEvents);
     }
 
@@ -413,6 +415,9 @@ namespace rfb {
     // the password file.
     bool tokenSession = false;
     bool tokenRead = false, tokenWrite = false, tokenOwner = false;
+    // False for a view-only login (no write permission); every input,
+    // clipboard, resize and takeover path checks it (rfb/ViewOnly.h).
+    bool mayControl = false;
 
     time_t lastEventTime;
     time_t pointerEventTime;

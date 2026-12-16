@@ -397,6 +397,11 @@ rfb::StringParameter rfb::Server::identityUsersGroup("IdentityUsersGroup",
 rfb::StringParameter rfb::Server::identityViewersGroup("IdentityViewersGroup",
     "Windows: group (name or SID) whose members may only view the desktop when "
     "IdentitySource is os. Empty (default): nobody.", "");
+rfb::StringParameter rfb::Server::identityDefaultDomain("IdentityDefaultDomain",
+    "Windows: the domain of a user name typed without one (neither DOMAIN\\user "
+    "nor user@domain) when IdentitySource is os, for password logins and token "
+    "subjects. Empty (default), '.' or 'localhost': this computer's local accounts.",
+    "");
 
 rfb::StringParameter rfb::Server::publicIP("publicIP",
     "The server's public IP. WebRTC advertises each host ICE candidate with this "

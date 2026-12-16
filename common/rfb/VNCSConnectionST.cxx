@@ -40,6 +40,7 @@
 #define XK_LATIN1
 #define XK_MISCELLANY
 #define XK_XKB_KEYS
+#include <cassert>
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
@@ -145,15 +146,13 @@ VNCSConnectionST::VNCSConnectionST(
     }
 
     bool read, write, owner;
-    if (!getPerms(read, write, owner)) {
-        accessRights &= ~(WRITER_PERMS | AccessView);
-    }
-    if (!write) {
-        accessRights &= ~WRITER_PERMS;
-    }
-    if (!read) {
-        accessRights &= ~AccessView;
-    }
+    if (!getPerms(read, write, owner))
+        read = write = false;
+    // rfb/ViewOnly.h repeats the AccessRights bits; they must agree.
+    assert(viewonly::Control == (WRITER_PERMS | AccessNonShared) &&
+           viewonly::View == AccessView);
+    mayControl = write;
+    accessRights = viewonly::forPermissions(accessRights, read, write, false);
 
     // Configure the socket
     setSocketTimeouts();
@@ -853,10 +852,22 @@ void VNCSConnectionST::queryConnection(const char* userName)
     return;
   }
 
-  // - Special case to provide a more useful error message
-  if (rfb::Server::neverShared && !rfb::Server::disconnectClients &&
-    server->authClientCount() > 0) {
-    approveConnection(false, "The server is already in use");
+  // - Special case to provide a more useful error message: refused here,
+  //   the browser shows why; clientInit() would only close the connection.
+  //   The same rule as there (rfb/ViewOnly.h), so a view-only login, which
+  //   may never take over, is refused too.
+  if (rfb::Server::neverShared &&
+      viewonly::join(false, false, true, rfb::Server::disconnectClients,
+                     mayControl ? accessRights
+                                : (accessRights & ~viewonly::Control),
+                     server->authClientCount() + 1) == viewonly::Join::Refuse) {
+    if (!mayControl) {
+      vlog.info("View-only login %s (%s) may not take over the session",
+                clientUsername.c_str(), name.buf);
+      approveConnection(false, "A view-only login cannot take over the session");
+    } else {
+      approveConnection(false, "The server is already in use");
+    }
     return;
   }
 
@@ -964,23 +975,33 @@ void VNCSConnectionST::connectionQueryReply(rdr::U32 id, rdr::U8 decision)
 void VNCSConnectionST::clientInit(bool shared)
 {
   lastEventTime = time(nullptr);
-  if (rfb::Server::alwaysShared || reverseConnection) shared = true;
-  if (!(accessRights & AccessNonShared)) shared = true;
-  if (rfb::Server::neverShared) shared = false;
-  if (!shared) {
-    if (rfb::Server::disconnectClients && (accessRights & AccessNonShared)) {
-      // - Close all the other connected clients
-      vlog.debug("non-shared connection - closing clients");
-      server->closeClientsSuperseded("Another connection took over the session",
-                                     getSock());
-    } else {
-      // - Refuse this connection if there are existing clients, in addition to
-      // this one
-      if (server->authClientCount() > 1) {
-        close("Server is already in use");
-        return;
-      }
-    }
+  // A view-only login has no AccessNonShared, so it never takes the
+  // session over: under NeverShared it is refused while anyone else is
+  // connected (rfb/ViewOnly.h).
+  switch (viewonly::join(shared, rfb::Server::alwaysShared || reverseConnection,
+                         rfb::Server::neverShared,
+                         rfb::Server::disconnectClients,
+                         mayControl ? accessRights
+                                    : (accessRights & ~viewonly::Control),
+                         server->authClientCount())) {
+  case viewonly::Join::Shared:
+    shared = true;
+    break;
+  case viewonly::Join::Exclusive:
+    shared = false;
+    break;
+  case viewonly::Join::TakeOver:
+    shared = false;
+    vlog.debug("non-shared connection - closing clients");
+    server->closeClientsSuperseded("Another connection took over the session",
+                                   getSock());
+    break;
+  case viewonly::Join::Refuse:
+    if (!mayControl)
+      vlog.info("View-only login %s (%s) may not take over the session",
+                clientUsername.c_str(), auditPeer());
+    close("Server is already in use");
+    return;
   }
   SConnection::clientInit(shared);
   if (shared && authenticated()) {
@@ -1005,6 +1026,10 @@ void VNCSConnectionST::setPixelFormat(const PixelFormat& pf)
 
 bool VNCSConnectionST::isPointerEventValid() {
     pointerEventTime = lastEventTime = time(nullptr);
+    // A view-only login's pointer never reaches the desktop, and does not
+    // count as user activity (idle lock, idle timeouts).
+    if (!mayControl)
+        return false;
     server->lastUserInputTime = lastEventTime;
     if (!(accessRights & AccessPtrEvents)) {
         // This particular event is lost, but it's a corner case - you removed write access
@@ -1146,6 +1171,7 @@ void VNCSConnectionST::keyEvent(rdr::U32 keysym, rdr::U32 keycode, bool down) {
   }
 
   lastEventTime = time(nullptr);
+  if (!mayControl) return;  // view-only: never typed, not user activity
   server->lastUserInputTime = lastEventTime;
   if (!(accessRights & AccessKeyEvents)) return;
   if (!rfb::Server::acceptKeyEvents) return;
@@ -1330,7 +1356,7 @@ void VNCSConnectionST::setDesktopSize(int fb_width, int fb_height,
 
   server->sendWatermark = true;
 
-  if (!(accessRights & AccessSetDesktopSize)) goto justnotify;
+  if (!mayControl || !(accessRights & AccessSetDesktopSize)) goto justnotify;
   if (!rfb::Server::acceptSetDesktopSize) goto justnotify;
 
   // Don't bother the desktop with an invalid configuration
@@ -1436,7 +1462,7 @@ void VNCSConnectionST::enableContinuousUpdates(bool enable,
 
 void VNCSConnectionST::handleClipboardAnnounce(bool available)
 {
-  if (!(accessRights & AccessCutText)) return;
+  if (!mayControl || !(accessRights & AccessCutText)) return;
   if (!rfb::Server::acceptCutText) {
     if (available)
       auditClipboard(KASM_AUDIT_CLIENT_TO_SERVER, "disabled", 0);
@@ -1469,7 +1495,7 @@ void VNCSConnectionST::auditClipboard(int direction, const char* reason,
 
 void VNCSConnectionST::handleClipboardAnnounceBinary(const unsigned num, const char mimes[][32])
 {
-  if (!(accessRights & AccessCutText)) return;
+  if (!mayControl || !(accessRights & AccessCutText)) return;
   if (!rfb::Server::acceptCutText) {
     if (num)
       auditClipboard(KASM_AUDIT_CLIENT_TO_SERVER, "disabled", 0);
@@ -2161,18 +2187,9 @@ char* VNCSConnectionST::getStartTime()
 
 void VNCSConnectionST::setStatus(int status)
 {
-  switch (status) {
-  case 0:
-    accessRights = accessRights | AccessPtrEvents | AccessKeyEvents | AccessView;
-    break;
-  case 1:
-    accessRights = (accessRights & ~(AccessPtrEvents | AccessKeyEvents)) | AccessView;
-    break;
-  case 2:
-    accessRights = accessRights & ~(AccessPtrEvents | AccessKeyEvents | AccessView);
+  accessRights = viewonly::forStatus(accessRights, status, mayControl);
+  if (status == 2)
     webrtc.revokeAccess();
-    break;
-  }
   framebufferUpdateRequest(server->pb->getRect(), false);
   recheckConnectionQueryRights();
 }
@@ -2231,18 +2248,11 @@ bool VNCSConnectionST::applyPendingPermCheck()
     return false;
   }
 
-  if (!write) {
-    accessRights &= ~WRITER_PERMS;
-  } else {
-    accessRights |= WRITER_PERMS;
-  }
-
+  mayControl = write;
+  accessRights = viewonly::forPermissions(accessRights, read, write, true);
   if (!read) {
-    accessRights &= ~AccessView;
     // WebRTC transports carry the screen and the ICE list carries TURN credentials; both need view rights.
     webrtc.revokeAccess();
-  } else {
-    accessRights |= AccessView;
   }
   recheckConnectionQueryRights();
   return true;
@@ -2307,6 +2317,8 @@ void VNCSConnectionST::subscribeUnixRelay(const char *name)
 
 void VNCSConnectionST::unixRelay(const char *name, const rdr::U8 *buf, const unsigned len)
 {
+  if (!mayControl)  // write was taken away after it subscribed
+    return;
   unsigned i;
   for (i = 0; i < MAX_UNIX_RELAYS; i++) {
     if (!strcmp(unixRelaySubscriptions[i], name)) {

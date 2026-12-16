@@ -50,6 +50,8 @@ namespace kasmwin {
       // Virtual display
       {"VirtualDisplaySize", PolicyKind::String, "windows.virtual_display.size"},
       {"VirtualDisplayGpu", PolicyKind::String, "windows.virtual_display.gpu"},
+      // Authentication
+      {"DefaultDomain", PolicyKind::String, "security.authentication.os.default_domain"},
     };
     return defs;
   }

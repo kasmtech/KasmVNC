@@ -65,7 +65,32 @@ namespace kasm::identity {
 
     // ---- Windows account names -------------------------------------------
 
-    bool parseAccountName(const std::string &typed, AccountName &out) {
+    bool normalizeDefaultDomain(const std::string &configured, std::string &out) {
+        out.clear();
+        std::string lower = configured;
+        for (char &c : lower)
+            if (c >= 'A' && c <= 'Z')
+                c = (char) (c - 'A' + 'a');
+        if (lower.empty() || lower == "." || lower == "localhost") {
+            out = ".";
+            return true;
+        }
+        if (configured.size() > 255)
+            return false;
+        auto alnum = [](unsigned char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+        };
+        if (!alnum((unsigned char) configured[0]))
+            return false;
+        for (unsigned char c : configured)
+            if (!alnum(c) && c != '.' && c != '-' && c != '_')
+                return false;
+        out = configured;
+        return true;
+    }
+
+    bool parseAccountName(const std::string &typed, AccountName &out,
+                          const std::string &defaultDomain) {
         out = AccountName();
         if (typed.empty() || typed.size() > 256)
             return false;
@@ -94,7 +119,7 @@ namespace kasm::identity {
             return true;
         }
 
-        out.domain = ".";
+        out.domain = defaultDomain.empty() ? std::string(".") : defaultDomain;
         out.user = typed;
         return true;
     }

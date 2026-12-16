@@ -1561,7 +1561,8 @@ static void auth_logout(ws_ctx_t *ws_ctx, const char *req, const int jwt_mode,
         reason = "token too long";
     wserr("Logout refused: %s\n", reason);
     kasm_audit(KASM_AUDIT_AUTH_FAILED, ip, "", reason);
-    bl_addFailure(ip);
+    if (tok)    // a token that does not verify; none at all is no guess
+        bl_addFailure(ip);
     send401bearer(ws_ctx, origip, ip, path);
 }
 
@@ -2468,11 +2469,10 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
     if (!jwt_mode && !settings.disablebasicauth) {
         const char *hdr = strcasestr(handshake, "Authorization: Basic ");
         if (!hdr) {
-            // Chromium sends the web client's credential replacement
-            // (webauth.js) without credentials first, on every logout: no
-            // guess, so no strike against the user's own address.
-            if (strcmp(reqpath, "/api/auth/logout"))
-                bl_addFailure(ip);
+            // No credentials is no guess, so no strike against the IP
+            // blacklist: every browser's first request, Chromium's credential
+            // replacement on logout (webauth.js), a page left open after a
+            // restart. Wrong credentials are what the blacklist counts.
             wserr("Authentication attempt failed, BasicAuth required, but client didn't send any\n");
             sprintf(response, "HTTP/1.1 401 Unauthorized\r\n"
                               "WWW-Authenticate: Basic realm=\"Websockify\"\r\n"
@@ -2627,9 +2627,9 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
                 const char *tok = bearer_token(handshake, &toklen);
                 struct kasm_jwt_identity id;
                 if (!tok) {
+                    // No token is no guess: not a blacklist strike.
                     wserr("Authentication attempt failed, API request without a Bearer token\n");
                     kasm_audit(KASM_AUDIT_AUTH_FAILED, ip, "", "no token");
-                    bl_addFailure(ip);
                 }
                 if (!tok || !jwt_check(tok, toklen, &id, ip)) {
                     send401bearer(ws_ctx, origip, ip, reqpath);
@@ -2674,9 +2674,9 @@ done:
         if (!tok)
             tok = subprotocol_token(headers->protocols, &toklen);
         if (!tok) {
+            // No token is no guess: not a blacklist strike.
             wserr("Authentication attempt failed, websocket without a token\n");
             kasm_audit(KASM_AUDIT_AUTH_FAILED, ip, "", "no token");
-            bl_addFailure(ip);
         }
         if (!tok || !jwt_check(tok, toklen, &ws_ctx->jwt, ip)) {
             send401bearer(ws_ctx, origip, ip, reqpath);

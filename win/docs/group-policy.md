@@ -38,7 +38,7 @@ decides whether it may, for policy-set values too:
   example NVENC H.264), and uses image mode only when there is none.
 
 Every other server parameter a policy sets (network, TLS, session,
-clipboard, logging, virtual display) is locked for the life of the server.
+clipboard, logging, virtual display, authentication) is locked for the life of the server.
 The browser has no way to change these anyway; the lock also keeps any
 other run-time path from changing them.
 
@@ -63,6 +63,7 @@ other run-time path from changing them.
 | LogLevel | REG_DWORD | `logging.level` | 0-100, file log verbosity |
 | VirtualDisplaySize | REG_SZ | `windows.virtual_display.size` | e.g. `1920x1080` |
 | VirtualDisplayGpu | REG_SZ | `windows.virtual_display.gpu` | part of the GPU name (e.g. `NVIDIA`) or an adapter LUID `HHHHHHHH:LLLLLLLL` |
+| DefaultDomain | REG_SZ | `security.authentication.os.default_domain` | domain of a user name typed without one, e.g. `CORP` or `corp.example.com`; `.` this computer |
 
 In the editor the certificate is one policy ("TLS certificate files") with both
 paths. `RequireTls`, the clipboard switches and `AllowClientOverride` are

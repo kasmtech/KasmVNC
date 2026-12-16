@@ -92,6 +92,7 @@ namespace rfb {
         static StringParameter identityOwnersGroup;
         static StringParameter identityUsersGroup;
         static StringParameter identityViewersGroup;
+        static StringParameter identityDefaultDomain;
         static StringParameter publicIP;
         static StringParameter stunServer;
         static StringParameter turnServer;

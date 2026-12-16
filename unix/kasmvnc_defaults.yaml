@@ -108,6 +108,10 @@ security:
       # owners_group: S-1-5-32-544     # BUILTIN\Administrators
       # users_group: S-1-5-11          # Authenticated Users
       # viewers_group: ""
+      # Windows only: the domain of a user name typed without one (neither
+      # DOMAIN\user nor user@domain), for logins and token subjects. Empty,
+      # "." or localhost: this computer's local accounts.
+      # default_domain: ""
 
 data_loss_prevention:
   visible_region:

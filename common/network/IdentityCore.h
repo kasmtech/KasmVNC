@@ -57,13 +57,21 @@ namespace kasm::identity {
     };
 
     // A Windows account as typed: "DOMAIN\user", "user@upn.suffix", ".\user"
-    // or "user" (a local account). domain "." means the local SAM; an empty
-    // domain with upn set means pass the whole name as a UPN.
+    // or "user" (an account in defaultDomain). domain "." means the local
+    // SAM; an empty domain with upn set means pass the whole name as a UPN.
     struct AccountName {
         std::string domain, user;
         bool upn = false;
     };
-    bool parseAccountName(const std::string &typed, AccountName &out);
+    bool parseAccountName(const std::string &typed, AccountName &out,
+                          const std::string &defaultDomain = ".");
+
+    // IdentityDefaultDomain: the domain of a name typed without one. "",
+    // "." and "localhost" mean this computer (out = "."); otherwise a
+    // NetBIOS or DNS domain name (letters, digits, '.', '-', '_', at most
+    // 255, starting with a letter or digit), kept as given. Returns false
+    // for anything else.
+    bool normalizeDefaultDomain(const std::string &configured, std::string &out);
 
     // Group membership to permissions: owners get r/w/o, users r/w, viewers
     // r. Returns false (and clears the permissions) for a member of none.

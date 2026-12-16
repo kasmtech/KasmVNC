@@ -55,6 +55,7 @@ namespace {
         std::unique_ptr<FailureThrottle> throttle;
 #ifdef _WIN32
         std::vector<unsigned char> owners, users, viewers;   // binary SIDs
+        std::string defaultDomain = ".";  // IdentityDefaultDomain, normalized
 #else
         std::string pamService;
 #endif
@@ -326,11 +327,12 @@ namespace {
     }
 
     // A user account's canonical name, DOMAIN\name, as a password login
-    // reports it. A name without a domain is a local account, as for
-    // LogonUserExW with domain ".". Returns "" for anything else.
+    // reports it. A name without a domain is in IdentityDefaultDomain (by
+    // default a local account, as for LogonUserExW with domain ".").
+    // Returns "" for anything else.
     std::string lookupCanonical(const std::string &typed) {
         AccountName acct;
-        if (!parseAccountName(typed, acct))
+        if (!parseAccountName(typed, acct, state().defaultDomain))
             return std::string();
         std::wstring query;
         if (acct.upn) {
@@ -459,7 +461,7 @@ namespace {
         State &s = state();
         usedOtp = false;
         AccountName acct;
-        if (!parseAccountName(user, acct)) {
+        if (!parseAccountName(user, acct, s.defaultDomain)) {
             reason = "malformed user name";
             return KASM_IDENTITY_DENIED;
         }
@@ -528,8 +530,15 @@ namespace {
         if (s.owners.empty() && s.users.empty() && s.viewers.empty())
             throw rdr::Exception("IdentitySource os needs at least one of IdentityOwnersGroup, "
                                  "IdentityUsersGroup and IdentityViewersGroup");
-        vlog.info("Web logins checked by Windows; owners %s, users %s, viewers %s",
-                  describeSid(s.owners).c_str(), describeSid(s.users).c_str(), describeSid(s.viewers).c_str());
+        const std::string configuredDomain =
+            static_cast<const char *>(rfb::Server::identityDefaultDomain);
+        if (!normalizeDefaultDomain(configuredDomain, s.defaultDomain))
+            throw rdr::Exception("IdentityDefaultDomain is not a domain name: use a NetBIOS or DNS "
+                                 "domain name, or leave it empty for this computer's accounts");
+        vlog.info("Web logins checked by Windows; owners %s, users %s, viewers %s; names without a "
+                  "domain are %s",
+                  describeSid(s.owners).c_str(), describeSid(s.users).c_str(), describeSid(s.viewers).c_str(),
+                  s.defaultDomain == "." ? "local accounts" : ("in domain " + s.defaultDomain).c_str());
     }
 
     std::function<bool()> &osLoginWantedFn() {

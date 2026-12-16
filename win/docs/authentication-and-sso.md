@@ -119,7 +119,7 @@ They do not. Specifically:
 | Piece | Where | Notes |
 |---|---|---|
 | TLS | `websocket.c` `do_handshake` | The first byte decides TLS or plain. `network.ssl.require_ssl` (default `true`) refuses plain. OpenSSL on both platforms. |
-| IP blacklist | `Blacklist.cxx`, `bl_addFailure` | `security.brute_force_protection.blacklist_threshold` 5, `blacklist_timeout` 10 s. Per IP, keyed on `X-Forwarded-For` if present (see below). |
+| IP blacklist | `Blacklist.cxx`, `bl_addFailure` | `security.brute_force_protection.blacklist_threshold` 5, `blacklist_timeout` 10 s. Per IP, keyed on `X-Forwarded-For` if present (see below). Counts guesses only: a wrong password, a malformed `Authorization` header or a token that does not verify, on any endpoint. A request with no credentials at all (no `Authorization` header, no token) is challenged but is not a strike. |
 | Basic auth | `websocket.c` ~L1922-2006 | Every HTTP request and the WebSocket upgrade carry `Authorization: Basic`. The password is checked with `kasmpasswd_verify` (`crypt_r`, SHA-256 crypt `$5$`). No session or cookie exists: the browser resends the password with every request. |
 | kasmpasswd | `unix/kasmvncpasswd/kasmpasswd.c` | `user:hash:perms`, perms from `r`, `w`, `o`. Re-read from disk on every request and on every RFB connect. |
 | Owner API | `websocket.c` `ownerapi()` / `ownerapi_post()` | `/api/get_screenshot`, `create_user`, `remove_user`, `update_user`, `get_users`, `get_sessions`, `get_frame_stats`, `get_bottleneck_stats`, `send_full_frame`, `clear_clipboard`, `downloads`, `system/stats`. Only `o` users. Several **mutate state on GET** (for example `create_user?name=…&password=…`). |
@@ -328,8 +328,8 @@ the holder of a token can ask about it.
 Subprotocol tokens are not accepted there.
 
 **Verification** (`common/network/JwtCore.cxx`; any failure gives 401
-`WWW-Authenticate: Bearer`, an audit record with the reason and a blacklist
-failure):
+`WWW-Authenticate: Bearer`, an audit record with the reason and, when a
+token was sent, a blacklist failure):
 
 - **Algorithms:** RS256/384/512, PS256/384/512, ES256/384/512 and EdDSA
   (Ed25519) only. `none` and every `HS*` are refused before any key is
@@ -405,8 +405,8 @@ Server side (`auth_logout` in `websocket.c`, `LogoutRegistry` in
   list is keyed by a **token id**: SHA-256 of issuer and `jti`, or of the
   whole token when it has no `jti`. Tokens are never stored. A second
   logout with the same token answers 200 and does not count as a failure.
-  A missing or invalid token gets 401, an audit record and a blacklist
-  strike, like any other API call.
+  A missing or invalid token gets 401 and an audit record; an invalid one
+  is also a blacklist strike, like any other API call.
 - **Connections close.** Every websocket proxy records a logout generation
   before its credentials are checked, and checks it once a second (the
   `select` timeout in `do_proxy`). This costs one atomic read while nobody
@@ -472,8 +472,8 @@ Server side (`auth_logout` in `websocket.c`, `LogoutRegistry` in
   - **An empty Basic password is never a login.** It counts as no blacklist
     failure and writes no audit record, and the OS is not asked.
   - Chromium first sends that request without credentials. Such a request
-    gets the challenge without a blacklist strike, but only on
-    `/api/auth/logout`. Strikes are never reset, so otherwise every logout
+    gets the challenge without a blacklist strike, as does every request
+    without credentials. Strikes are never reset, so otherwise every logout
     would move the user's own address closer to the blacklist.
 - **No web authentication** (`disableBasicAuth`, not `jwt`): 404. There is
   no login to end.
@@ -687,8 +687,15 @@ so a stack with a second factor refuses every `basic` login.
 **Windows (`LogonUserExW`).**
 
 - `LOGON32_LOGON_NETWORK`: checks the credentials only. No profile, no
-  desktop, no cached credentials, no privilege needed. Names: `user` (local
-  account), `.\user`, `DOMAIN\user`, `user@upn.suffix`.
+  desktop, no cached credentials, no privilege needed. Names: `user` (an
+  account in `os.default_domain`), `.\user`, `DOMAIN\user`,
+  `user@upn.suffix`.
+- `os.default_domain` (`-IdentityDefaultDomain`, Group Policy
+  `DefaultDomain`) is the domain of a name typed without one. Empty (the
+  default), `.` or `localhost` means this computer's local accounts; set it
+  to a NetBIOS or DNS domain name (`CORP`, `corp.example.com`) so domain
+  users can type just `alice`. A name with a domain or a UPN is never
+  changed. A local account is then still reachable as `.\alice`.
 - Permissions from membership in three groups, each a name or a SID
   (SIDs work in every Windows language):
 
@@ -701,6 +708,15 @@ so a stack with a second factor refuses every `basic` login.
   The highest role wins; a member of none is refused. An empty value means
   nobody has that role. The groups are resolved at startup; a name that
   does not resolve stops the server.
+- A view-only login (a `viewers_group` member here, and equally an `r`
+  token or a kasmpasswd user without `w`) only watches. The server drops
+  its keyboard, mouse, touch, clipboard, resize and unix relay messages,
+  and they do not count as user activity (idle lock, idle timeout). It
+  cannot answer a connection prompt, change encoding settings or sign out
+  the desktop, and it never takes the session over: where a new connection
+  would close the others (`NeverShared` with `DisconnectClients`), a
+  view-only one is refused instead while anyone else is connected
+  (`common/rfb/ViewOnly.h`).
 - Deny-only groups count as membership: UAC filters a local
   administrator's network logon so that Administrators is deny-only, yet
   the account is an administrator.
@@ -709,7 +725,7 @@ so a stack with a second factor refuses every `basic` login.
   A local account whose name contains a space can use `basic` but cannot get
   a login token (subjects allow no spaces).
 - An outside issuer's token (`jwt.issuer`) is mapped to the same name once
-  its signature checks out: `sub` `user` (a local account, as for a
+  its signature checks out: `sub` `user` (in `os.default_domain`, as for a
   password login), `DOMAIN\user` or a UPN becomes `DOMAIN\user` as Windows
   spells it. So a Log out by the password login also ends the token's
   connections and refuses the token, and the prompts, the console owner
@@ -784,6 +800,7 @@ security:
       # owners_group: S-1-5-32-544                     # Windows, name or SID (-IdentityOwnersGroup)
       # users_group: S-1-5-11                          # Windows (-IdentityUsersGroup)
       # viewers_group: ""                              # Windows (-IdentityViewersGroup)
+      # default_domain: ""                             # Windows, "" = local accounts (-IdentityDefaultDomain)
 ```
 
 The rest of this section is the full design, kept for later phases; its
