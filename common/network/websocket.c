@@ -581,36 +581,53 @@ static void trim_header(const char **start, const char **end) {
 typedef struct {
     const char *p;
     size_t n;
-} strv_t;
+} str_view_t;
 
 typedef struct {
-    strv_t method, target, path, query, version;
-    strv_t host, origin, ws_origin, upgrade, connection;
-    strv_t ws_version, ws_key, ws_protocol;
-    strv_t authorization, xff;
+    str_view_t method, target, path, query, version;
+    str_view_t host, origin, ws_origin, upgrade, connection;
+    str_view_t ws_version, ws_key, ws_protocol;
+    str_view_t authorization, xff;
     unsigned authorization_count;
 } http_req_t;
 
 #define HDR_MAX 1024
 
-static int strv_eq(const strv_t s, const char *lit) {
+static int str_view_eq(const str_view_t s, const char *lit) {
     const size_t n = strlen(lit);
     return s.p && s.n == n && !memcmp(s.p, lit, n);
 }
 
-static int strv_ieq(const strv_t s, const char *lit) {
+static int str_view_ieq(const str_view_t s, const char *lit) {
     const size_t n = strlen(lit);
     return s.p && s.n == n && !strncasecmp(s.p, lit, n);
 }
 
-static int strv_has_prefix(const strv_t s, const char *lit) {
+static int str_view_has_prefix(const str_view_t s, const char *lit) {
     const size_t n = strlen(lit);
     return s.p && s.n >= n && !memcmp(s.p, lit, n);
 }
 
-static strv_t strv_trim(const char *p, const char *end) {
+static str_view_t str_view_trim(const char *p, const char *end) {
     trim_header(&p, &end);
-    return (strv_t){ p, (size_t)(end - p) };
+    return (str_view_t){ p, (size_t)(end - p) };
+}
+
+static int str_view_has_token(const str_view_t list, const char *tok) {
+    if (!list.p)
+        return 0;
+
+    const char *p = list.p, *end = list.p + list.n;
+
+    while (p < end) {
+        const char *comma = memchr(p, ',', end - p);
+        const char *e = comma ? comma : end;
+        if (str_view_ieq(str_view_trim(p, e), tok))
+            return 1;
+        p = e + 1;
+    }
+
+    return 0;
 }
 
 static const struct {
@@ -637,21 +654,21 @@ static int parse_http_request(const char *buf, http_req_t *req) {
         return 0;
 
     const char *eol = strstr(buf, "\r\n");
-    const char *sp1 = memchr(buf, ' ', eol - buf);
-    if (!sp1)
+    const char *method_end = memchr(buf, ' ', eol - buf);
+    if (!method_end)
         return 0;
-    const char *sp2 = memchr(sp1 + 1, ' ', eol - (sp1 + 1));
-    if (!sp2)
+    const char *target_end = memchr(method_end + 1, ' ', eol - (method_end + 1));
+    if (!target_end)
         return 0;
 
-    req->method = (strv_t){ buf, (size_t)(sp1 - buf) };
-    req->target = (strv_t){ sp1 + 1, (size_t)(sp2 - (sp1 + 1)) };
-    req->version = (strv_t){ sp2 + 1, (size_t)(eol - (sp2 + 1)) };
+    req->method = (str_view_t){ buf, (size_t)(method_end - buf) };
+    req->target = (str_view_t){ method_end + 1, (size_t)(target_end - (method_end + 1)) };
+    req->version = (str_view_t){ target_end + 1, (size_t)(eol - (target_end + 1)) };
 
     const char *q = memchr(req->target.p, '?', req->target.n);
-    req->path = (strv_t){ req->target.p, q ? (size_t)(q - req->target.p) : req->target.n };
+    req->path = (str_view_t){ req->target.p, q ? (size_t)(q - req->target.p) : req->target.n };
     if (q)
-        req->query = (strv_t){ q + 1, (size_t)(req->target.p + req->target.n - (q + 1)) };
+        req->query = (str_view_t){ q + 1, (size_t)(req->target.p + req->target.n - (q + 1)) };
 
     for (const char *line = eol + 2; line < head_end + 2; line = eol + 2) {
         eol = strstr(line, "\r\n");
@@ -667,9 +684,9 @@ static int parse_http_request(const char *buf, http_req_t *req) {
             if (hdr_map[i].off == offsetof(http_req_t, authorization))
                 req->authorization_count++;
 
-            strv_t *v = (strv_t *) ((char *) req + hdr_map[i].off);
-            if (!v->p)
-                *v = strv_trim(colon + 1, eol);
+            str_view_t *field = (str_view_t *) ((char *) req + hdr_map[i].off);
+            if (!field->p)
+                *field = str_view_trim(colon + 1, eol);
             break;
         }
     }
@@ -693,20 +710,20 @@ static int is_ws_upgrade(const http_req_t *r) {
         }                                                                      \
     } while (0)
 
-    REQUIRE(strv_eq(r->method, "GET") && strv_ieq(r->upgrade, "websocket"),
+    REQUIRE(str_view_eq(r->method, "GET") && str_view_has_token(r->upgrade, "websocket"),
             "not a GET request, or missing Upgrade header");
-    REQUIRE(strv_eq(r->version, "HTTP/1.1"), "not HTTP");
+    REQUIRE(str_view_eq(r->version, "HTTP/1.1"), "not HTTP");
     REQUIRE(r->target.n <= HDR_MAX, "request path exceeds allowed length");
 
     REQUIRE(r->host.p, "missing Host header");
     REQUIRE(r->host.n <= HDR_MAX, "request host exceeds allowed length");
 
-    const strv_t origin = r->origin.p ? r->origin : r->ws_origin;
+    const str_view_t origin = r->origin.p ? r->origin : r->ws_origin;
     REQUIRE(origin.p, "missing Sec-WebSocket-Origin header");
     REQUIRE(origin.n <= HDR_MAX, "Origin exceeds allowed length");
 
     REQUIRE(r->ws_version.p, "Unsupported WebSocket protocol");
-    REQUIRE(strv_eq(r->ws_version, "13"), "Unsupported WebSocket protocol version");
+    REQUIRE(str_view_eq(r->ws_version, "13"), "Unsupported WebSocket protocol version");
 
     REQUIRE(r->ws_key.p, "missing Sec-WebSocket-Key header");
     REQUIRE(r->ws_key.n <= HDR_MAX, "request Sec-WebSocket-Key exceeds allowed length");
@@ -723,7 +740,7 @@ static int is_ws_upgrade(const http_req_t *r) {
     return 1;
 }
 
-static void gen_sha1(const strv_t key, char *target) {
+static void gen_sha1(const str_view_t key, char *target) {
     SHA_CTX c;
     unsigned char hash[SHA_DIGEST_LENGTH];
 
@@ -1994,7 +2011,7 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
     if (!is_ws_upgrade(&req)) {
         handler_emsg("Invalid WS request, maybe a HTTP one\n");
 
-        if (strv_has_prefix(req.path, "/api/")) {
+        if (str_view_has_prefix(req.path, "/api/")) {
             handler_emsg("HTTP request under /api/\n");
 
             if (owner) {
