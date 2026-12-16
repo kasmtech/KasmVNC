@@ -30,7 +30,20 @@ const inventoryPlugin = () => ({
     }
   }
 });
-await build({ plugins: [inventoryPlugin()], worker: { plugins: () => [inventoryPlugin()] } });
+const serverSource = fs.readFileSync('/src/xvnc.c', 'utf8');
+const serverVersion = serverSource.match(/^#define XVNCVERSION "KasmVNC ([^"]+)"/m)?.[1];
+if (!serverVersion) throw new Error('Cannot read KasmVNC server version');
+const packagePath = path.join(root, 'package.json');
+const pkg = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
+// The pinned frontend imports package.json to display the version in Settings.
+const versionPlugin = {
+  name: 'kasmvnc-server-version',
+  enforce: 'pre',
+  load(id) {
+    if (id === packagePath) return JSON.stringify({ ...pkg, version: serverVersion });
+  }
+};
+await build({ plugins: [versionPlugin, inventoryPlugin()], worker: { plugins: () => [inventoryPlugin()] } });
 // Preserve the extra assets copied by the upstream npm build command.
 fs.mkdirSync('dist/app', { recursive: true });
 fs.cpSync('app/locale', 'dist/app/locale', { recursive: true });
@@ -42,6 +55,7 @@ const staging = '/tmp/frontend-sources';
 fs.rmSync(staging, { recursive: true, force: true });
 fs.mkdirSync(staging, { recursive: true });
 fs.copyFileSync('/src/www-source.tar.gz', `${staging}/novnc-source.tar.gz`);
+fs.copyFileSync('/src/xvnc.c', `${staging}/xvnc.c`);
 fs.copyFileSync('package-lock.json', `${staging}/package-lock.json`);
 fs.copyFileSync('.kasm-supply-chain.mjs', `${staging}/build.mjs`);
 const lock = JSON.parse(fs.readFileSync('package-lock.json'));
@@ -121,7 +135,6 @@ function walk(dir) {
 walk('dist');
 fs.mkdirSync('/supply-chain', { recursive: true });
 execFileSync('tar', ['-czf', '/supply-chain/sources.tar.gz', '-C', staging, '.']);
-const pkg = JSON.parse(fs.readFileSync('package.json'));
 const manifest = { format: 'frontend-provenance-v1', name: pkg.name, version: pkg.version,
   revision,
   repository: 'https://github.com/kasmtech/noVNC', license: pkg.license,
