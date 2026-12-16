@@ -1411,7 +1411,11 @@ Windows with `windows.sso.mode: password`).**
   and the desktop keeps running.
 - **Log out** is shown only when the server offers it (`desktop_logout` in
   `GET /api/auth/info`): today the Windows service worker with single
-  sign-on. After a confirmation that names the desktop session and warns
+  sign-on. A request that names its login (a token the server takes, or
+  Basic credentials) gets `desktop_logout` only for a login that may
+  control the desktop, so a view-only login (`r` token, a `viewers_group`
+  member, a KasmPasswordFile user over Basic) sees Disconnect alone; the
+  web client asks again with its token after sign-in. After a confirmation that names the desktop session and warns
   about unsaved work, it ends the web login and posts
   `{"desktop": true}` to `/api/auth/logout`, which ends every web login of
   the user in every browser (each is closed with code 4001 and forgets its

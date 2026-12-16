@@ -1263,22 +1263,39 @@ static int desktop_signout_available(void) {
  * web client tells a revoked or expired token (show the login form) from an
  * unreachable server. Not counted as a failure or audited: the websocket
  * refusal that prompts the question already was, and only the holder of a
- * token can ask about it (a signature cannot be guessed). */
+ * token can ask about it (a signature cannot be guessed).
+ *
+ * desktop_logout is true where the server can sign a desktop out, but once
+ * the request names a login (a token the server takes, or Basic
+ * credentials) only for a login that may control the desktop: a view-only
+ * one cannot, so it is offered Disconnect alone. Without a token (the login
+ * form, before sign-in) it says what the server can do; the web client asks
+ * again with its token. */
 static void auth_info(ws_ctx_t *ws_ctx, const char *handshake, const char *ip,
                       const char *origip, const char *path) {
     char body[224];
     const char *token_state = "";
+    int may_sign_out = -1;    /* -1: the request names no login */
     if (kasm_jwt_enabled()) {
         size_t toklen;
         const char *tok = bearer_token(handshake, &toklen);
         struct kasm_jwt_identity id;
         const char *reason = "";
-        if (tok)
-            token_state = toklen <= 8192 && kasm_jwt_verify(tok, toklen, &id, &reason)
-                              ? ", \"token\": \"ok\"" : ", \"token\": \"refused\"";
+        if (tok) {
+            const int ok = toklen <= 8192 && kasm_jwt_verify(tok, toklen, &id, &reason);
+            token_state = ok ? ", \"token\": \"ok\"" : ", \"token\": \"refused\"";
+            if (ok)
+                may_sign_out = id.write;
+        }
         memset(&id, 0, sizeof(id));
+    } else if (ws_ctx->basic_auth) {
+        // With IdentitySource os, jwt holds the login's permissions; a
+        // KasmPasswordFile user is no desktop account (as in logout_answer).
+        may_sign_out = ws_ctx->jwt_auth && ws_ctx->jwt.write;
     }
-    const char *desktop = desktop_signout_available() ? "true" : "false";
+    // Log out signs the desktop out only for a login that may control it
+    // (logout_answer): a view-only one is offered Disconnect alone.
+    const char *desktop = desktop_signout_available() && may_sign_out != 0 ? "true" : "false";
 #ifdef _WIN32
     const char *os = "Windows";    /* desktop_os: names the session in the web client */
 #else
