@@ -615,6 +615,15 @@ static str_view_t str_view_trim(const char *p, const char *end) {
     return STR_VIEW(p, end);
 }
 
+static str_view_t str_view_next_token(const char **pos, const char *end) {
+    const char *comma = memchr(*pos, ',', end - *pos);
+    const char *token_end = comma ? comma : end;
+    const str_view_t token = str_view_trim(*pos, token_end);
+
+    *pos = comma ? comma + 1 : end;
+    return token;
+}
+
 static int str_view_has_token(const str_view_t list, const char *tok) {
     if (!list.p)
         return 0;
@@ -622,15 +631,27 @@ static int str_view_has_token(const str_view_t list, const char *tok) {
     const char *p = list.p, *end = list.p + list.size;
 
     while (p < end) {
-        const char *comma = memchr(p, ',', end - p);
-        const char *e = comma ? comma : end;
-        if (str_view_ieq(str_view_trim(p, e), tok))
+        if (str_view_ieq(str_view_next_token(&p, end), tok))
             return 1;
-
-        p = e + 1;
     }
 
     return 0;
+}
+
+static str_view_t str_view_first_token(const str_view_t list) {
+    const str_view_t none = {0};
+    if (!list.p)
+        return none;
+
+    const char *p = list.p, *end = list.p + list.size;
+
+    while (p < end) {
+        const str_view_t token = str_view_next_token(&p, end);
+        if (token.size)
+            return token;
+    }
+
+    return none;
 }
 
 #define HDR(name, field) {name, sizeof(name) - 1, offsetof(http_req_t, field)}
@@ -1786,7 +1807,6 @@ timeout:
 ws_ctx_t *do_handshake(int sock, char * const ip) {
     char handshake[16 * 1024], response[4096], sha1[29];
     ws_ctx_t *ws_ctx;
-    char *response_protocol;
 
     // Peek, but don't read the data
     ssize_t len = recv(sock, handshake, 1024, MSG_PEEK);
@@ -2048,18 +2068,16 @@ done:
         return NULL;
     }
 
-    char protocol[HDR_MAX + 1];
-    memcpy(protocol, req.ws_protocol.p, req.ws_protocol.size);
-    protocol[req.ws_protocol.size] = '\0';
+    const str_view_t protocol = str_view_first_token(req.ws_protocol);
+    char response_protocol[HDR_MAX + 1] = "null";
 
-    response_protocol = strtok(protocol, ",");
-    if (!response_protocol || !strlen(response_protocol)) {
-        ws_ctx->opcode = OPCODE_BINARY;
-        response_protocol = "null";
-    } else if (!strcmp(response_protocol, "base64")) {
-      ws_ctx->opcode = OPCODE_TEXT;
-    } else {
-        ws_ctx->opcode = OPCODE_BINARY;
+    ws_ctx->opcode = OPCODE_BINARY;
+    if (protocol.size) {
+        memcpy(response_protocol, protocol.p, protocol.size);
+        response_protocol[protocol.size] = '\0';
+
+        if (str_view_eq(protocol, "base64"))
+            ws_ctx->opcode = OPCODE_TEXT;
     }
 
     handler_msg("using protocol HyBi/IETF 6455\n");
