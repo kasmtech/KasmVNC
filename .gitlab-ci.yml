@@ -13,8 +13,9 @@ workflow:
 # >>> TEMPORARY (FOUND-24 MSI work): Windows-only pipeline for faster
 # iteration. Jobs defined here override the included ones: `rules: never`
 # (only rules, so each job keeps its own extends and script) drops every job
-# except build_www, the windows_x64_* jobs and vcpkg_cache_prune (which runs
-# only on the default branch anyway).
+# except build_www, the windows_x64_* jobs, vcpkg_cache_prune and
+# upload_build_preview_html (which use `only`/rules for the default branch, so
+# they do not run here; `rules` cannot be combined with their `only`).
 # Revert this commit before merging.
 .windows_only_disabled:
   rules: &windows_only_never
@@ -26,7 +27,6 @@ functional_test_standard: { rules: *windows_only_never }
 spec_dependencies: { rules: *windows_only_never }
 spec_test: { rules: *windows_only_never }
 make_build_preview_html: { rules: *windows_only_never }
-upload_build_preview_html: { rules: *windows_only_never }
 build_portable_amd64: { rules: *windows_only_never }
 build_portable_arm64: { rules: *windows_only_never }
 build_portable_musl_amd64: { rules: *windows_only_never }
