@@ -14,5 +14,7 @@ add_library(KasmVNCCredentialProvider SHARED
 target_compile_definitions(KasmVNCCredentialProvider PRIVATE UNICODE _UNICODE)
 target_link_libraries(KasmVNCCredentialProvider secur32 advapi32 ole32)
 set_target_properties(KasmVNCCredentialProvider PROPERTIES PREFIX "")
+kasm_win_version_resource(KasmVNCCredentialProvider KasmVNCCredentialProvider.dll
+                          "KasmVNC single sign-on credential provider")
 
 install(TARGETS KasmVNCCredentialProvider RUNTIME DESTINATION .)

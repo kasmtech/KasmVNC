@@ -53,6 +53,9 @@ namespace kasmwin {
   // uninstall also register and remove the Event Log manifest
   // (kasmvnc-events.man next to the exe).
   int installService();
+  // -ConfigureService: the service settings -InstallService applies after
+  // CreateService, for a service the MSI created.
+  int configureService();
   int uninstallService();
   int startService();
   int stopService();

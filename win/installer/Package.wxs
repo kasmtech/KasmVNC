@@ -1,0 +1,342 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  KasmVNC for Windows: per-machine x64 MSI. Design and decisions:
+  win/docs/msi-installer.md. Built by .ci/windows-msi.ps1 from a
+  cmake install tree (cmake with the install option).
+
+  Preprocessor variables (wix build -d):
+    InstallDir           the cmake install tree (required)
+    DriverDir            folder with KasmVirtualDisplay.inf/.dll/.cat; empty
+                         builds an MSI without the Virtual Display feature
+    ProductVersion       x.y.z[.n]; only x.y.z count for upgrades
+    VcRuntimeMinVersion  oldest vcruntime140.dll the binaries accept
+                         (from the build's MSVC toolset)
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"
+     xmlns:fw="http://wixtoolset.org/schemas/v4/wxs/firewall"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <?ifndef DriverDir ?>
+    <?define DriverDir = "" ?>
+  <?endif?>
+
+  <Package Name="KasmVNC Server"
+           Manufacturer="Kasm Technologies Corp"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="{6F1C2B7E-3D54-4C8A-9E2B-5A0B7C41D9F3}"
+           Scope="perMachine"
+           Compressed="yes"
+           InstallerVersion="500">
+
+    <SummaryInformation Description="KasmVNC Server for Windows" />
+
+    <!-- Branch builds share x.y.z, so a newer one must replace an older one. -->
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of KasmVNC is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="KasmVNC.ico" SourceFile="$(var.InstallDir)\kasmvncserver.exe" />
+    <Property Id="ARPPRODUCTICON" Value="KasmVNC.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://kasmweb.com/kasmvnc" />
+
+    <!-- ===== Properties for silent installs (msi-installer.md 4.8) ===== -->
+    <Property Id="INSTALL_VIRTUAL_DISPLAY" Value="1" Secure="yes" />
+    <Property Id="INSTALL_SSO" Value="1" Secure="yes" />
+    <Property Id="START_SERVICE" Value="1" Secure="yes" />
+    <Property Id="FIREWALL" Value="1" Secure="yes" />
+    <Property Id="FIREWALL_PUBLIC" Value="0" Secure="yes" />
+    <Property Id="CONFIGFILE" Secure="yes" />
+    <Property Id="PURGEDATA" Value="0" Secure="yes" />
+
+    <!-- ===== Launch conditions ===== -->
+    <!-- WindowsBuild is frozen at 9600 for unmanifested installers, so read
+         the real build number. -->
+    <Property Id="WINDOWSBUILDNUMBER">
+      <RegistrySearch Id="WinBuild" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+                      Name="CurrentBuildNumber" Type="raw" Bitness="always64" />
+    </Property>
+    <!-- The Visual C++ v14 runtime is a prerequisite (msi-installer.md 4.4). -->
+    <Property Id="VCRUNTIME140">
+      <DirectorySearch Id="VcSystem" Path="[System64Folder]" Depth="0">
+        <FileSearch Id="VcRuntimeFile" Name="vcruntime140.dll" MinVersion="$(var.VcRuntimeMinVersion)" />
+      </DirectorySearch>
+    </Property>
+    <Property Id="VCRUNTIME140_1">
+      <DirectorySearch Id="VcSystem1" Path="[System64Folder]" Depth="0">
+        <FileSearch Id="VcRuntimeFile1" Name="vcruntime140_1.dll" MinVersion="$(var.VcRuntimeMinVersion)" />
+      </DirectorySearch>
+    </Property>
+    <!-- A service installed by hand from the zip (-InstallService) is not
+         ours to replace. -->
+    <Property Id="EXISTINGSERVICE">
+      <RegistrySearch Id="ZipService" Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\KasmVNC"
+                      Name="ImagePath" Type="raw" Bitness="always64" />
+    </Property>
+
+    <Launch Condition="Privileged"
+            Message="Installing KasmVNC needs administrator rights." />
+    <Launch Condition="Installed OR (MsiNTProductType = 1 AND WINDOWSBUILDNUMBER &gt;= 26200) OR (MsiNTProductType &gt; 1 AND WINDOWSBUILDNUMBER &gt;= 17763)"
+            Message="KasmVNC needs Windows 11 version 25H2 or later, or Windows Server 2019 or later." />
+    <Launch Condition="Installed OR REMOVE OR (VCRUNTIME140 AND VCRUNTIME140_1)"
+            Message="KasmVNC needs the Microsoft Visual C++ Redistributable for Visual Studio (x64), version $(var.VcRuntimeMinVersion) or later. Install the latest one from https://aka.ms/vc14/vc_redist.x64.exe and run this installer again." />
+    <Launch Condition="Installed OR WIX_UPGRADE_DETECTED OR NOT EXISTINGSERVICE"
+            Message="A KasmVNC service installed from the zip package exists. Run &quot;kasmvncserver.exe -UninstallService&quot; from that folder first (your settings in %ProgramData%\KasmVNC are kept)." />
+
+    <!-- ===== Folders ===== -->
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="KasmVNC">
+        <Directory Id="DRIVERFOLDER" Name="driver" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="DATADIR" Name="KasmVNC">
+        <Directory Id="LOGSDIR" Name="logs" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="WindowsFolder">
+      <Directory Id="POLICYDEFINITIONS" Name="PolicyDefinitions">
+        <Directory Id="POLICYDEFINITIONS_ENUS" Name="en-US" />
+      </Directory>
+    </StandardDirectory>
+
+    <!-- ===== Features ===== -->
+    <Feature Id="Server" Title="KasmVNC Server" Level="1" AllowAbsent="no" ConfigurableDirectory="INSTALLFOLDER"
+             Description="Shares this computer's desktop, including the Windows sign-in screen, with web browsers. Runs as the KasmVNC service.">
+      <ComponentGroupRef Id="ServerCore" />
+      <ComponentGroupRef Id="ServerFiles" />
+    </Feature>
+
+    <?if $(var.DriverDir) != "" ?>
+    <Feature Id="VirtualDisplay" Title="Virtual display driver" Level="1"
+             Description="Headless, resizable virtual monitors, one per browser window. KasmVNC uses them automatically when this is installed; without it, KasmVNC shares the physical screen. Windows 11 only.">
+      <!-- Not on Windows Server: attestation-signed drivers are refused there. -->
+      <Level Value="0" Condition="MsiNTProductType &lt;&gt; 1" />
+      <Level Value="1000" Condition="INSTALL_VIRTUAL_DISPLAY = &quot;0&quot;" />
+      <ComponentGroupRef Id="VirtualDisplayFiles" />
+    </Feature>
+    <?endif?>
+
+    <Feature Id="SSO" Title="Single sign-on" Level="1"
+             Description="Signs the web user in to Windows with the same Windows account and password, so the browser does not stop at the Windows sign-in screen. Installs the KasmVNC credential provider.">
+      <Level Value="1000" Condition="INSTALL_SSO = &quot;0&quot;" />
+      <ComponentGroupRef Id="CredentialProvider" />
+    </Feature>
+
+    <Feature Id="PolicyTemplatesLocal" Title="Group Policy templates on this computer" Level="1000"
+             Description="Copies the KasmVNC administrative templates to %WINDIR%\PolicyDefinitions for the local Group Policy editor. Domains use the central store instead.">
+      <ComponentGroupRef Id="PolicyTemplates" />
+    </Feature>
+
+    <!-- ===== UI: feature selection without a licence page (EULA pending
+         with legal; msi-installer.md 7.1) ===== -->
+    <ui:WixUI Id="WixUI_FeatureTree" />
+    <UI>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="CustomizeDlg" Order="99"
+               Condition="NOT Installed" />
+      <Publish Dialog="CustomizeDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="99"
+               Condition="NOT Installed" />
+    </UI>
+
+    <!-- ===== Custom actions: kasmvncserver.exe verbs, quiet, deferred,
+         as SYSTEM. Output goes to the MSI log. ===== -->
+    <SetProperty Id="KasmCreateGroups" Value="&quot;[#KasmVncServerExe]&quot; -CreateGroups"
+                 Before="KasmCreateGroups" Sequence="execute" />
+    <CustomAction Id="KasmCreateGroups" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="check" />
+
+    <SetProperty Id="KasmConfigureService" Value="&quot;[#KasmVncServerExe]&quot; -ConfigureService"
+                 Before="KasmConfigureService" Sequence="execute" />
+    <CustomAction Id="KasmConfigureService" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="check" />
+
+    <SetProperty Id="KasmRemoveGroups" Value="&quot;[#KasmVncServerExe]&quot; -RemoveGroups"
+                 Before="KasmRemoveGroups" Sequence="execute" />
+    <CustomAction Id="KasmRemoveGroups" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <?if $(var.DriverDir) != "" ?>
+    <SetProperty Id="KasmInstallDriver" Value="&quot;[#KasmVncServerExe]&quot; -InstallDriver &quot;[DRIVERFOLDER].&quot;"
+                 Before="KasmInstallDriver" Sequence="execute" />
+    <CustomAction Id="KasmInstallDriver" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <SetProperty Id="KasmInstallDriverRollback" Value="&quot;[#KasmVncServerExe]&quot; -UninstallDriver"
+                 Before="KasmInstallDriverRollback" Sequence="execute" />
+    <CustomAction Id="KasmInstallDriverRollback" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="rollback" Impersonate="no" Return="ignore" />
+    <SetProperty Id="KasmUninstallDriver" Value="&quot;[#KasmVncServerExe]&quot; -UninstallDriver"
+                 Before="KasmUninstallDriver" Sequence="execute" />
+    <CustomAction Id="KasmUninstallDriver" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+    <?endif?>
+
+    <!-- CONFIGFILE: copy an admin's kasmvnc.yaml into place on first install
+         only; never over an existing one. -->
+    <Property Id="EXISTINGCONFIG">
+      <DirectorySearch Id="DataDirSearch" Path="[CommonAppDataFolder]KasmVNC" Depth="0">
+        <FileSearch Id="ExistingConfigFile" Name="kasmvnc.yaml" />
+      </DirectorySearch>
+    </Property>
+    <SetProperty Id="KasmCopyConfig"
+                 Value="&quot;[System64Folder]cmd.exe&quot; /c copy /y &quot;[CONFIGFILE]&quot; &quot;[DATADIR]kasmvnc.yaml&quot;"
+                 Before="KasmCopyConfig" Sequence="execute" />
+    <CustomAction Id="KasmCopyConfig" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="check" />
+
+    <InstallExecuteSequence>
+      <!-- Before the service starts: the default configuration names the
+           group, and auto picks the virtual display only if the driver is
+           in the driver store. -->
+      <Custom Action="KasmConfigureService" After="InstallServices" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="KasmCreateGroups" Before="StartServices" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="KasmCopyConfig" Before="StartServices"
+              Condition="NOT Installed AND CONFIGFILE AND NOT EXISTINGCONFIG" />
+      <?if $(var.DriverDir) != "" ?>
+      <Custom Action="KasmInstallDriverRollback" Before="KasmInstallDriver" Condition="&amp;VirtualDisplay = 3" />
+      <Custom Action="KasmInstallDriver" Before="StartServices" Condition="&amp;VirtualDisplay = 3" />
+      <!-- Removing the feature or the product, but not the old product of
+           a major upgrade: the new one installs the driver again. -->
+      <Custom Action="KasmUninstallDriver" After="StopServices"
+              Condition="!VirtualDisplay = 3 AND &amp;VirtualDisplay = 2 AND NOT UPGRADINGPRODUCTCODE" />
+      <?endif?>
+      <Custom Action="KasmRemoveGroups" After="StopServices"
+              Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+  </Package>
+
+  <!-- ===== Server ===== -->
+  <Fragment>
+    <ComponentGroup Id="ServerCore" Directory="INSTALLFOLDER">
+      <!-- Admin-only install folder: the service runs this code as SYSTEM
+           (the same rule -InstallService enforces). Users may read and run. -->
+      <Component Id="InstallFolderAcl" Guid="{0B6C4E3A-8F21-4D7B-A5C9-2E1D3F4A5B60}">
+        <CreateFolder>
+          <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)" />
+        </CreateFolder>
+      </Component>
+
+      <Component Id="ServerExe">
+        <File Id="KasmVncServerExe" Source="$(var.InstallDir)\kasmvncserver.exe" KeyPath="yes" />
+        <ServiceInstall Id="KasmVNCService" Name="KasmVNC" DisplayName="KasmVNC Server"
+                        Description="Shares this computer's console, including the Windows sign-in screen, with web browsers (KasmVNC)."
+                        Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem"
+                        Arguments="-RunAsService" Vital="yes" />
+        <!-- Failure actions, required privileges and the service DACL are
+             set by the KasmConfigureService action (kasmvncserver.exe
+             -ConfigureService), the same code -InstallService runs. The MSI
+             ServiceConfig table is documented as unreliable. -->
+        <ServiceControl Id="KasmVNCServiceStop" Name="KasmVNC" Stop="both" Remove="uninstall" Wait="yes" />
+      </Component>
+
+      <!-- Started only when START_SERVICE=1 (the default). -->
+      <Component Id="ServiceStart" Condition="START_SERVICE = &quot;1&quot;">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\Kasm Technologies\KasmVNC\Installer" Name="StartService"
+                       Type="integer" Value="1" KeyPath="yes" />
+        <ServiceControl Id="KasmVNCServiceStart" Name="KasmVNC" Start="install" Wait="yes" />
+      </Component>
+
+      <Component Id="EventManifest">
+        <File Id="KasmVncEventsMan" Source="$(var.InstallDir)\kasmvnc-events.man" KeyPath="yes">
+          <util:EventManifest MessageFile="[#KasmVncServerExe]" ResourceFile="[#KasmVncServerExe]" />
+        </File>
+      </Component>
+
+      <!-- Program rules (the ports come from YAML/Group Policy and may
+           change); Domain and Private, Public only on request. -->
+      <Component Id="FirewallDomainPrivate" Condition="FIREWALL = &quot;1&quot;">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\Kasm Technologies\KasmVNC\Installer" Name="Firewall"
+                       Type="integer" Value="1" KeyPath="yes" />
+        <fw:FirewallException Id="FwDomain" Name="KasmVNC Server (Domain)" Program="[#KasmVncServerExe]"
+                              Profile="domain" Scope="any" />
+        <fw:FirewallException Id="FwPrivate" Name="KasmVNC Server (Private)" Program="[#KasmVncServerExe]"
+                              Profile="private" Scope="any" />
+      </Component>
+      <Component Id="FirewallPublic" Condition="FIREWALL = &quot;1&quot; AND FIREWALL_PUBLIC = &quot;1&quot;">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\Kasm Technologies\KasmVNC\Installer" Name="FirewallPublic"
+                       Type="integer" Value="1" KeyPath="yes" />
+        <fw:FirewallException Id="FwPublic" Name="KasmVNC Server (Public)" Program="[#KasmVncServerExe]"
+                              Profile="public" Scope="any" />
+      </Component>
+
+      <!-- Settings, logins, certificate and logs: SYSTEM and Administrators
+           only (the service re-applies this at every start). -->
+      <Component Id="DataDir" Directory="DATADIR" Guid="{4E7A1C2D-9B38-4F65-8D0E-1A2B3C4D5E6F}">
+        <CreateFolder>
+          <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
+        </CreateFolder>
+        <util:RemoveFolderEx On="uninstall" Property="DATADIRTOPURGE" />
+      </Component>
+      <Component Id="LogsDir" Directory="LOGSDIR" Guid="{7C2D9E4F-1A6B-4C3D-8E5F-6A7B8C9D0E1F}">
+        <CreateFolder />
+      </Component>
+    </ComponentGroup>
+
+    <!-- PURGEDATA=1 at uninstall removes %ProgramData%\KasmVNC. WiX's
+         RemoveFoldersEx reads the property before costing, when [DATADIR]
+         is not resolved yet, so build the path from the system folder
+         property, which Windows Installer sets at startup. -->
+    <SetProperty Id="DATADIRTOPURGE" Value="[CommonAppDataFolder]KasmVNC\"
+                 Before="Wix4RemoveFoldersEx_X64" Sequence="execute"
+                 Condition="PURGEDATA = &quot;1&quot; AND REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+
+    <ComponentGroup Id="ServerFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(var.InstallDir)\**">
+        <Exclude Files="$(var.InstallDir)\kasmvncserver.exe" />
+        <Exclude Files="$(var.InstallDir)\kasmvnc-events.man" />
+        <Exclude Files="$(var.InstallDir)\KasmVNCCredentialProvider.dll" />
+      </Files>
+    </ComponentGroup>
+  </Fragment>
+
+  <!-- ===== Single sign-on: the credential provider ===== -->
+  <Fragment>
+    <ComponentGroup Id="CredentialProvider" Directory="INSTALLFOLDER">
+      <!-- Registry rows are removed before files at uninstall, so LogonUI
+           never looks for a DLL that is gone. -->
+      <Component Id="CredentialProviderDll">
+        <File Id="KasmCredProvDll" Source="$(var.InstallDir)\KasmVNCCredentialProvider.dll" KeyPath="yes" />
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\CLSID\{561449E1-928A-4C0A-8C97-EB63773BE1B4}">
+          <RegistryValue Type="string" Value="KasmVNC Credential Provider" />
+          <RegistryKey Key="InprocServer32">
+            <RegistryValue Type="string" Value="[#KasmCredProvDll]" />
+            <RegistryValue Name="ThreadingModel" Type="string" Value="Apartment" />
+          </RegistryKey>
+        </RegistryKey>
+        <RegistryValue Root="HKLM"
+                       Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\{561449E1-928A-4C0A-8C97-EB63773BE1B4}"
+                       Type="string" Value="KasmVNC" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+
+  <!-- ===== Virtual display driver package ===== -->
+  <?if $(var.DriverDir) != "" ?>
+  <Fragment>
+    <ComponentGroup Id="VirtualDisplayFiles" Directory="DRIVERFOLDER">
+      <!-- Only the driver package: a build folder may hold tools too. -->
+      <Component>
+        <File Source="$(var.DriverDir)\KasmVirtualDisplay.inf" />
+      </Component>
+      <Component>
+        <File Source="$(var.DriverDir)\KasmVirtualDisplay.dll" />
+      </Component>
+      <Component>
+        <File Source="$(var.DriverDir)\KasmVirtualDisplay.cat" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+  <?endif?>
+
+  <!-- ===== Group Policy templates for the local editor ===== -->
+  <Fragment>
+    <ComponentGroup Id="PolicyTemplates">
+      <Component Id="PolicyAdmx" Directory="POLICYDEFINITIONS">
+        <File Id="LocalKasmVncAdmx" Source="$(var.InstallDir)\policy\KasmVNC.admx" KeyPath="yes" />
+      </Component>
+      <Component Id="PolicyAdml" Directory="POLICYDEFINITIONS_ENUS">
+        <File Id="LocalKasmVncAdml" Source="$(var.InstallDir)\policy\en-US\KasmVNC.adml" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

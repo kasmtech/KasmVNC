@@ -611,12 +611,31 @@ namespace {
 
 bool sso::configure(bool serviceWorker, bool tlsRequired, std::string& error)
 {
-  const std::string mode = (const char*)ssoMode;
+  std::string mode = (const char*)ssoMode;
   if (mode == "none")
     return true;
-  if (mode != "password") {
-    error = "SsoMode must be none or password, not '" + mode + "'";
+  if (mode != "password" && mode != "auto") {
+    error = "SsoMode must be auto, none or password, not '" + mode + "'";
     return false;
+  }
+  // auto: password when everything it needs is in place, otherwise none.
+  // Only an explicit password turns a missing piece into an error.
+  if (mode == "auto") {
+    const char* missing = nullptr;
+    if (std::string((const char*)rfb::Server::identitySource) != "os")
+      missing = "IdentitySource is not os";
+    else if (!tlsRequired)
+      missing = "TLS is not required";
+    else if (!providerRegistered())
+      missing = "the credential provider is not registered";
+    if (missing) {
+      if (serviceWorker)
+        vlog.info("SsoMode auto: single sign-on is off (%s)", missing);
+      return true;
+    }
+    mode = "password";
+    if (serviceWorker)
+      vlog.info("SsoMode auto: single sign-on with the Windows password is on");
   }
   if (std::string((const char*)rfb::Server::identitySource) != "os") {
     error = "SsoMode password needs IdentitySource os: only a password Windows has accepted is passed on";
@@ -630,9 +649,11 @@ bool sso::configure(bool serviceWorker, bool tlsRequired, std::string& error)
     vlog.info("SsoMode password works only under the KasmVNC service; ignored");
     return true;
   }
-  if (!providerRegistered())
+  if (!providerRegistered()) {
     vlog.error("SsoMode password: the KasmVNC credential provider is not registered "
                "(kasmvncserver -InstallCredentialProvider); users get the normal Windows sign-in");
+    events::ssoProviderMissing();
+  }
 
   State& s = state();
   s.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);

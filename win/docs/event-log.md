@@ -98,6 +98,7 @@ something else.
 | 1031 | Information | Virtual display ready | Size |
 | 1032 | Error | A monitor stopped delivering frames | Message |
 | 1040 | Warning | `SoftwareSASGeneration` blocks Ctrl+Alt+Del from the service | SoftwareSASGeneration |
+| 1050 | Error | `windows.sso.mode: password`, but the KasmVNC credential provider is not registered (single sign-on stays off) | |
 
 ### KasmVNC/Operational (audit)
 

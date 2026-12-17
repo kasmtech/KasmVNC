@@ -51,7 +51,7 @@ other run-time path from changing them.
 | RequireTls | REG_DWORD | `network.ssl.require_ssl` | 1 TLS only, 0 also plain HTTP |
 | CertificateFile | REG_SZ / REG_EXPAND_SZ | `network.ssl.pem_certificate` | PEM file path |
 | CertificateKeyFile | REG_SZ / REG_EXPAND_SZ | `network.ssl.pem_key` | PEM key file path |
-| SessionMode | REG_SZ | `windows.session_mode` | `console` or `virtual_display` |
+| SessionMode | REG_SZ | `windows.session_mode` | `auto`, `console` or `virtual_display` |
 | IdleTimeout | REG_DWORD | `user_session.idle_timeout` | seconds, 0 never, at most 604800 |
 | MaxSessionTime | REG_DWORD | `server.auto_shutdown.active_user_session_timeout` | seconds, 0 never, at most 2592000 |
 | ClipboardServerToClient | REG_DWORD | `data_loss_prevention.clipboard.server_to_client.enabled` | 1 allow, 0 block |

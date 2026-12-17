@@ -25,6 +25,15 @@
 .PARAMETER VcpkgRoot
   Existing vcpkg checkout to use instead of fetching the pinned baseline.
 
+.PARAMETER Version
+  major.minor.patch.build stamped into the programs' version resources (and
+  so the MSI's version, see .ci/windows-msi.ps1). Default: the rule in
+  .ci/windows-version.ps1.
+
+.PARAMETER Commit
+  Commit shown in the product version. Default: CI_COMMIT_SHORT_SHA, else
+  git rev-parse --short HEAD.
+
 .PARAMETER Triplet
   vcpkg triplet for the dependencies. The default, from win/triplets, builds
   release-only ports: a RelWithDebInfo server never links the debug half.
@@ -39,7 +48,9 @@ param(
   [string]$VcpkgRoot = '',
   [string]$VcpkgCacheDir = '.vcpkg-cache',
   [string]$NinjaVersion = '1.12.1',
-  [string]$Triplet = 'x64-windows-release'
+  [string]$Triplet = 'x64-windows-release',
+  [string]$Version = '',
+  [string]$Commit = ''
 )
 
 Set-StrictMode -Version Latest
@@ -135,6 +146,30 @@ function Set-VcpkgCaches([string]$baseline) {
   }
 }
 
+# Every DLL an installed binary imports must be in the install tree, be part
+# of Windows, or be the Visual C++ runtime, which is a documented
+# prerequisite (win/docs/msi-installer.md, section 4.4). A DLL missing from
+# all three is what made clean machines fail with 0xC0000135.
+$VcRuntimeDlls = @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_atomic_wait.dll')
+function Test-Dependencies([string]$Dir) {
+  $shipped = @{}
+  Get-ChildItem -Path $Dir -Recurse -Include '*.exe', '*.dll' -File | ForEach-Object { $shipped[$_.Name.ToLowerInvariant()] = $true }
+  $missing = @(); $runtime = @{}
+  foreach ($bin in Get-ChildItem -Path $Dir -Recurse -Include '*.exe', '*.dll' -File) {
+    $deps = & dumpbin /nologo /dependents $bin.FullName | Where-Object { $_ -match '^\s+(\S+\.dll)\s*$' } | ForEach-Object { $Matches[1].ToLowerInvariant() }
+    if ($LASTEXITCODE -ne 0) { throw "dumpbin failed on $($bin.Name)" }
+    foreach ($d in $deps) {
+      if ($shipped.ContainsKey($d)) { continue }
+      if ($VcRuntimeDlls -contains $d) { $runtime[$d] = $true; continue }
+      if ($d -like 'api-ms-win-*' -or $d -like 'ext-ms-*') { continue }
+      if (Test-Path (Join-Path $env:windir "System32\$d")) { continue }
+      $missing += "$($bin.Name) -> $d"
+    }
+  }
+  Write-Log ("prerequisite VC++ runtime DLLs used: {0}" -f (($runtime.Keys | Sort-Object) -join ', '))
+  if ($missing) { throw ("DLLs neither shipped nor part of Windows: {0}" -f ($missing -join '; ')) }
+}
+
 try {
   Write-Log "repository: $RepoRoot"
   if (-not (Test-Path (Join-Path $WwwDir 'index.html'))) { throw "No built web client at $WwwDir (index.html missing)" }
@@ -150,6 +185,15 @@ try {
   Set-VcpkgCaches $baseline
   $env:VCPKG_DISABLE_METRICS = '1'
 
+  . (Join-Path $RepoRoot '.ci\windows-version.ps1')
+  if (-not $Version) { $Version = Get-KasmWindowsVersion $RepoRoot }
+  if (-not $Commit) { $Commit = $env:CI_COMMIT_SHORT_SHA }
+  if (-not $Commit) {
+    $Commit = (& git -C $RepoRoot rev-parse --short HEAD)
+    if ($LASTEXITCODE -ne 0) { throw "git rev-parse failed; pass -Commit" }
+  }
+  Write-Log "version $Version ($Commit)"
+
   $installDir = Join-Path $BuildDir 'install'
   Invoke-Native 'cmake' @(
     '-S', $RepoRoot, '-B', $BuildDir, '-G', 'Ninja',
@@ -160,16 +204,26 @@ try {
     "-DVCPKG_HOST_TRIPLET=$Triplet",
     "-DVCPKG_OVERLAY_TRIPLETS=$(Join-Path $RepoRoot 'win\triplets')",
     '-DCMAKE_POLICY_VERSION_MINIMUM=3.5',
-    "-DKASMVNC_WWW_DIR=$WwwDir")
-  Invoke-Native 'cmake' @('--build', $BuildDir, '--target', 'kasmvncserver', 'kasmvncpasswd')
+    "-DKASMVNC_WWW_DIR=$WwwDir",
+    "-DKASMVNC_WIN_VERSION=$Version",
+    "-DKASMVNC_WIN_COMMIT=$Commit")
+  Invoke-Native 'cmake' @('--build', $BuildDir, '--target', 'kasmvncserver', 'kasmvncpasswd', 'KasmVNCCredentialProvider')
   if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
   Invoke-Native 'cmake' @('--install', $BuildDir, '--prefix', $installDir)
 
   # Smoke check: loads every DLL the server links against.
-  foreach ($f in 'kasmvncserver.exe', 'kasmvncpasswd.exe', 'kasmvnc_defaults.yaml', 'kasmvnc_windows.yaml', 'www\index.html') {
+  foreach ($f in 'kasmvncserver.exe', 'kasmvncpasswd.exe', 'KasmVNCCredentialProvider.dll',
+                 'kasmvnc-events.man', 'kasmvnc_defaults.yaml', 'kasmvnc_windows.yaml', 'www\index.html',
+                 'policy\KasmVNC.admx', 'licenses\openssl\copyright') {
     if (-not (Test-Path (Join-Path $installDir $f))) { throw "install tree is missing $f" }
   }
+  Test-Dependencies $installDir
   Invoke-Native (Join-Path $installDir 'kasmvncserver.exe') @('-version')
+  foreach ($f in 'kasmvncserver.exe', 'kasmvncpasswd.exe', 'KasmVNCCredentialProvider.dll') {
+    $v = (Get-Item (Join-Path $installDir $f)).VersionInfo
+    $stamped = '{0}.{1}.{2}.{3}' -f $v.FileMajorPart, $v.FileMinorPart, $v.FileBuildPart, $v.FilePrivatePart
+    if ($stamped -ne $Version) { throw "$f has file version $stamped, expected $Version" }
+  }
 
   New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
   $zip = Join-Path $OutDir 'kasmvncserver_windows_x64.zip'

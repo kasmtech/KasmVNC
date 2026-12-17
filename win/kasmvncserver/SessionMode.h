@@ -18,6 +18,10 @@
 namespace kasmwin {
 
   enum class SessionMode {
+    // The Windows default: VirtualDisplay when the Kasm Virtual Display
+    // driver is installed, otherwise Console. Resolved once at startup
+    // (resolveSessionMode); never the mode a server actually runs in.
+    Auto,
     // Share the physical console session: the real monitor and the
     // desktop of whoever is logged in locally.
     Console,
@@ -33,7 +37,9 @@ namespace kasmwin {
   {
     if (!name)
       return false;
-    if (!strcmp(name, "console"))
+    if (!strcmp(name, "auto"))
+      mode = SessionMode::Auto;
+    else if (!strcmp(name, "console"))
       mode = SessionMode::Console;
     else if (!strcmp(name, "virtual_display"))
       mode = SessionMode::VirtualDisplay;
@@ -47,6 +53,7 @@ namespace kasmwin {
   inline const char* sessionModeName(SessionMode mode)
   {
     switch (mode) {
+    case SessionMode::Auto:           return "auto";
     case SessionMode::Console:        return "console";
     case SessionMode::VirtualDisplay: return "virtual_display";
     case SessionMode::MultiSession:   return "multi_session";
@@ -56,7 +63,17 @@ namespace kasmwin {
 
   inline bool sessionModeImplemented(SessionMode mode)
   {
-    return mode == SessionMode::Console || mode == SessionMode::VirtualDisplay;
+    return mode == SessionMode::Auto || mode == SessionMode::Console ||
+           mode == SessionMode::VirtualDisplay;
+  }
+
+  // Auto becomes VirtualDisplay or Console depending on whether the
+  // driver is installed; every other mode stays as configured.
+  inline SessionMode resolveSessionMode(SessionMode mode, bool driverInstalled)
+  {
+    if (mode != SessionMode::Auto)
+      return mode;
+    return driverInstalled ? SessionMode::VirtualDisplay : SessionMode::Console;
   }
 
   // Whether a client may change the display mode (ExtendedDesktopSize /

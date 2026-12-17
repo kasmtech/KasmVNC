@@ -94,6 +94,9 @@
       <supportedOn ref="SUPPORTED_KasmVNC"/>
       <elements>
         <enum id="SessionMode" valueName="SessionMode" required="true">
+          <item displayName="$(string.SessionMode_auto)">
+            <value><string>auto</string></value>
+          </item>
           <item displayName="$(string.SessionMode_console)">
             <value><string>console</string></value>
           </item>

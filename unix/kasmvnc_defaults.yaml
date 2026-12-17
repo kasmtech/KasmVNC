@@ -211,13 +211,15 @@ server:
 # and defaults: kasmvnc_windows.yaml.
 # windows:
 #   # How the Windows server provides the desktop. Command line: -SessionMode.
-#   #   console          Share the physical console session (default). Clients
+#   #   auto             virtual_display if the driver is installed, otherwise
+#   #                    console (default).
+#   #   console          Share the physical console session. Clients
 #   #                    cannot resize it: the server never changes the
 #   #                    monitor's resolution.
 #   #   virtual_display  Kasm Virtual Display driver: one resizable virtual
 #   #                    monitor per client screen.
 #   #   multi_session    Per-user sessions (not implemented yet).
-#   session_mode: console
+#   session_mode: auto
 #   # console: monitor to share, 0 = first. Command line: -Output.
 #   output: 0
 #   virtual_display:
@@ -228,9 +230,11 @@ server:
 #     # Monitors are removed if the server stops. -VirtualDisplayWatchdog.
 #     watchdog_ms: 5000
 #   sso:
-#     # Single sign-on into the console after a web login: none or password.
-#     # -SsoMode. password needs identity_source os and require_ssl.
-#     mode: none
+#     # Single sign-on into the console after a web login: auto (default),
+#     # none or password. -SsoMode. password needs identity_source os and
+#     # require_ssl; auto is password when those hold and the credential
+#     # provider is registered, otherwise none.
+#     mode: auto
 
 command_line:
   prompt: true
