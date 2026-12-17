@@ -51,12 +51,33 @@ class PipelinePolicy(unittest.TestCase):
         self.assertTrue((ROOT / '.ci/windows-build.ps1').is_file())
         # S3 credentials are only used on the project's own Linux runners.
         self.assertEqual(upload['tags'], ['oci-fixed-amd'])
-        self.assertEqual(upload['needs'], [{'job': 'windows_x64_build', 'artifacts': True}])
+        # The MSI is optional so a failed MSI build never blocks the zip upload.
+        self.assertEqual(upload['needs'], [
+            {'job': 'windows_x64_build', 'artifacts': True},
+            {'job': 'windows_x64_msi', 'artifacts': True, 'optional': True},
+        ])
         self.assertEqual(upload['script'], ['upload_windows_package'])
         stages = ci['stages']
         self.assertLess(stages.index(upload['stage']), stages.index('upload_build_preview'))
         # The index page lists the Windows package only if its paths are artifacts.
         self.assertIn('output/uploaded_s3_paths/', upload['artifacts']['paths'])
+
+    def test_windows_msi_builds_and_tests_on_hosted_windows(self):
+        ci = yaml.safe_load((ROOT / '.ci/build-pipeline.yml').read_text())
+        msi, test = ci['windows_x64_msi'], ci['windows_x64_msi_test']
+        for job in (msi, test):
+            self.assertEqual(job['tags'], ['saas-windows-medium-amd64'])
+            self.assertEqual(job['services'], [])
+            self.assertTrue(job['allow_failure'])
+        self.assertEqual(msi['needs'], [{'job': 'windows_x64_build', 'artifacts': True}])
+        self.assertEqual(test['needs'], [{'job': 'windows_x64_msi', 'artifacts': True}])
+        self.assertTrue(any('.ci/windows-msi.ps1' in line for line in msi['script']))
+        self.assertTrue(any('.ci/windows-msi-test.ps1' in line for line in test['script']))
+        self.assertTrue((ROOT / '.ci/windows-msi.ps1').is_file())
+        self.assertTrue((ROOT / '.ci/windows-msi-test.ps1').is_file())
+        self.assertEqual(msi['artifacts']['paths'], ['output/windows_x64_msi/'])
+        # The WiX 7 EULA is accepted explicitly here, nowhere implicitly (FOUND-45).
+        self.assertEqual(msi['variables']['WIX_OSMF_EULA'], 'wix7')
 
     def test_windows_dependency_cache_survives_timeouts_and_is_pruned(self):
         ci = yaml.safe_load((ROOT / '.ci/build-pipeline.yml').read_text())
