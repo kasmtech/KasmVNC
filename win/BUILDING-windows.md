@@ -108,10 +108,11 @@ non-blocking while the hosted Windows runners are in beta.
 `windows_x64_msi` builds the unsigned MSI from that zip with
 `.ci/windows-msi.ps1`, and `windows_x64_msi_test` installs, checks and
 uninstalls it on a fresh hosted VM (`.ci/windows-msi-test.ps1`); the upload
-job then publishes the MSI too. Both run only when the CI/CD variable
-`WIX_OSMF_EULA` is `wix7`, which waits for Kasm's decision on the WiX
-licence ([docs/msi-installer.md](docs/msi-installer.md), section 7.1).
-Locally, after `cmake --install`:
+job then publishes the MSI too. WiX 7 needs its OSMF EULA accepted:
+`windows_x64_msi` sets `WIX_OSMF_EULA: "wix7"`, a provisional acceptance
+whose legal review is tracked in FOUND-45 and must be resolved before the
+MSI is published ([docs/msi-installer.md](docs/msi-installer.md), section
+7.1). Locally, after `cmake --install`, with `$env:WIX_OSMF_EULA = 'wix7'`:
 
 ```powershell
 .\.ci\windows-msi.ps1 -InstallDir build-win\install -OutDir build-win\msi -WorkDir build-win\msiwork

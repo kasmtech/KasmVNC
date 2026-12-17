@@ -32,6 +32,7 @@ Made by the product owner on 2026-12-17:
 | Uninstall | Offers removing `%ProgramData%\KasmVNC` (`PURGEDATA=1`; default keeps it). |
 | Version | The MSI version is the KasmVNC version (tag `v1.5.2` → `1.5.2`); branch builds use the next version, same-version upgrades allowed, the pipeline number in the ignored fourth field (section 5.6). |
 | S3 | The zip and the MSI are both uploaded. |
+| WiX licence | WiX 7's OSMF EULA **accepted provisionally** (2026-12-17) so development and CI can continue. The legal review and the fee are tracked in **FOUND-45**, which blocks FOUND-24 and must be resolved before the MSI is published (section 7.1 item 7). |
 | Runner | `kasm-windows2022` set-up (protected runner, enabling it for KasmVNC, WiX and signing tools) is walked through with the user when the signed job is built. |
 
 ## 1. Summary
@@ -639,6 +640,9 @@ Listed only; no conclusions here.
 7. **WiX OSMF EULA** (WiX v6 and later binaries): whether Kasm owes the
    Open Source Maintenance Fee, and may accept the EULA in CI
    (`-acceptEula wix7`) [V that the EULA exists and must be accepted, S2].
+   **Accepted provisionally on 2026-12-17** by the product owner; legal
+   review, fee and the MS-RL notice for WiX code embedded in the MSI are
+   tracked in FOUND-45 (before publishing).
 8. **End-user licence text** shown (or not) by the MSI UI and accepted on
    silent installs.
 
@@ -759,14 +763,14 @@ CI job.
 
 | Piece | State |
 |---|---|
-| `win/installer/Package.wxs` | Written. Builds with WiX 5.0.2 without warnings (local check only, because WiX 7 needs the OSMF EULA, section 7.1). Features Server, VirtualDisplay (only when built with `-d DriverDir=…`; off on Windows Server), SSO, PolicyTemplatesLocal. Properties in section 4.8. EULA dialog skipped until legal provides the text |
+| `win/installer/Package.wxs` | Written. Builds without warnings with the pinned WiX 7.0.1 (EULA accepted provisionally, FOUND-45) and with WiX 5.0.2. WiX 7 needs the acceptance on `wix extension add` as well as `wix build` (error WIX7015 otherwise) [V, 2026-12-17]. Features Server, VirtualDisplay (only when built with `-d DriverDir=…`; off on Windows Server), SSO, PolicyTemplatesLocal. Properties in section 4.8. EULA dialog skipped until legal provides the text |
 | Session mode `auto` (default) | `windows.session_mode: auto` uses `virtual_display` when the driver is in the driver store, else `console`. An explicit `virtual_display` without the driver stops with a clear error instead of retrying |
 | SSO mode `auto` (default) | `windows.sso.mode: auto` turns on password SSO when identity is `os`, TLS is required and the credential provider is registered; otherwise off with a log line. Explicit `password` without the provider logs event 1050 |
 | Identity default | `os`; owners `S-1-5-32-544` (Administrators), users `KasmVNC Users`, no viewers |
 | New verbs | `-ConfigureService`, `-InstallDriver [folder]`, `-UninstallDriver`, `-CreateGroups`, `-RemoveGroups`. `-InstallService` also creates the group |
 | `.ci/windows-msi.ps1` | Builds the MSI from an install tree with the pinned WiX (`win/installer/.config/dotnet-tools.json`, installed with `dotnet tool install --tool-path`), or `-WixExe`. Minimum VC++ runtime read from the exe's linker version. Refuses WiX 7 unless `WIX_OSMF_EULA=wix7` |
 | `.ci/windows-msi-test.ps1` | Install, check, uninstall with `PURGEDATA=1`, for the hosted runner only. Never run yet |
-| CI jobs | `windows_x64_msi`, `windows_x64_msi_test` (both only when `WIX_OSMF_EULA` is `wix7`); `windows_x64_upload` also uploads the MSI when there is one |
+| CI jobs | `windows_x64_msi` (sets `WIX_OSMF_EULA: "wix7"`, FOUND-45), `windows_x64_msi_test`; `windows_x64_upload` also uploads the MSI when there is one |
 | Build checks | `.ci/windows-build.ps1` builds the credential provider, ships vcpkg licences under `licenses\`, and fails when a binary imports a DLL that is neither shipped, the VC++ runtime nor part of Windows |
 
 Not done yet:

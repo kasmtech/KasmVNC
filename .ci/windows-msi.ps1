@@ -174,7 +174,7 @@ try {
   # wix caches extensions in .wix\extensions of the current directory.
   Push-Location $WorkDir
   try {
-    Invoke-Native $wix (@('extension', 'add') + ($extensions | ForEach-Object { "$_/$WixExtensionVersion" }))
+    Invoke-Native $wix (@('extension', 'add') + ($extensions | ForEach-Object { "$_/$WixExtensionVersion" }) + $eula)
     Invoke-Native $wix $wixArgs
   } finally { Pop-Location }
 
