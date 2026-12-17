@@ -264,14 +264,25 @@ upload_windows_package() {
     suffix="${RELEASE_VERSION}_$(echo "$CI_COMMIT_REF_NAME" | sed 's/\//_/g')_${CI_COMMIT_SHA:0:6}"
   fi
 
-  for file in kasmvncserver_windows_x64.zip kasmvncserver_windows_x64.zip.sha256 \
-              kasmvncserver_windows_x64.pdb.zip kasmvncserver_windows_x64.pdb.zip.sha256; do
+  local files=(kasmvncserver_windows_x64.zip kasmvncserver_windows_x64.zip.sha256
+               kasmvncserver_windows_x64.pdb.zip kasmvncserver_windows_x64.pdb.zip.sha256)
+  # The MSI job (windows_x64_msi) is optional: it runs only once the WiX
+  # EULA is accepted (WIX_OSMF_EULA), and may fail without blocking the zip.
+  local msi_dir="output/windows_x64_msi"
+  if [[ -f "$msi_dir/kasmvncserver_windows_x64.msi" && -f "$msi_dir/kasmvncserver_windows_x64.msi.sha256" ]]; then
+    cp "$msi_dir/kasmvncserver_windows_x64.msi" "$msi_dir/kasmvncserver_windows_x64.msi.sha256" "$package_dir/"
+    files+=(kasmvncserver_windows_x64.msi kasmvncserver_windows_x64.msi.sha256)
+  else
+    echo "No Windows MSI in $msi_dir; uploading the zip only"
+  fi
+
+  for file in "${files[@]}"; do
     name="${file/kasmvncserver_windows_x64/kasmvncserver_windows_${suffix}_x64}"
     cp "$package_dir/$file" "$package_dir/$name"
     prepare_package_in_build_dir_s3_path "$package_dir/$name"
     upload_to_s3 "$package_dir/$name" "$package_in_build_dir_s3_path" "$S3_BUCKET" || return 1
     save_package_s3_path_for_index_html "$package_in_build_dir_s3_path"
-    if [[ "$file" == kasmvncserver_windows_x64.zip ]]; then
+    if [[ "$file" == kasmvncserver_windows_x64.zip || "$file" == kasmvncserver_windows_x64.msi ]]; then
       show_file_link_in_ci "$name" "$UPLOADED_FILE_S3_URL"
     fi
   done

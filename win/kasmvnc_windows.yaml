@@ -15,8 +15,26 @@ server:
     # The web client is installed in a www folder next to kasmvncserver.exe.
     httpd_directory: ${KASMVNC_INSTALL_DIR}/www
 
+security:
+  authentication:
+    # Web logins are Windows accounts (LogonUser), checked against the
+    # groups below. Set identity_source: kasmpasswd to use
+    # %ProgramData%\KasmVNC\.kasmpasswd (kasmvncpasswd.exe) instead.
+    identity_source: os
+    os:
+      # Owners: full control and settings. Administrators by default.
+      owners_group: S-1-5-32-544
+      # Users: control the desktop. The local group "KasmVNC Users" is
+      # created by the installer and by kasmvncserver -InstallService
+      # (or -CreateGroups); add the accounts that may connect to it.
+      users_group: KasmVNC Users
+      # Viewers: see the desktop only. Nobody by default.
+      viewers_group: ""
+
 windows:
   # How the desktop is provided (command line: -SessionMode).
+  #   auto             The default: virtual_display if the Kasm Virtual
+  #                    Display driver is installed, otherwise console.
   #   console          Share the physical console session: the real monitor
   #                    and the desktop of whoever is logged in locally.
   #                    Clients cannot resize it; the server never changes the
@@ -31,9 +49,9 @@ windows:
   #                    Settings below under virtual_display.
   #   multi_session    Per-user sessions (not implemented yet).
   # multi_session is accepted by validation but stops the server at startup.
-  # There is no fallback: if virtual_display cannot open the driver, the
-  # server stops with an error.
-  session_mode: console
+  # virtual_display without the driver installed is a configuration error
+  # (the interactive server exits, the service runs no server and logs it).
+  session_mode: auto
 
   # console: which monitor to share, 0 = first (command line: -Output).
   output: 0
@@ -55,6 +73,9 @@ windows:
   sso:
     # Single sign-on into the Windows console after a web login
     # (command line: -SsoMode).
+    #   auto      The default: password when identity_source is os, TLS is
+    #             required and the credential provider is registered
+    #             (installer feature "Single sign-on"); otherwise none.
     #   none      The browser shows the Windows sign-in or lock screen.
     #   password  The password Windows has just accepted for a web login
     #             (security.authentication.identity_source: os) signs the
@@ -62,4 +83,4 @@ windows:
     #             KasmVNC credential provider. Needs require_ssl, and the
     #             provider registered (kasmvncserver -InstallCredentialProvider).
     #             Nothing happens while another account is signed in.
-    mode: none
+    mode: auto

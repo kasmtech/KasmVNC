@@ -105,9 +105,29 @@ like the Linux branch packages:
 `kasmvncserver_windows_<version>_<branch>_<sha>_x64.zip`. Both jobs are
 non-blocking while the hosted Windows runners are in beta.
 
+`windows_x64_msi` builds the unsigned MSI from that zip with
+`.ci/windows-msi.ps1`, and `windows_x64_msi_test` installs, checks and
+uninstalls it on a fresh hosted VM (`.ci/windows-msi-test.ps1`); the upload
+job then publishes the MSI too. Both run only when the CI/CD variable
+`WIX_OSMF_EULA` is `wix7`, which waits for Kasm's decision on the WiX
+licence ([docs/msi-installer.md](docs/msi-installer.md), section 7.1).
+Locally, after `cmake --install`:
+
+```powershell
+.\.ci\windows-msi.ps1 -InstallDir build-win\install -OutDir build-win\msi -WorkDir build-win\msiwork
+```
+
+(`-WixExe <wix.exe> -WixExtensionVersion <version>` uses another WiX build.)
+
 ## Running
 
-1. Create a web login (stored in `%USERPROFILE%\.kasmpasswd`):
+1. Web logins: `kasmvnc_windows.yaml` sets
+   `security.authentication.identity_source: os`, so the browser asks for a
+   Windows account. Local Administrators are owners and members of the
+   local group `KasmVNC Users` are users (`kasmvncserver.exe -CreateGroups`
+   or `-InstallService` creates the group). To use `.kasmpasswd` logins
+   instead, set `identity_source: kasmpasswd` in a `kasmvnc.yaml` and create
+   a login (stored in `%USERPROFILE%\.kasmpasswd`):
 
    ```powershell
    .\kasmvncpasswd.exe -u myuser -w
@@ -143,8 +163,9 @@ selects how the server provides the desktop:
 
 | Value             | Meaning |
 |-------------------|---------|
-| `console`         | Default. Shares the physical console session: the real monitor and the desktop of whoever is logged in locally. |
-| `virtual_display` | The Kasm Virtual Display driver: headless and resizable, one virtual monitor per client screen (browser window), placed where the client arranges them. While the server runs, the virtual monitors are the whole desktop and physical screens are off. The server must run as SYSTEM or an administrator in the console session; the [Windows service](#windows-service) does that. Settings are under `windows.virtual_display` (`size`, `gpu`, `watchdog_ms`). There is no fallback: if the driver cannot be opened, the server stops with an error. Background: [the driver research](docs/virtual-display/README.md). |
+| `auto`            | Default. `virtual_display` when the Kasm Virtual Display driver is installed (the MSI's Virtual Display feature, or `kasmvncserver.exe -InstallDriver`), otherwise `console`. The log says which it chose. |
+| `console`         | Shares the physical console session: the real monitor and the desktop of whoever is logged in locally. |
+| `virtual_display` | The Kasm Virtual Display driver: headless and resizable, one virtual monitor per client screen (browser window), placed where the client arranges them. While the server runs, the virtual monitors are the whole desktop and physical screens are off. The server must run as SYSTEM or an administrator in the console session; the [Windows service](#windows-service) does that. Settings are under `windows.virtual_display` (`size`, `gpu`, `watchdog_ms`). There is no fallback: when the driver is not installed, the server stops at startup with an error that names the fix, and if the driver cannot be opened, it stops with an error. Background: [the driver research](docs/virtual-display/README.md). |
 | `multi_session`   | RDS-style per-user sessions. Not implemented yet. |
 
 `multi_session` passes validation but stops the server at startup with a
@@ -180,6 +201,13 @@ Ctrl+Alt+Del and UAC prompts. It works in both session modes.
 
 ### Install
 
+The MSI (`kasmvncserver_windows_<version>_x64.msi`) does all of the
+following, plus the driver, the SSO credential provider and the firewall
+rule; see [docs/msi-installer.md](docs/msi-installer.md) for its features
+and silent-install properties. Both the MSI and the zip need the
+Microsoft Visual C++ x64 redistributable (14.x, at least the version the
+build used); the MSI refuses to install without it. By hand, from the zip:
+
 The service runs as SYSTEM, so its folder must be writable by SYSTEM and
 Administrators only. Copy `dist-win` to `C:\Program Files\KasmVNC`, then from
 an elevated prompt:
@@ -190,8 +218,10 @@ an elevated prompt:
 
 `-InstallService` refuses a folder that any other account can write to,
 because whoever could replace the exe or one of its DLLs would run code as
-SYSTEM. Install also creates `%ProgramData%\KasmVNC`. Then add a web login,
-write the settings, and start the service:
+SYSTEM. Install also creates `%ProgramData%\KasmVNC` and the local group
+`KasmVNC Users`. Then add accounts to that group (or, with
+`identity_source: kasmpasswd`, add a web login), write the settings, and
+start the service:
 
 ```powershell
 & 'C:\Program Files\KasmVNC\kasmvncpasswd.exe' -u myuser -w "$env:ProgramData\KasmVNC\.kasmpasswd"
@@ -200,6 +230,13 @@ write the settings, and start the service:
 ```powershell
 & 'C:\Program Files\KasmVNC\kasmvncserver.exe' -StartService
 ```
+
+Other verbs, used by the MSI and available from the zip:
+`-ConfigureService` (reapplies the service description, recovery actions,
+privileges and permissions), `-InstallDriver [folder]` /
+`-UninstallDriver` (the Kasm Virtual Display driver, from `driver\` next to
+the exe by default), `-CreateGroups` / `-RemoveGroups` (`KasmVNC Users`,
+removed only when empty).
 
 `-StopService`, `-UninstallService` and `sc.exe` work as usual. Uninstall leaves
 `%ProgramData%\KasmVNC` in place.

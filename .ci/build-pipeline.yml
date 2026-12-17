@@ -331,6 +331,53 @@ windows_x64_build:
   rules:
     - when: on_success
 
+# Windows MSI (win/installer, .ci/windows-msi.ps1), built from the unpacked
+# zip so a packaging failure never costs the zip. Unsigned: signing waits for
+# the protected signing runner (win/docs/msi-installer.md 5). WiX 7 needs its
+# OSMF EULA accepted, which is Kasm's (legal's) call, so the MSI jobs run only
+# once the CI/CD variable WIX_OSMF_EULA is set to "wix7".
+windows_x64_msi:
+  stage: build
+  tags: [saas-windows-medium-amd64]
+  services: []
+  needs:
+    - job: windows_x64_build
+      artifacts: true
+  timeout: 30m
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+  script:
+    - Expand-Archive -Path output/windows_x64/kasmvncserver_windows_x64.zip -DestinationPath build-msi-ci/install
+    - powershell -NoProfile -ExecutionPolicy Bypass -File .ci/windows-msi.ps1 -InstallDir build-msi-ci/install -WorkDir build-msi-ci/work -OutDir output/windows_x64_msi
+  artifacts:
+    expire_in: 14 days
+    paths: [output/windows_x64_msi/]
+  allow_failure: true
+  rules:
+    - if: '$WIX_OSMF_EULA == "wix7"'
+
+# Install, check and uninstall the MSI. Only on the hosted runner: each job
+# gets a new, elevated VM, and the test changes the machine.
+windows_x64_msi_test:
+  stage: run_test
+  tags: [saas-windows-medium-amd64]
+  services: []
+  needs:
+    - job: windows_x64_msi
+      artifacts: true
+  timeout: 30m
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+  script:
+    - powershell -NoProfile -ExecutionPolicy Bypass -File .ci/windows-msi-test.ps1 -Msi output/windows_x64_msi/kasmvncserver_windows_x64.msi -LogDir output/windows_x64_msi_test
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths: [output/windows_x64_msi_test/]
+  allow_failure: true
+  rules:
+    - if: '$WIX_OSMF_EULA == "wix7"'
+
 # Publish from a Linux runner so S3 credentials stay off the hosted Windows VM.
 windows_x64_upload:
   stage: run_test
@@ -340,6 +387,9 @@ windows_x64_upload:
   needs:
     - job: windows_x64_build
       artifacts: true
+    - job: windows_x64_msi
+      artifacts: true
+      optional: true
   variables:
     GIT_SUBMODULE_STRATEGY: none
   before_script:

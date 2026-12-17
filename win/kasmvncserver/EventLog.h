@@ -56,6 +56,7 @@ namespace events {
   void virtualDisplayReady(const std::string& size);                  // 1031
   void virtualDisplayStalled(const std::string& message);            // 1032
   void sasPolicyBlocks(uint32_t policy);                              // 1040
+  void ssoProviderMissing();                                          // 1050
 
   // KasmVNC/Operational
   void workerSessionChanged(uint32_t previous, uint32_t session);     // 2020

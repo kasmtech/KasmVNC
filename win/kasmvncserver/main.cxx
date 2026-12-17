@@ -56,6 +56,7 @@
 #include "Policy.h"
 #include "PolicyRegistry.h"
 #include "Service.h"
+#include "Setup.h"
 #include "SsoBroker.h"
 #include "WinDesktop.h"
 
@@ -109,13 +110,15 @@ static StringParameter desktopName("desktop", "Name of VNC desktop", "");
 static IntParameter outputIndex("Output",
                                 "Index of the monitor to share (0 = first)", 0);
 static StringParameter sessionModeParam("SessionMode",
-                                        "How the desktop is provided: console "
-                                        "(share the physical console session), "
-                                        "virtual_display (Kasm Virtual Display "
-                                        "driver, one monitor per client screen) "
-                                        "or multi_session "
-                                        "(not implemented yet)",
-                                        "console");
+                                        "How the desktop is provided: auto "
+                                        "(virtual_display if the Kasm Virtual "
+                                        "Display driver is installed, otherwise "
+                                        "console), console (share the physical "
+                                        "console session), virtual_display "
+                                        "(Kasm Virtual Display driver, one "
+                                        "monitor per client screen) or "
+                                        "multi_session (not implemented yet)",
+                                        "auto");
 
 extern StringParameter httpDir;
 
@@ -534,11 +537,13 @@ static void usage(const char* prog)
 {
   fprintf(stderr,
           "Usage: %s [-config a.yaml,b.yaml | -noconfig] [-Output N] "
-          "[-SessionMode console|virtual_display] "
+          "[-SessionMode auto|console|virtual_display] "
           "[-<param> <value> ...]\n"
           "       %s -InstallService | -UninstallService | -StartService | "
-          "-StopService\n"
-          "       %s -InstallCredentialProvider | -UninstallCredentialProvider\n\n"
+          "-StopService | -ConfigureService\n"
+          "       %s -InstallCredentialProvider | -UninstallCredentialProvider\n"
+          "       %s -InstallDriver [folder] | -UninstallDriver | "
+          "-CreateGroups | -RemoveGroups\n\n"
           "Without -config, these files are read in order when present:\n"
           "  <install dir>\\kasmvnc_defaults.yaml, kasmvnc_windows.yaml\n"
           "  %%ProgramData%%\\KasmVNC\\kasmvnc.yaml\n"
@@ -546,7 +551,7 @@ static void usage(const char* prog)
           "The service (run from an elevated prompt) shares the console, "
           "including the\nsign-in screen; its settings, certificate and "
           "logins live in\n%%ProgramData%%\\KasmVNC.\n\n"
-          "Parameters:\n", prog, prog, prog);
+          "Parameters:\n", prog, prog, prog, prog);
   Configuration::listParams(79, 14);
 }
 
@@ -626,7 +631,7 @@ static bool loadConfiguration(const std::vector<std::string>& cli,
 
   // The command line bypasses the YAML validation, so check the mode here.
   if (!kasmwin::parseSessionMode(sessionModeParam, sessionMode)) {
-    vlog.error("Invalid value %s for %s: must be console, virtual_display "
+    vlog.error("Invalid value %s for %s: must be auto, console, virtual_display "
                "or multi_session", (const char*)sessionModeParam,
                sessionModeParam.getName());
     outcome.error = std::string("Invalid session mode ") + (const char*)sessionModeParam;
@@ -638,6 +643,22 @@ static bool loadConfiguration(const std::vector<std::string>& cli,
                kasmwin::sessionModeName(sessionMode));
     outcome.error = std::string("Session mode ") + kasmwin::sessionModeName(sessionMode) +
                     " is not implemented yet";
+    return false;
+  }
+  // auto: the virtual display when its driver is in the driver store.
+  // An explicit virtual_display without the driver cannot work, so it is a
+  // configuration error with the fix in the message, not a retry loop.
+  const bool driverInstalled = kasmwin::setup::driverInstalled();
+  const kasmwin::SessionMode configured = sessionMode;
+  sessionMode = kasmwin::resolveSessionMode(sessionMode, driverInstalled);
+  if (configured == kasmwin::SessionMode::Auto)
+    vlog.info("Session mode auto: %s (the Kasm Virtual Display driver is %sinstalled)",
+              kasmwin::sessionModeName(sessionMode), driverInstalled ? "" : "not ");
+  else if (sessionMode == kasmwin::SessionMode::VirtualDisplay && !driverInstalled) {
+    outcome.error = "Session mode virtual_display needs the Kasm Virtual Display driver, which is "
+                    "not installed. Install KasmVNC with the Virtual Display feature (or run "
+                    "kasmvncserver.exe -InstallDriver), or set windows.session_mode to auto or console";
+    vlog.error("%s", outcome.error.c_str());
     return false;
   }
   return true;
@@ -807,6 +828,8 @@ int main(int argc, char** argv)
       return kasmwin::installService();
     if (cli[0] == "-UninstallService")
       return kasmwin::uninstallService();
+    if (cli[0] == "-ConfigureService")
+      return kasmwin::configureService();
     if (cli[0] == "-StartService")
       return kasmwin::startService();
     if (cli[0] == "-StopService")
@@ -815,6 +838,20 @@ int main(int argc, char** argv)
       return kasmwin::sso::installProvider();
     if (cli[0] == "-UninstallCredentialProvider")
       return kasmwin::sso::uninstallProvider();
+    if (cli[0] == "-InstallDriver")
+      return kasmwin::setup::installDriver(std::wstring());
+    if (cli[0] == "-UninstallDriver")
+      return kasmwin::setup::uninstallDriver();
+    if (cli[0] == "-CreateGroups")
+      return kasmwin::setup::createGroups();
+    if (cli[0] == "-RemoveGroups")
+      return kasmwin::setup::removeGroups();
+  }
+  if (cli.size() == 2 && cli[0] == "-InstallDriver") {
+    std::wstring folder(cli[1].size(), L'\0');
+    folder.resize(MultiByteToWideChar(CP_ACP, 0, cli[1].c_str(), (int)cli[1].size(), &folder[0],
+                                      (int)folder.size()));
+    return kasmwin::setup::installDriver(folder);
   }
 
   // The service and its worker take no other arguments: their

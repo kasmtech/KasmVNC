@@ -135,6 +135,30 @@ function Set-VcpkgCaches([string]$baseline) {
   }
 }
 
+# Every DLL an installed binary imports must be in the install tree, be part
+# of Windows, or be the Visual C++ runtime, which is a documented
+# prerequisite (win/docs/msi-installer.md, section 4.4). A DLL missing from
+# all three is what made clean machines fail with 0xC0000135.
+$VcRuntimeDlls = @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_atomic_wait.dll')
+function Test-Dependencies([string]$Dir) {
+  $shipped = @{}
+  Get-ChildItem -Path $Dir -Recurse -Include '*.exe', '*.dll' -File | ForEach-Object { $shipped[$_.Name.ToLowerInvariant()] = $true }
+  $missing = @(); $runtime = @{}
+  foreach ($bin in Get-ChildItem -Path $Dir -Recurse -Include '*.exe', '*.dll' -File) {
+    $deps = & dumpbin /nologo /dependents $bin.FullName | Where-Object { $_ -match '^\s+(\S+\.dll)\s*$' } | ForEach-Object { $Matches[1].ToLowerInvariant() }
+    if ($LASTEXITCODE -ne 0) { throw "dumpbin failed on $($bin.Name)" }
+    foreach ($d in $deps) {
+      if ($shipped.ContainsKey($d)) { continue }
+      if ($VcRuntimeDlls -contains $d) { $runtime[$d] = $true; continue }
+      if ($d -like 'api-ms-win-*' -or $d -like 'ext-ms-*') { continue }
+      if (Test-Path (Join-Path $env:windir "System32\$d")) { continue }
+      $missing += "$($bin.Name) -> $d"
+    }
+  }
+  Write-Log ("prerequisite VC++ runtime DLLs used: {0}" -f (($runtime.Keys | Sort-Object) -join ', '))
+  if ($missing) { throw ("DLLs neither shipped nor part of Windows: {0}" -f ($missing -join '; ')) }
+}
+
 try {
   Write-Log "repository: $RepoRoot"
   if (-not (Test-Path (Join-Path $WwwDir 'index.html'))) { throw "No built web client at $WwwDir (index.html missing)" }
@@ -161,14 +185,17 @@ try {
     "-DVCPKG_OVERLAY_TRIPLETS=$(Join-Path $RepoRoot 'win\triplets')",
     '-DCMAKE_POLICY_VERSION_MINIMUM=3.5',
     "-DKASMVNC_WWW_DIR=$WwwDir")
-  Invoke-Native 'cmake' @('--build', $BuildDir, '--target', 'kasmvncserver', 'kasmvncpasswd')
+  Invoke-Native 'cmake' @('--build', $BuildDir, '--target', 'kasmvncserver', 'kasmvncpasswd', 'KasmVNCCredentialProvider')
   if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
   Invoke-Native 'cmake' @('--install', $BuildDir, '--prefix', $installDir)
 
   # Smoke check: loads every DLL the server links against.
-  foreach ($f in 'kasmvncserver.exe', 'kasmvncpasswd.exe', 'kasmvnc_defaults.yaml', 'kasmvnc_windows.yaml', 'www\index.html') {
+  foreach ($f in 'kasmvncserver.exe', 'kasmvncpasswd.exe', 'KasmVNCCredentialProvider.dll',
+                 'kasmvnc-events.man', 'kasmvnc_defaults.yaml', 'kasmvnc_windows.yaml', 'www\index.html',
+                 'policy\KasmVNC.admx', 'licenses\openssl\copyright') {
     if (-not (Test-Path (Join-Path $installDir $f))) { throw "install tree is missing $f" }
   }
+  Test-Dependencies $installDir
   Invoke-Native (Join-Path $installDir 'kasmvncserver.exe') @('-version')
 
   New-Item -ItemType Directory -Force -Path $OutDir | Out-Null

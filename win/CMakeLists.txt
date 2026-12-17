@@ -45,6 +45,7 @@ add_executable(kasmvncserver
   kasmvncserver/InputDesktop.cxx
   kasmvncserver/Service.cxx
   kasmvncserver/SsoBroker.cxx
+  kasmvncserver/Setup.cxx
   # kasmvnc.yaml handling shared with the native Linux launcher
   ${CMAKE_SOURCE_DIR}/unix/vncserver-native/config.cxx)
 
@@ -56,7 +57,7 @@ target_link_libraries(kasmvncserver
   PNG::PNG
   OpenSSL::SSL OpenSSL::Crypto
   d3d11 dxgi user32 gdi32 advapi32 shcore psapi ws2_32 iphlpapi dbghelp
-  cfgmgr32 swdevice userenv wtsapi32 crypt32)
+  cfgmgr32 swdevice userenv wtsapi32 crypt32 setupapi newdev netapi32)
 
 # Credential provider for single sign-on into the console (SsoMode).
 add_subdirectory(credprov)
@@ -77,6 +78,20 @@ install(FILES
   ${CMAKE_SOURCE_DIR}/win/kasmvnc_windows.yaml
   ${KASM_EVENTS_MAN}
   DESTINATION .)
+
+# Licences of the vcpkg dependencies whose DLLs ship next to the programs,
+# one folder per port (licenses\<port>\copyright). vcpkg's own helper
+# ports build nothing that ships.
+if(DEFINED VCPKG_INSTALLED_DIR AND DEFINED VCPKG_TARGET_TRIPLET)
+  set(KASM_VCPKG_SHARE ${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share)
+  file(GLOB KASM_LICENSES RELATIVE ${KASM_VCPKG_SHARE} ${KASM_VCPKG_SHARE}/*/copyright)
+  foreach(license ${KASM_LICENSES})
+    get_filename_component(port ${license} DIRECTORY)
+    if(NOT port MATCHES "^vcpkg-")
+      install(FILES ${KASM_VCPKG_SHARE}/${license} DESTINATION licenses/${port})
+    endif()
+  endforeach()
+endif()
 
 # Group Policy templates: copy to PolicyDefinitions (or the central store),
 # or import into Intune. See win/docs/group-policy.md.

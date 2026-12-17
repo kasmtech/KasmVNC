@@ -1287,8 +1287,12 @@ was created, because Windows allows only one per 24 hours.
 only. `unlock`, `other_user_signed_in`, `on_disconnect` and
 `managed_account` are not built yet; the values below are fixed behaviour.
 
-- **Configuration.** `windows.sso.mode` is `none` (default) or `password`
-  (`-SsoMode`). The disabled value is `none`, not `off`: YAML 1.1 reads `off`
+- **Configuration.** `windows.sso.mode` is `auto`, `none` or `password`
+  (`-SsoMode`). `auto` (the default in `kasmvnc_windows.yaml` since
+  2026-12-17, see [msi-installer.md](msi-installer.md)) means `password`
+  when identity is `os`, TLS is required and the credential provider is
+  registered, and `none` otherwise, with a log line saying why. An explicit
+  `password` without the registered provider logs event 1050. The disabled value is `none`, not `off`: YAML 1.1 reads `off`
   as a boolean. `password` requires `identity_source: os` and
   `network.ssl.require_ssl: true`; otherwise the worker stops with event 1002.
   The key is Windows-only (`windowsOnlyOptions()`); Group Policy is

@@ -250,9 +250,9 @@ the WiX element names are checked against the WiX docs in section 9]:
 | Refuses an install folder writable by non-admins | `PermissionEx` (SDDL) on `INSTALLFOLDER`: protected, SY + BA full, Users read/execute. An admin who passes `INSTALLFOLDER=` somewhere odd still gets a locked folder |
 | `CreateService`, own process, auto start, LocalSystem | `ServiceInstall` |
 | Description | `ServiceInstall/@Description` |
-| Failure actions 5 s, 10 s, 30 s, reset 1 day, flag on non-crash failures | `util:ServiceConfig` (or `ServiceConfigFailureActions`) |
-| Required privileges (SeTcb, SeAssignPrimaryToken, …) | `ServiceConfig` with `RequiredPrivilege` children (MsiServiceConfig table) |
-| Service DACL (`serviceSddl`) | `PermissionEx` with the same SDDL on the `ServiceInstall` |
+| Failure actions 5 s, 10 s, 30 s, reset 1 day, flag on non-crash failures | **Implemented as a custom action** `kasmvncserver.exe -ConfigureService` (see below) |
+| Required privileges (SeTcb, SeAssignPrimaryToken, …) | **Custom action** `-ConfigureService` |
+| Service DACL (`serviceSddl`) | **Custom action** `-ConfigureService` |
 | `%ProgramData%\KasmVNC` + `logs\` with `dataDirSddl` | `CreateFolder` + `PermissionEx` with the same SDDL (the service re-applies it at every start anyway [V]) |
 | `wevtutil im` with `/rf` `/mf` pointing at the exe | WiX Util `EventManifest` element under the manifest's `File`, with `MessageFile` and `ResourceFile` set to the exe [V that the element and attributes exist, S4; that it reproduces `wevtutil im /rf /mf` exactly is U until prototyped] |
 | Credential provider CLSID + `Credential Providers\{CLSID}` keys (the layout of Microsoft's sample `register.reg` [V, S13]) | `RegistryValue` rows in the SSO feature. Standard sequencing removes registry values before files at uninstall [I, standard InstallExecuteSequence order], which is the order `authentication-and-sso.md §8` asks for |
@@ -265,6 +265,17 @@ every path right. The cost is two descriptions of the same configuration.
 To keep them equal, the MSI test job (section 5.4) compares `sc qc`,
 `sc qprivs`, `sc qfailure` and `sc sdshow` after an MSI install with the
 values `-InstallService` sets, and the verbs stay for zip installs.
+
+**Changed during implementation:** WiX warns (WIX1149) that the
+MsiServiceConfig and MsiServiceConfigFailureActions tables, which
+`ServiceConfig` and `util:ServiceConfig` write, are unreliable [V, the
+warning text of WiX 5.0.2]. So `ServiceInstall` creates the service, and a
+deferred custom action (`WixQuietExec`, LocalSystem, after `InstallServices`)
+runs `kasmvncserver.exe -ConfigureService`. That verb applies the
+description, failure actions, required privileges and service DACL through
+the same code `-InstallService` uses (`configureServiceObject` in
+`Service.cxx`) and locks `%ProgramData%\KasmVNC`. One code path for both
+install methods also removes the "two descriptions" cost above.
 
 **Existing zip installs.** A machine where someone ran `-InstallService`
 from the zip already has a `KasmVNC` service that the MSI does not own;
@@ -349,9 +360,18 @@ minimum Windows versions to check during implementation, U].
 
 Sequencing: deferred, `Impersonate="no"`, after `InstallFiles` and before
 `StartServices`; a rollback action that runs `-UninstallDriver`; uninstall
-runs after `StopServices` and before `RemoveFiles`. A 3010 (reboot needed)
-result sets the MSI's reboot flag instead of failing; silent deployments use
-`REBOOT=ReallySuppress` as usual.
+runs after `StopServices` and before `RemoveFiles`.
+
+**As implemented:** the verbs store nothing. `-UninstallDriver` finds the
+driver's `oem*.inf` names through SetupAPI (`SetupDiBuildDriverInfoList`
+with `SPDIT_COMPATDRIVER` for the `KasmVirtualDisplay` hardware ID),
+removes the `SWD\KasmVirtualDisplay\KVD0` device with `DiUninstallDevice`,
+then calls `SetupUninstallOEMInf(…, SUOI_FORCEDELETE)` for each one. The
+same search tells the server whether the driver is installed (session mode
+`auto`). Both verbs return 0 on success and print when Windows asks for a
+restart: `WixQuietExec` treats any non-zero code as a failure, so a 3010
+cannot reach the MSI's reboot flag that way [I, from how `WixQuietExec` reports exit codes; check in the MSI log on the first test install].
+Setting `REBOOT` from the result is left as an open question (section 8).
 
 Upgrading the driver: `-InstallDriver` with a newer `DriverVer` replaces it
 in the store; the old `oemNN.inf` is removed afterwards. The service
@@ -364,8 +384,11 @@ TCP and UDP (the WebSocket port and the WebRTC/UDP port are both set in
 YAML or Group Policy and default to `auto` [V, `kasmvnc_defaults.yaml`]; a
 port rule would go stale when an admin changes them). WiX Firewall extension.
 Profiles Domain and Private by default, not Public (deny by default);
-`FIREWALL=0` skips the rule, `FIREWALL_PROFILES=domain,private,public`
-changes it. Removed at uninstall.
+`FIREWALL=0` skips the rule, `FIREWALL_PUBLIC=1` adds a rule for the Public
+profile. (The design had `FIREWALL_PROFILES=domain,private,public`; WiX
+firewall profiles are fixed per rule, so the implementation uses one rule
+for Domain and Private and a second, optional one for Public.) Removed at
+uninstall.
 
 ### 4.7 Certificate, logins, configuration and uninstall
 
@@ -378,8 +401,12 @@ changes it. Removed at uninstall.
 - **Web logins:** no property. MSI properties end up in verbose logs and in
   `.mst` transforms on file shares; Group Policy objects are readable by all
   domain users ([group-policy.md](group-policy.md) already forbids secrets
-  in policies). A fresh install therefore accepts nobody until an admin
-  runs `kasmvncpasswd` or configures `jwt`/`os` identity.
+  in policies). Since the decisions of 2026-12-17 the shipped
+  `kasmvnc_windows.yaml` uses **OS identity**: local Administrators are
+  owners, members of the local group **KasmVNC Users** are users, and there
+  are no viewers. A fresh install therefore accepts Windows accounts in
+  those groups and nobody else; `.kasmpasswd` logins work only after an
+  admin switches `identity_source` back.
 - **Configuration:** Group Policy is the enterprise path. For scripted
   installs, `CONFIGFILE=<path>` copies a `kasmvnc.yaml` to
   `%ProgramData%\KasmVNC\kasmvnc.yaml` only if none exists (never overwrites
@@ -388,9 +415,10 @@ changes it. Removed at uninstall.
   provider keys, driver, firewall rule and the install folder.
   `%ProgramData%\KasmVNC` (config, logins, certificate, logs, dumps) stays,
   as `-UninstallService` does today [V]. `PURGEDATA=1` removes it
-  (decided, section 0), with a checkbox in the MSI's own maintenance UI.
-  An uninstall from Settings > Apps runs without that UI, so it keeps the
-  data unless the property is passed [I].
+  (decided, section 0). **Not yet implemented:** the checkbox in the
+  maintenance UI; today it is the property only
+  (`msiexec /x … PURGEDATA=1`). An uninstall from Settings > Apps runs
+  without that UI, so it keeps the data unless the property is passed [I].
 - **Credential provider in use:** LogonUI may hold the DLL; Windows Installer
   then replaces or deletes it at the next reboot (the files-in-use path),
   after the registry keys are already gone, so nothing tries to load it [I].
@@ -398,7 +426,7 @@ changes it. Removed at uninstall.
 ### 4.8 Silent install and enterprise deployment
 
 ```powershell
-msiexec /i kasmvncserver_windows_<version>_x64.msi /qn /l*v kasmvnc-install.log ADDLOCAL=Server,VirtualDisplay FIREWALL_PROFILES=domain,private
+msiexec /i kasmvncserver_windows_<version>_x64.msi /qn /l*v kasmvnc-install.log INSTALL_SSO=0
 ```
 
 | Property | Default | Meaning |
@@ -408,7 +436,8 @@ msiexec /i kasmvncserver_windows_<version>_x64.msi /qn /l*v kasmvnc-install.log 
 | `INSTALL_SSO` | `1` | Feature SSO (credential provider) |
 | `ADDLOCAL` | | Alternative to the two above: `Server`, `VirtualDisplay`, `SSO`, `PolicyTemplatesLocal` |
 | `START_SERVICE` | `1` | Start the service at the end of install |
-| `FIREWALL` / `FIREWALL_PROFILES` | `1` / `domain,private` | Section 4.6 |
+| `FIREWALL` | `1` | Program rule for Domain and Private (section 4.6) |
+| `FIREWALL_PUBLIC` | `0` | Also allow the Public profile |
 | `CONFIGFILE` | empty | Section 4.7 |
 | `PURGEDATA` | `0` | At uninstall: also remove `%ProgramData%\KasmVNC` |
 
@@ -637,9 +666,9 @@ put to the user:
 
 - Whether WiX Util's `EventManifest` element registers exactly what
   `wevtutil im /rf /mf` does in `events::installManifest` [U].
-- How `-InstallDriver` learns the `oemNN.inf` name, and the minimum Windows
+- (Settled: no stored name, section 4.5.) The minimum Windows
   versions of `DiUninstallDriver` / `SetupUninstallOEMInf` [U].
-- The WiX Firewall extension's NuGet package name [U; the schema is
+- The WiX Firewall extension package is `WixToolset.Firewall.wixext` [V, it built; the schema is
   documented, S4].
 - Whether hosted Windows runners have a console session for the worker
   (section 5.4) [U].
@@ -712,3 +741,33 @@ External sources:
   https://github.com/microsoft/Windows-classic-samples/blob/main/Samples/CredentialProvider/cpp/register.reg
 
 Pages were read on 2026-12-17; dates are the pages' own update dates.
+
+
+## 10. Implementation status (2026-12-17)
+
+Branch `claude/win-msi-c92610`. Nothing below has been installed anywhere
+yet; the first install test needs the user's go-ahead (test laptop) or the
+CI job.
+
+| Piece | State |
+|---|---|
+| `win/installer/Package.wxs` | Written. Builds with WiX 5.0.2 without warnings (local check only, because WiX 7 needs the OSMF EULA, section 7.1). Features Server, VirtualDisplay (only when built with `-d DriverDir=…`; off on Windows Server), SSO, PolicyTemplatesLocal. Properties in section 4.8. EULA dialog skipped until legal provides the text |
+| Session mode `auto` (default) | `windows.session_mode: auto` uses `virtual_display` when the driver is in the driver store, else `console`. An explicit `virtual_display` without the driver stops with a clear error instead of retrying |
+| SSO mode `auto` (default) | `windows.sso.mode: auto` turns on password SSO when identity is `os`, TLS is required and the credential provider is registered; otherwise off with a log line. Explicit `password` without the provider logs event 1050 |
+| Identity default | `os`; owners `S-1-5-32-544` (Administrators), users `KasmVNC Users`, no viewers |
+| New verbs | `-ConfigureService`, `-InstallDriver [folder]`, `-UninstallDriver`, `-CreateGroups`, `-RemoveGroups`. `-InstallService` also creates the group |
+| `.ci/windows-msi.ps1` | Builds the MSI from an install tree with the pinned WiX (`win/installer/.config/dotnet-tools.json`, installed with `dotnet tool install --tool-path`), or `-WixExe`. Minimum VC++ runtime read from the exe's linker version. Refuses WiX 7 unless `WIX_OSMF_EULA=wix7` |
+| `.ci/windows-msi-test.ps1` | Install, check, uninstall with `PURGEDATA=1`, for the hosted runner only. Never run yet |
+| CI jobs | `windows_x64_msi`, `windows_x64_msi_test` (both only when `WIX_OSMF_EULA` is `wix7`); `windows_x64_upload` also uploads the MSI when there is one |
+| Build checks | `.ci/windows-build.ps1` builds the credential provider, ships vcpkg licences under `licenses\`, and fails when a binary imports a DLL that is neither shipped, the VC++ runtime nor part of Windows |
+
+Not done yet:
+
+- The driver: a pipeline in the driver project that builds, signs and
+  publishes to the GitLab package registry, a pin file here, and the
+  `kvd_ioctl.h` check (section 3). Needs the runner walkthrough.
+- Signing (section 5.3) and the protected Windows runner (section 5.2),
+  then the EV-signed MSI test on a Secure Boot machine (decision 2).
+- The PURGEDATA checkbox in the maintenance UI; the EULA dialog.
+- Turning a restart request from the driver verbs into the MSI's reboot
+  flag (section 4.5).

@@ -3323,7 +3323,7 @@ sub  DefineConfigSettings {
         configKey => KasmVNC::ConfigKey->new({
           name => "windows.session_mode",
           validator => KasmVNC::EnumValidator->new({
-            allowedValues => [qw(console virtual_display multi_session)]
+            allowedValues => [qw(auto console virtual_display multi_session)]
           })
         })
     }),
@@ -3331,7 +3331,7 @@ sub  DefineConfigSettings {
         configKey => KasmVNC::ConfigKey->new({
           name => "windows.sso.mode",
           validator => KasmVNC::EnumValidator->new({
-            allowedValues => [qw(none password)]
+            allowedValues => [qw(auto none password)]
           })
         })
     }),

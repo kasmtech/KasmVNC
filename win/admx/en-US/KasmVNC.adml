@@ -59,12 +59,14 @@ If you disable or do not configure this policy, kasmvnc.yaml decides; by default
       <string id="SessionMode">Session mode</string>
       <string id="SessionMode_Help">Sets how KasmVNC provides the desktop.
 
+Automatic: virtual display if the Kasm Virtual Display driver is installed, otherwise console.
 Console: share the physical console session, the real monitor and whoever is signed in locally. Browsers cannot resize it.
 Virtual display: use the Kasm Virtual Display driver (headless, resizable, one virtual monitor per browser screen). Physical screens are off while it runs. The driver must be installed.
 
 kasmvnc.yaml key: windows.session_mode
 
-If you disable or do not configure this policy, kasmvnc.yaml decides (default: console). Changes apply within seconds; switching modes disconnects connected browsers.</string>
+If you disable or do not configure this policy, kasmvnc.yaml decides (default: automatic). Changes apply within seconds; switching modes disconnects connected browsers.</string>
+      <string id="SessionMode_auto">Automatic (virtual display if the driver is installed)</string>
       <string id="SessionMode_console">Console (share the physical console)</string>
       <string id="SessionMode_virtual">Virtual display (Kasm Virtual Display driver)</string>
 

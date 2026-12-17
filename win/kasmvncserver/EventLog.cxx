@@ -240,6 +240,8 @@ void events::certificateSelfSigned(const std::string& path)
   EventWriteKASMVNC_CERTIFICATE_SELF_SIGNED(field(path.c_str(), 1024).c_str());
 }
 
+void events::ssoProviderMissing() { EventWriteKASMVNC_SSO_PROVIDER_MISSING(); }
+
 void events::virtualDisplayUnavailable(const std::string& message)
 {
   EventWriteKASMVNC_VIRTUAL_DISPLAY_UNAVAILABLE(field(message.c_str()).c_str());

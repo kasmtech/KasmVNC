@@ -27,6 +27,7 @@
 #include "ServicePolicy.h"
 #include "SsoHandoff.h"
 #include "SsoProtocol.h"
+#include "Setup.h"
 #include "VirtualDisplay.h"
 #include "WinDesktop.h"
 
@@ -239,6 +240,58 @@ bool kasmwin::secureDataDir(std::string& error)
 ///////////////////////////////////////////////////////////////////////////
 // Command line verbs
 
+// Everything about the service object beyond CreateService: description,
+// failure actions, required privileges and its DACL. Shared by
+// -InstallService and -ConfigureService (which the MSI runs after its
+// ServiceInstall row), so both install paths configure it identically.
+// Returns false if any step failed (each failure is printed).
+static bool configureServiceObject(SC_HANDLE svc)
+{
+  bool failed = false;
+  auto warn = [](const char* what) {
+    fprintf(stderr, "Warning: %s\n", lastErrorText(what).c_str());
+    return true;
+  };
+  SERVICE_DESCRIPTIONW desc = { const_cast<LPWSTR>(description) };
+  if (!ChangeServiceConfig2W(svc, SERVICE_CONFIG_DESCRIPTION, &desc))
+    failed = warn("Setting the description");
+
+  // Restart after a crash: 5 s, 10 s, then every 30 s; forget after a day.
+  SC_ACTION actions[3] = { { SC_ACTION_RESTART, 5000 }, { SC_ACTION_RESTART, 10000 },
+                           { SC_ACTION_RESTART, 30000 } };
+  SERVICE_FAILURE_ACTIONSW failure = {};
+  failure.dwResetPeriod = 24 * 3600;
+  failure.cActions = 3;
+  failure.lpsaActions = actions;
+  if (!ChangeServiceConfig2W(svc, SERVICE_CONFIG_FAILURE_ACTIONS, &failure))
+    failed = warn("Setting the failure actions");
+  SERVICE_FAILURE_ACTIONS_FLAG flag = { TRUE };
+  if (!ChangeServiceConfig2W(svc, SERVICE_CONFIG_FAILURE_ACTIONS_FLAG, &flag))
+    failed = warn("Setting the failure actions flag");
+
+  // Least privilege: of LocalSystem's privileges the service keeps those
+  // it needs to start the worker in another session (Tcb for the token's
+  // session id, AssignPrimaryToken and IncreaseQuota for
+  // CreateProcessAsUser). The worker gets none of them.
+  static const wchar_t privileges[] =
+    L"SeTcbPrivilege\0SeAssignPrimaryTokenPrivilege\0SeIncreaseQuotaPrivilege\0"
+    L"SeChangeNotifyPrivilege\0SeCreateGlobalPrivilege\0SeImpersonatePrivilege\0";
+  SERVICE_REQUIRED_PRIVILEGES_INFOW required = { const_cast<LPWSTR>(privileges) };
+  if (!ChangeServiceConfig2W(svc, SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO, &required))
+    failed = warn("Limiting the service's privileges");
+
+  PSECURITY_DESCRIPTOR sd = nullptr;
+  if (ConvertStringSecurityDescriptorToSecurityDescriptorW(serviceSddl, SDDL_REVISION_1, &sd, nullptr)) {
+    if (!SetServiceObjectSecurity(svc, DACL_SECURITY_INFORMATION, sd))
+      failed = warn("SetServiceObjectSecurity");
+    LocalFree(sd);
+  } else {
+    failed = warn("Parsing the service security descriptor");
+  }
+
+  return !failed;
+}
+
 int kasmwin::installService()
 {
   const std::wstring exe = exePath();
@@ -255,6 +308,9 @@ int kasmwin::installService()
   }
 
   std::string error;
+  std::string groupError;
+  if (!setup::ensureGroups(groupError))
+    fprintf(stderr, "Warning: cannot create the local group \"KasmVNC Users\": %s\n", groupError.c_str());
   if (!secureDataDir(error)) {
     fprintf(stderr, "Cannot prepare %s: %s\n", narrow(serviceDataDir()).c_str(), error.c_str());
     return 1;
@@ -280,38 +336,7 @@ int kasmwin::installService()
     return 1;
   }
 
-  SERVICE_DESCRIPTIONW desc = { const_cast<LPWSTR>(description) };
-  ChangeServiceConfig2W(svc, SERVICE_CONFIG_DESCRIPTION, &desc);
-
-  // Restart after a crash: 5 s, 10 s, then every 30 s; forget after a day.
-  SC_ACTION actions[3] = { { SC_ACTION_RESTART, 5000 }, { SC_ACTION_RESTART, 10000 },
-                           { SC_ACTION_RESTART, 30000 } };
-  SERVICE_FAILURE_ACTIONSW failure = {};
-  failure.dwResetPeriod = 24 * 3600;
-  failure.cActions = 3;
-  failure.lpsaActions = actions;
-  if (!ChangeServiceConfig2W(svc, SERVICE_CONFIG_FAILURE_ACTIONS, &failure))
-    fprintf(stderr, "Warning: %s\n", lastErrorText("Setting the failure actions").c_str());
-  SERVICE_FAILURE_ACTIONS_FLAG flag = { TRUE };
-  ChangeServiceConfig2W(svc, SERVICE_CONFIG_FAILURE_ACTIONS_FLAG, &flag);
-
-  // Least privilege: of LocalSystem's privileges the service keeps those
-  // it needs to start the worker in another session (Tcb for the token's
-  // session id, AssignPrimaryToken and IncreaseQuota for
-  // CreateProcessAsUser). The worker gets none of them.
-  static const wchar_t privileges[] =
-    L"SeTcbPrivilege\0SeAssignPrimaryTokenPrivilege\0SeIncreaseQuotaPrivilege\0"
-    L"SeChangeNotifyPrivilege\0SeCreateGlobalPrivilege\0SeImpersonatePrivilege\0";
-  SERVICE_REQUIRED_PRIVILEGES_INFOW required = { const_cast<LPWSTR>(privileges) };
-  if (!ChangeServiceConfig2W(svc, SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO, &required))
-    fprintf(stderr, "Warning: %s\n", lastErrorText("Limiting the service's privileges").c_str());
-
-  PSECURITY_DESCRIPTOR sd = nullptr;
-  if (ConvertStringSecurityDescriptorToSecurityDescriptorW(serviceSddl, SDDL_REVISION_1, &sd, nullptr)) {
-    if (!SetServiceObjectSecurity(svc, DACL_SECURITY_INFORMATION, sd))
-      fprintf(stderr, "Warning: %s\n", lastErrorText("SetServiceObjectSecurity").c_str());
-    LocalFree(sd);
-  }
+  configureServiceObject(svc);
 
   // The Event Log provider and its channels (Applications and Services
   // Logs > KasmVNC). The service works without them, so only warn.
@@ -334,6 +359,29 @@ int kasmwin::installService()
     printf("\nCtrl+Alt+Del from the browser needs the SoftwareSASGeneration policy set\n"
            "to 1 (services) or 3. It is not set, so Windows ignores the request.\n"
            "See BUILDING-windows.md, \"Windows service\".\n");
+  return 0;
+}
+
+int kasmwin::configureService()
+{
+  std::string error;
+  if (!secureDataDir(error)) {
+    fprintf(stderr, "Cannot prepare %s: %s\n", narrow(serviceDataDir()).c_str(), error.c_str());
+    return 1;
+  }
+  ScHandle scm(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT));
+  if (!scm) {
+    fprintf(stderr, "%s (run this from an elevated prompt)\n", lastErrorText("OpenSCManager").c_str());
+    return 1;
+  }
+  ScHandle svc(OpenServiceW(scm, serviceName, SERVICE_CHANGE_CONFIG | WRITE_DAC | READ_CONTROL));
+  if (!svc) {
+    fprintf(stderr, "%s\n", lastErrorText("OpenService").c_str());
+    return 1;
+  }
+  if (!configureServiceObject(svc))
+    return 1;
+  printf("Configured the %ls service (failure actions, privileges, permissions).\n", serviceName);
   return 0;
 }
 

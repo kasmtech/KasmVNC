@@ -222,6 +222,8 @@
                  task="VirtualDisplay" template="T_Message" message="$(string.e1032)"/>
           <event value="1040" symbol="KASMVNC_SAS_POLICY_BLOCKS" version="0" channel="Admin" level="win:Warning"
                  task="SecureAttention" template="T_SasPolicy" message="$(string.e1040)"/>
+          <event value="1050" symbol="KASMVNC_SSO_PROVIDER_MISSING" version="0" channel="Admin" level="win:Error"
+                 task="SingleSignOn" message="$(string.e1050)"/>
 
           <!-- KasmVNC/Operational (audit) -->
           <event value="2000" symbol="KASMVNC_CLIENT_CONNECTED" version="0" channel="Operational" level="win:Informational"
@@ -310,6 +312,7 @@
         <string id="e1030" value="The Kasm Virtual Display driver is unavailable: %1"/>
         <string id="e1031" value="The Kasm virtual display is ready: monitor 0 at %1."/>
         <string id="e1032" value="A monitor stopped delivering frames to KasmVNC: %1"/>
+        <string id="e1050" value="Single sign-on (SsoMode password) is configured, but the KasmVNC credential provider is not registered. Web users get the normal Windows sign-in. Install KasmVNC with the Single sign-on feature, or run kasmvncserver.exe -InstallCredentialProvider."/>
         <string id="e1040" value="Ctrl+Alt+Del from the browser is ignored by Windows: the SoftwareSASGeneration policy is %1; it must be 1 (services) or 3."/>
 
         <string id="e2000" value="Client connected.%n%nAddress: %1%nUser: %2"/>
