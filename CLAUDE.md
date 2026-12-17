@@ -483,6 +483,13 @@ required action. Do not assume a regenerated report resets a GitLab dismissal.
 
 ## Windows server (`win/kasmvncserver`)
 
+> **Windows work: also read [`win/CLAUDE.md`](win/CLAUDE.md)** (also linked as
+> `win/AGENTS.md`). It covers the
+> source map, building on Windows, the MSI, the SYSTEM service, SSO, the
+> virtual display driver, how to test, and the open tickets. Load it for any
+> task that touches `win/`, the `.ci/windows-*` scripts and jobs, or shared
+> code the Windows server uses.
+
 KasmVNC also ships a Windows server, `kasmvncserver.exe`. It shares the
 interactive Windows desktop with the same browser client. It is not Xvnc: it
 links the same `common/` libraries (RFB core, encoders, websocket/HTTPS server,
