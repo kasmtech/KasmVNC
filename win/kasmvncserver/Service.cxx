@@ -11,10 +11,12 @@
 #include <aclapi.h>
 #include <sddl.h>
 #include <userenv.h>
+#include <dpapi.h>
 
 #include <stdio.h>
 #include <stdlib.h>
 
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -23,6 +25,8 @@
 #include "EventLog.h"
 #include "PolicyRegistry.h"
 #include "ServicePolicy.h"
+#include "SsoHandoff.h"
+#include "SsoProtocol.h"
 #include "VirtualDisplay.h"
 #include "WinDesktop.h"
 
@@ -411,20 +415,30 @@ int kasmwin::stopService()
   return 0;
 }
 
-bool kasmwin::parseWorkerHandles(const char* stop, const char* sas, WorkerHandles& out)
+bool kasmwin::parseWorkerHandles(const std::vector<std::string>& args, WorkerHandles& out)
 {
-  char* end = nullptr;
-  unsigned long long a = strtoull(stop, &end, 10);
-  if (!*stop || *end)
+  if (args.size() != 2 && args.size() != 4)
     return false;
-  unsigned long long b = strtoull(sas, &end, 10);
-  if (!*sas || *end)
+  HANDLE h[4] = {};
+  for (size_t i = 0; i < args.size(); i++) {
+    char* end = nullptr;
+    const unsigned long long v = strtoull(args[i].c_str(), &end, 10);
+    if (args[i].empty() || *end)
+      return false;
+    h[i] = (HANDLE)(uintptr_t)v;
+  }
+  out.stop = h[0];
+  out.sas = h[1];
+  out.handoffOut = h[2];
+  out.handoffIn = h[3];
+  // The events and pipes must be handles this process inherited.
+  if (WaitForSingleObject(out.stop, 0) == WAIT_FAILED || WaitForSingleObject(out.sas, 0) == WAIT_FAILED)
     return false;
-  out.stop = (HANDLE)(uintptr_t)a;
-  out.sas = (HANDLE)(uintptr_t)b;
-  // Both must be events this process inherited.
-  return WaitForSingleObject(out.stop, 0) != WAIT_FAILED &&
-         WaitForSingleObject(out.sas, 0) != WAIT_FAILED;
+  if (out.handoffOut && GetFileType(out.handoffOut) != FILE_TYPE_PIPE)
+    return false;
+  if (out.handoffIn && GetFileType(out.handoffIn) != FILE_TYPE_PIPE)
+    return false;
+  return true;
 }
 
 ///////////////////////////////////////////////////////////////////////////
@@ -450,6 +464,21 @@ namespace {
     }
   }
 
+  // Set by the control handler when the PC resumes from sleep; the
+  // supervisor then checks the virtual display at once.
+  std::atomic<bool> g_powerResumed{false};
+
+  // Larger than any hand-off message, so the worker's single write never
+  // waits for the service to read.
+  const DWORD kHandoffPipeBuffer = 16384;
+
+  void wipeBytes(std::vector<BYTE>& v)
+  {
+    if (!v.empty())
+      SecureZeroMemory(v.data(), v.size());
+    v.clear();
+  }
+
   class Supervisor {
   public:
     Supervisor(ServiceConfig& c, bool loaded) : config(c), configOk(loaded) {}
@@ -466,10 +495,15 @@ namespace {
     void reapWorker();
     void handleSas();
     void openVirtualDisplay();
+    void checkVirtualDisplay(ULONGLONG now);
     void reloadPolicy();
     bool waitPolicySettled(HANDLE stopEvent);
     HANDLE openWorkerLog();
     void cleanup();
+    // The single sign-on ticket of a switch of user (SsoHandoff.h).
+    void collectHandoff();
+    HANDLE passHandoff();
+    void dropHandoff();
 
     ServiceConfig& config;
     // A configuration (YAML or policy) that does not load runs no worker
@@ -477,31 +511,26 @@ namespace {
     bool configOk;
     bool stopping = false;  // stopWorker() in progress: the exit is expected
     PolicyWatcher policyWatcher;
-    HANDLE job = nullptr;
+    HANDLE workerJob = nullptr;   // the running worker's own job (newWorkerJob)
     HANDLE workerStop = nullptr;
     HANDLE sasEvent = nullptr;
     PROCESS_INFORMATION worker = {};
     DWORD workerSession = 0;
     ULONGLONG workerStarted = 0;
+    HANDLE handoffRead = nullptr;        // read end of the running worker's pipe
+    std::vector<BYTE> pendingHandoff;    // CryptProtectMemory'd message
+    DWORD pendingLength = 0;
+    ULONGLONG pendingAt = 0;
     RetryBackoff restartBackoff{2000, 60000};
 
     std::unique_ptr<VirtualDisplay> vdisplay;
     RetryBackoff displayBackoff{2000, 30000};
+    ULONGLONG nextDisplayCheck = 0;
+    bool noMonitorsSeen = false;  // the last check found no monitors
   };
 
   bool Supervisor::init()
   {
-    // Kill-on-close: if the service process dies, so does its worker.
-    job = CreateJobObjectW(nullptr, nullptr);
-    if (!job) {
-      vlog.error("%s", lastErrorText("CreateJobObject").c_str());
-      return false;
-    }
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
-                                              JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
-    SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
-
     // Inheritable, but only into the worker (PROC_THREAD_ATTRIBUTE_HANDLE_LIST).
     SECURITY_ATTRIBUTES sa = { sizeof(sa), nullptr, TRUE };
     workerStop = CreateEventW(&sa, TRUE, FALSE, nullptr);
@@ -605,14 +634,14 @@ namespace {
   void Supervisor::cleanup()
   {
     stopWorker("service stopping");
+    dropHandoff();
     if (vdisplay) {
       vlog.info("Removing the virtual monitors");
       vdisplay.reset();
     }
-    if (job) CloseHandle(job);
     if (workerStop) CloseHandle(workerStop);
     if (sasEvent) CloseHandle(sasEvent);
-    job = workerStop = sasEvent = nullptr;
+    workerStop = sasEvent = nullptr;
   }
 
   // virtual_display: the service owns the monitors. Monitor 0 exists from
@@ -655,6 +684,42 @@ namespace {
     events::virtualDisplayReady(size);
   }
 
+  // The driver can lose its adapter while the service runs (seen after
+  // sleep and resume: every request then fails with error 1168 and the
+  // screen is gone until the device restarts), or IddCx can drop the
+  // monitors across a power transition while the adapter stays. Drop the
+  // monitors and the worker, which holds its own handle to the driver and
+  // would veto a device restart, then open again: open() restarts the
+  // device if the adapter is gone and adds monitor 0 back. No monitors
+  // counts only when two checks 5 s apart see it: a worker changing the
+  // layout removes monitors before it adds the new ones.
+  void Supervisor::checkVirtualDisplay(ULONGLONG now)
+  {
+    const bool resumed = g_powerResumed.exchange(false);
+    if (!vdisplay || (!resumed && now < nextDisplayCheck))
+      return;
+    nextDisplayCheck = now + 5000;
+    if (vdisplay->healthy(false)) {
+      if (vdisplay->healthy(true)) {
+        noMonitorsSeen = false;
+        return;
+      }
+      if (!noMonitorsSeen) {
+        noMonitorsSeen = true;
+        return;
+      }
+    }
+    noMonitorsSeen = false;
+    const std::string why = vdisplay->lastError();
+    vlog.error("Virtual display: %s; recreating it", why.c_str());
+    events::virtualDisplayUnavailable(why);
+    stopWorker("the virtual display was lost");
+    restartBackoff.succeeded();
+    vdisplay.reset();
+    displayBackoff.succeeded();
+    openVirtualDisplay();
+  }
+
   HANDLE Supervisor::openWorkerLog()
   {
     const std::wstring path = serviceDataDir() + L"\\logs\\kasmvncserver.log";
@@ -674,12 +739,39 @@ namespace {
     return h;
   }
 
+  // Kill-on-close: if the service process dies, so does its worker. Each
+  // worker gets a new job: Windows ties a job to the session of the first
+  // process put in it and refuses (error 5) a process of any other session,
+  // so a job kept for the service's lifetime refused every worker once the
+  // console had moved to another session.
+  static HANDLE newWorkerJob()
+  {
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (!job) {
+      vlog.error("%s", lastErrorText("CreateJobObject").c_str());
+      return nullptr;
+    }
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
+                                              JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+      vlog.error("%s", lastErrorText("SetInformationJobObject").c_str());
+      CloseHandle(job);
+      return nullptr;
+    }
+    return job;
+  }
+
   bool Supervisor::startWorker(DWORD session)
   {
-    HANDLE self = nullptr, restricted = nullptr;
+    HANDLE self = nullptr, restricted = nullptr, job = nullptr;
+    // The single sign-on hand-off (SsoHandoff.h): a pipe this worker may
+    // write for the next one, and the ticket the previous one wrote.
+    HANDLE outRead = nullptr, outWrite = nullptr, inRead = nullptr;
     void* env = nullptr;
     HANDLE log = nullptr;
     LPPROC_THREAD_ATTRIBUTE_LIST attrs = nullptr;
+    BOOL attrsInit = FALSE;   // DeleteProcThreadAttributeList only after a successful Initialize
     bool ok = false;
     std::string why;
     auto fail = [&](const std::string& message) {
@@ -714,13 +806,34 @@ namespace {
       std::vector<HANDLE> inherit = { workerStop, sasEvent };
       if (log)
         inherit.push_back(log);
+      {
+        SECURITY_ATTRIBUTES pipeSa = { sizeof(pipeSa), nullptr, TRUE };
+        if (CreatePipe(&outRead, &outWrite, &pipeSa, kHandoffPipeBuffer)) {
+          SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
+          inherit.push_back(outWrite);
+          inRead = passHandoff();
+          if (inRead)
+            inherit.push_back(inRead);
+        } else {
+          vlog.error("%s", lastErrorText("CreatePipe").c_str());
+          outRead = outWrite = nullptr;
+          dropHandoff();
+        }
+      }
 
+      // The worker joins its job as it is created, so it is never running
+      // outside it. Without a job it still starts: only a crash of the
+      // service would then leave it running.
+      job = newWorkerJob();
+      const DWORD nattrs = job ? 2 : 1;
       SIZE_T size = 0;
-      InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+      InitializeProcThreadAttributeList(nullptr, nattrs, 0, &size);
       attrs = (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0, size);
-      if (!attrs || !InitializeProcThreadAttributeList(attrs, 1, 0, &size) ||
+      if (!attrs || !(attrsInit = InitializeProcThreadAttributeList(attrs, nattrs, 0, &size)) ||
           !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit.data(),
-                                     inherit.size() * sizeof(HANDLE), nullptr, nullptr)) {
+                                     inherit.size() * sizeof(HANDLE), nullptr, nullptr) ||
+          (job && !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job,
+                                             sizeof(job), nullptr, nullptr))) {
         fail(lastErrorText("UpdateProcThreadAttribute"));
         break;
       }
@@ -740,25 +853,55 @@ namespace {
       std::wstring cmd = widen(quoteArgument(narrow(exe))) + L" -ServiceWorker " +
                          std::to_wstring((uintptr_t)workerStop) + L" " +
                          std::to_wstring((uintptr_t)sasEvent);
+      if (outWrite)
+        cmd += L" " + std::to_wstring((uintptr_t)outWrite) + L" " + std::to_wstring((uintptr_t)inRead);
       std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
       cmdBuf.push_back(L'\0');
       const std::wstring dir = serviceDataDir();
 
       ResetEvent(workerStop);
       PROCESS_INFORMATION pi = {};
-      if (!CreateProcessAsUserW(restricted, exe.c_str(), cmdBuf.data(), nullptr, nullptr, TRUE,
-                                CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT |
-                                  EXTENDED_STARTUPINFO_PRESENT,
-                                env, dir.c_str(), &si.StartupInfo, &pi)) {
+      auto create = [&]() {
+        return CreateProcessAsUserW(restricted, exe.c_str(), cmdBuf.data(), nullptr, nullptr, TRUE,
+                                    CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT |
+                                      EXTENDED_STARTUPINFO_PRESENT,
+                                    env, dir.c_str(), &si.StartupInfo, &pi);
+      };
+      bool created = create();
+      if (!created && job && GetLastError() == ERROR_ACCESS_DENIED) {
+        // Should the job still refuse the worker, a worker outside it beats
+        // none: only a crash of the service would then leave it running.
+        vlog.error("%s; starting the worker outside a job",
+                   lastErrorText("CreateProcessAsUser with the job").c_str());
+        CloseHandle(job);
+        job = nullptr;
+        DeleteProcThreadAttributeList(attrs);
+        attrsInit = FALSE;
+        SIZE_T one = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &one);
+        if (one <= size && (attrsInit = InitializeProcThreadAttributeList(attrs, 1, 0, &one)) &&
+            UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit.data(),
+                                      inherit.size() * sizeof(HANDLE), nullptr, nullptr))
+          created = create();
+        else
+          SetLastError(ERROR_ACCESS_DENIED);
+      }
+      if (!created) {
         fail(lastErrorText("CreateProcessAsUser"));
         break;
       }
-      if (!AssignProcessToJobObject(job, pi.hProcess))
-        vlog.error("%s", lastErrorText("AssignProcessToJobObject").c_str());
       ResumeThread(pi.hThread);
       CloseHandle(pi.hThread);
       pi.hThread = nullptr;
 
+      if (handoffRead)
+        CloseHandle(handoffRead);
+      handoffRead = outRead;
+      outRead = nullptr;
+      if (workerJob)
+        CloseHandle(workerJob);   // a reaped worker's job (closed there); defensive
+      workerJob = job;
+      job = nullptr;
       worker = pi;
       workerSession = session;
       workerStarted = GetTickCount64();
@@ -771,9 +914,15 @@ namespace {
       events::workerStartFailed(why);
 
     if (attrs) {
-      DeleteProcThreadAttributeList(attrs);
+      if (attrsInit)
+        DeleteProcThreadAttributeList(attrs);
       HeapFree(GetProcessHeap(), 0, attrs);
     }
+    if (job) CloseHandle(job);   // a failed start: no process in it
+    // The worker has its own copies; a failed start drops them all.
+    if (outRead) CloseHandle(outRead);
+    if (outWrite) CloseHandle(outWrite);
+    if (inRead) CloseHandle(inRead);
     if (log) CloseHandle(log);
     if (env) DestroyEnvironmentBlock(env);
     if (restricted) CloseHandle(restricted);
@@ -797,10 +946,89 @@ namespace {
     stopping = false;
   }
 
+  // After the worker exited: the ticket it wrote when it switched user, kept
+  // encrypted for the worker that starts next.
+  void Supervisor::collectHandoff()
+  {
+    if (!handoffRead)
+      return;
+    DWORD avail = 0;
+    if (PeekNamedPipe(handoffRead, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+      std::vector<BYTE> buf(avail);
+      DWORD n = 0;
+      ssohandoff::Handoff h;
+      const bool ok = avail <= ssohandoff::kMaxMessage && ReadFile(handoffRead, buf.data(), avail, &n, nullptr) &&
+                      n == avail && ssohandoff::decode(buf.data(), n, h);
+      wipeBytes(h.ticket);
+      if (!ok) {
+        vlog.error("Worker %lu handed over a malformed single sign-on ticket; dropped", worker.dwProcessId);
+      } else {
+        dropHandoff();
+        pendingLength = n;
+        buf.resize((n + CRYPTPROTECTMEMORY_BLOCK_SIZE - 1) / CRYPTPROTECTMEMORY_BLOCK_SIZE *
+                   CRYPTPROTECTMEMORY_BLOCK_SIZE, 0);
+        if (CryptProtectMemory(buf.data(), (DWORD)buf.size(), CRYPTPROTECTMEMORY_SAME_PROCESS)) {
+          pendingHandoff.swap(buf);
+          pendingAt = GetTickCount64();
+          vlog.info("Keeping the single sign-on ticket of %s's switch of user for the next worker",
+                    h.user.c_str());
+        } else {
+          vlog.error("%s", lastErrorText("CryptProtectMemory").c_str());
+          pendingLength = 0;
+        }
+      }
+      wipeBytes(buf);
+    }
+    CloseHandle(handoffRead);
+    handoffRead = nullptr;
+  }
+
+  // The read end of a pipe holding the kept ticket, for the worker about to
+  // start; the service forgets the ticket either way.
+  HANDLE Supervisor::passHandoff()
+  {
+    if (pendingHandoff.empty())
+      return nullptr;
+    HANDLE r = nullptr, w = nullptr;
+    if (!ssohandoff::fresh(pendingAt, GetTickCount64(), kasmsso::kTicketLifetimeMs)) {
+      vlog.info("The single sign-on ticket of the switch of user expired before a worker started");
+    } else if (!CryptUnprotectMemory(pendingHandoff.data(), (DWORD)pendingHandoff.size(),
+                                     CRYPTPROTECTMEMORY_SAME_PROCESS)) {
+      vlog.error("%s", lastErrorText("CryptUnprotectMemory").c_str());
+    } else {
+      SECURITY_ATTRIBUTES sa = { sizeof(sa), nullptr, TRUE };
+      if (CreatePipe(&r, &w, &sa, kHandoffPipeBuffer)) {
+        SetHandleInformation(w, HANDLE_FLAG_INHERIT, 0);
+        DWORD n = 0;
+        if (!WriteFile(w, pendingHandoff.data(), pendingLength, &n, nullptr) || n != pendingLength) {
+          vlog.error("%s", lastErrorText("Writing the single sign-on hand-off").c_str());
+          CloseHandle(r);
+          r = nullptr;
+        }
+        CloseHandle(w);   // the worker reads to the end of the pipe
+      } else {
+        vlog.error("%s", lastErrorText("CreatePipe").c_str());
+        r = nullptr;
+      }
+    }
+    dropHandoff();
+    if (r)
+      vlog.info("Passing the single sign-on ticket of the switch of user to the new worker");
+    return r;
+  }
+
+  void Supervisor::dropHandoff()
+  {
+    wipeBytes(pendingHandoff);
+    pendingLength = 0;
+    pendingAt = 0;
+  }
+
   void Supervisor::reapWorker()
   {
     if (!worker.hProcess)
       return;
+    collectHandoff();
     DWORD code = 0;
     GetExitCodeProcess(worker.hProcess, &code);
     const ULONGLONG ran = GetTickCount64() - workerStarted;
@@ -816,10 +1044,18 @@ namespace {
       restartBackoff.succeeded();
     // An exit the service did not ask for, with an error code: a crash
     // (0xC...), a fatal error, or a configuration the worker rejected.
-    if (code != 0 && !stopping)
+    // Not one Windows caused by ending the worker's session.
+    if (endedByWindows(code))
+      vlog.info("Worker %lu was ended by Windows with its session", worker.dwProcessId);
+    else if (code != 0 && !stopping)
       events::workerFailed(worker.dwProcessId, code, ran / 1000, restartBackoff.remaining(now));
     CloseHandle(worker.hProcess);
     worker = PROCESS_INFORMATION();
+    // The worker has exited; closing its job ends anything it left in it.
+    if (workerJob) {
+      CloseHandle(workerJob);
+      workerJob = nullptr;
+    }
   }
 
   void Supervisor::handleSas()
@@ -844,6 +1080,7 @@ namespace {
   {
     for (;;) {
       openVirtualDisplay();
+      checkVirtualDisplay(GetTickCount64());
 
       const DWORD console = WTSGetActiveConsoleSessionId();
       const ULONGLONG now = GetTickCount64();
@@ -909,7 +1146,7 @@ namespace {
     g_status.dwControlsAccepted = state == SERVICE_START_PENDING
                                     ? 0
                                     : SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN |
-                                        SERVICE_ACCEPT_SESSIONCHANGE;
+                                        SERVICE_ACCEPT_SESSIONCHANGE | SERVICE_ACCEPT_POWEREVENT;
     g_status.dwCheckPoint = (state == SERVICE_RUNNING || state == SERVICE_STOPPED) ? 0 : checkPoint++;
     SetServiceStatus(g_statusHandle, &g_status);
   }
@@ -929,6 +1166,13 @@ namespace {
       SetEvent(g_wakeEvent);
       return NO_ERROR;
     }
+    case SERVICE_CONTROL_POWEREVENT:
+      if (type == PBT_APMRESUMEAUTOMATIC) {
+        vlog.info("The system resumed from sleep");
+        g_powerResumed = true;
+        SetEvent(g_wakeEvent);
+      }
+      return NO_ERROR;
     case SERVICE_CONTROL_INTERROGATE:
       return NO_ERROR;
     default:

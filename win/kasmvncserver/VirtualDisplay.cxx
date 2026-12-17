@@ -271,17 +271,33 @@ bool VirtualDisplay::open(unsigned watchdogMs, bool adopt)
   }
 
   KVD_STATUS s;
-  unsigned long long deadline = now() + 10000;
-  for (;;) {
-    if (!status(s))
+  if (!waitReady(s, 10000)) {
+    // The driver can lose its adapter for good, e.g. across sleep and
+    // resume; only a restart of its device brings it back. The worker of
+    // the service (adopt) leaves that to the service, which owns the
+    // device and stops the worker first.
+    if (adopt)
       return false;
-    if (s.adapterReady)
-      break;
-    if (now() > deadline) {
-      error = "the Kasm Virtual Display adapter did not become ready";
-      return false;
+    vlog.error("%s; restarting the driver's device", error.c_str());
+    {
+      std::lock_guard<std::mutex> lock(ioLock);
+      CloseHandle(handle);
+      handle = INVALID_HANDLE_VALUE;
     }
-    Sleep(100);
+    if (!restartDevice())
+      return false;
+    unsigned long long deadline = now() + 10000;
+    while (!openInterface()) {
+      if (now() > deadline) {
+        error = "the Kasm Virtual Display driver did not start again after "
+                "its device restarted";
+        return false;
+      }
+      Sleep(200);
+    }
+    if (!waitReady(s, 10000))
+      return false;
+    vlog.info("The Kasm Virtual Display device restarted and its adapter is ready");
   }
   if (s.driverVersion != KVD_PROTOCOL_VERSION) {
     error = format("the driver speaks protocol %u, this server %u",
@@ -299,6 +315,65 @@ bool VirtualDisplay::open(unsigned watchdogMs, bool adopt)
   pingStop = false;
   pinger = std::thread(&VirtualDisplay::pingLoop, this);
   vlog.info("Kasm Virtual Display driver ready (watchdog %u ms)", watchdog);
+  return true;
+}
+
+bool VirtualDisplay::waitReady(KVD_STATUS& s, unsigned ms)
+{
+  unsigned long long deadline = now() + ms;
+  for (;;) {
+    if (!status(s))
+      return false;
+    if (s.adapterReady)
+      return true;
+    if (now() > deadline) {
+      error = "the Kasm Virtual Display adapter did not become ready";
+      return false;
+    }
+    Sleep(100);
+  }
+}
+
+bool VirtualDisplay::restartDevice()
+{
+  static const wchar_t id[] = L"SWD\\" KVD_SWDEVICE_ENUMERATOR L"\\" KVD_SWDEVICE_INSTANCE;
+  DEVINST dn = 0;
+  CONFIGRET cr = CM_Locate_DevNodeW(&dn, const_cast<wchar_t*>(id), CM_LOCATE_DEVNODE_NORMAL);
+  if (cr != CR_SUCCESS) {
+    error = format("cannot find the Kasm Virtual Display device (CM_Locate_DevNode %lu)", cr);
+    return false;
+  }
+  PNP_VETO_TYPE veto = PNP_VetoTypeUnknown;
+  wchar_t vetoName[MAX_PATH] = L"";
+  cr = CM_Query_And_Remove_SubTreeW(dn, &veto, vetoName, MAX_PATH, CM_REMOVE_NO_RESTART);
+  if (cr != CR_SUCCESS) {
+    char name[MAX_PATH * 3] = "";
+    WideCharToMultiByte(CP_UTF8, 0, vetoName, -1, name, sizeof(name), nullptr, nullptr);
+    error = format("Windows refused to stop the Kasm Virtual Display device "
+                   "(CM_Query_And_Remove_SubTree %lu, veto %d %s)", cr, (int)veto, name);
+    return false;
+  }
+  cr = CM_Setup_DevNode(dn, CM_SETUP_DEVNODE_READY);
+  if (cr != CR_SUCCESS) {
+    error = format("cannot start the Kasm Virtual Display device again (CM_Setup_DevNode %lu)", cr);
+    return false;
+  }
+  return true;
+}
+
+bool VirtualDisplay::healthy(bool expectMonitors)
+{
+  KVD_STATUS s;
+  if (!status(s))
+    return false;
+  if (!s.adapterReady) {
+    error = "the Kasm Virtual Display adapter is no longer ready";
+    return false;
+  }
+  if (expectMonitors && s.monitorCount == 0) {
+    error = "the Kasm Virtual Display driver has no monitors any more";
+    return false;
+  }
   return true;
 }
 
@@ -494,7 +569,13 @@ bool VirtualDisplay::apply(const std::vector<Request>& want, unsigned primary,
   // monitor, then place them all at once.
   if (!waitForTargets(want, s))
     return false;
-  if (!setLayout(want, primary, s))
+  // Windows already shows this layout (a worker adopting the service's
+  // monitors): leave the display configuration alone. Reapplying it
+  // while Windows attaches a session to the console can leave the
+  // adapter without mode commits until a reboot.
+  if (layoutMatches(want, primary, s))
+    vlog.info("The virtual monitors already have this layout");
+  else if (!setLayout(want, primary, s))
     return false;
   return locate(want, primary, s, placed);
 }
@@ -656,6 +737,101 @@ bool VirtualDisplay::setLayout(const std::vector<Request>& want,
                      " (the server must run in the console session)" : "");
     return false;
   }
+}
+
+bool VirtualDisplay::current(std::vector<Request>& have)
+{
+  have.clear();
+  KVD_STATUS s;
+  if (!status(s))
+    return false;
+  std::vector<DISPLAYCONFIG_PATH_INFO> paths;
+  std::vector<DISPLAYCONFIG_MODE_INFO> modes;
+  if (!queryPaths(QDC_ONLY_ACTIVE_PATHS, paths, modes)) {
+    paths.clear();
+    modes.clear();
+  }
+  std::vector<bool> placed;
+  for (unsigned id = 0; id < KVD_MAX_MONITORS; id++) {
+    const KVD_MONITOR_INFO& m = s.monitors[id];
+    if (!m.present)
+      continue;
+    Request r = { id, 0, 0, (int)m.width, (int)m.height };
+    bool found = false;
+    for (const auto& p : paths) {
+      UINT32 mi = p.sourceInfo.modeInfoIdx;
+      if (found || !pathMatches(p, m) || mi >= modes.size() ||
+          modes[mi].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE ||
+          (int)modes[mi].sourceMode.width != r.width ||
+          (int)modes[mi].sourceMode.height != r.height)
+        continue;
+      r.x = modes[mi].sourceMode.position.x;
+      r.y = modes[mi].sourceMode.position.y;
+      found = true;
+    }
+    have.push_back(r);
+    placed.push_back(found);
+  }
+  if (have.empty())
+    return true;
+
+  // Shift the placed monitors so the layout starts at 0,0; put the others
+  // in a row to the right of them.
+  bool any = false;
+  int minX = 0, minY = 0, right = 0;
+  for (size_t i = 0; i < have.size(); i++) {
+    if (!placed[i])
+      continue;
+    minX = any ? std::min(minX, have[i].x) : have[i].x;
+    minY = any ? std::min(minY, have[i].y) : have[i].y;
+    any = true;
+  }
+  for (size_t i = 0; i < have.size(); i++) {
+    if (!placed[i])
+      continue;
+    have[i].x -= minX;
+    have[i].y -= minY;
+    right = std::max(right, have[i].x + have[i].width);
+  }
+  for (size_t i = 0; i < have.size(); i++) {
+    if (placed[i])
+      continue;
+    have[i].x = right;
+    have[i].y = 0;
+    right += have[i].width;
+  }
+  return true;
+}
+
+// True when exactly the wanted monitors are active, each at its size and at
+// its position relative to the primary, and no other display is active.
+bool VirtualDisplay::layoutMatches(const std::vector<Request>& want,
+                                   unsigned primary, const KVD_STATUS& s)
+{
+  POINT origin = {};
+  for (const Request& r : want)
+    if (r.id == primary)
+      origin = { r.x, r.y };
+  std::vector<DISPLAYCONFIG_PATH_INFO> paths;
+  std::vector<DISPLAYCONFIG_MODE_INFO> modes;
+  if (!queryPaths(QDC_ONLY_ACTIVE_PATHS, paths, modes) ||
+      paths.size() != want.size())
+    return false;
+  for (const Request& r : want) {
+    bool ok = false;
+    for (const auto& p : paths) {
+      UINT32 mi = p.sourceInfo.modeInfoIdx;
+      if (ok || !pathMatches(p, s.monitors[r.id]) || mi >= modes.size() ||
+          modes[mi].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+        continue;
+      const auto& sm = modes[mi].sourceMode;
+      ok = (int)sm.width == r.width && (int)sm.height == r.height &&
+           sm.position.x == r.x - origin.x && sm.position.y == r.y - origin.y;
+    }
+    if (!ok)
+      return false;
+  }
+  return true;
 }
 
 // Where each monitor landed and its GDI name. The layout applies

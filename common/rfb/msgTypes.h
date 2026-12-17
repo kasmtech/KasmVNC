@@ -51,6 +51,11 @@ namespace rfb {
   // WebRTC signaling message; its payload types live in rfb/webrtc/webrtcTypes.h.
   constexpr int msgTypeWebRTCSignal = 196;
 
+  // Connection-approval prompt (QueryConnect), see ConnectionQuery.h:
+  // server->client request/close, client->server answer; same number both
+  // ways. Sent only to clients that announced pseudoEncodingConnectionQuery.
+  constexpr int msgTypeConnectionQuery = 197;
+
   constexpr int msgTypeServerFence = 248;
   constexpr int msgTypeUserAddedToSession = 253;
   constexpr int msgTypeUserRemovedFromSession = 254;
@@ -86,6 +91,7 @@ namespace rfb {
   // constexpr int msgTypeSystemStats = 191;
   // constexpr int msgTypeTouchEventsSupported = 192;
   constexpr int msgTypeTouchEvent = 193;
+  // constexpr int msgTypeConnectionQuery = 197;
 
   constexpr int msgTypeClientFence = 248;
 

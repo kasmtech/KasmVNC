@@ -18,7 +18,10 @@
 #include <string.h>
 
 #include <afunix.h>
+#include <aclapi.h>
 #include <sddl.h>
+
+#include <openssl/rand.h>
 
 #include "internalsock_win32.h"
 
@@ -44,6 +47,80 @@ static BOOL CALLBACK init_lock(PINIT_ONCE once, PVOID param, PVOID *ctx)
   return TRUE;
 }
 
+/* Removes the files directly inside dir (sockets: no subdirectories are
+ * made there), then dir. Returns nonzero if dir is gone. */
+static int remove_socket_dir(const char *dir)
+{
+  char pattern[MAX_PATH], path[MAX_PATH];
+  if (snprintf(pattern, sizeof(pattern), "%s\\*", dir) >= (int) sizeof(pattern))
+    return 0;
+  WIN32_FIND_DATAA fd;
+  HANDLE h = FindFirstFileA(pattern, &fd);
+  if (h != INVALID_HANDLE_VALUE) {
+    do {
+      if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        continue;   /* ".", "..", or something we did not make: keep */
+      if (snprintf(path, sizeof(path), "%s\\%s", dir, fd.cFileName) < (int) sizeof(path))
+        DeleteFileA(path);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+  }
+  return RemoveDirectoryA(dir) != 0;
+}
+
+/* Whether the directory's owner is owner (the default owner this process
+ * gives the directories it creates). Nobody else can make a directory
+ * owned by that SID, so only our own leftovers match. */
+static int owned_by(const char *dir, PSID owner)
+{
+  PSID found = NULL;
+  PSECURITY_DESCRIPTOR sd = NULL;
+  if (GetNamedSecurityInfoA(dir, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &found,
+                            NULL, NULL, NULL, &sd) != ERROR_SUCCESS)
+    return 0;
+  const int same = found && EqualSid(found, owner);
+  LocalFree(sd);
+  return same;
+}
+
+/* A worker killed with its session (or by the service) cannot remove its
+ * directory. Removes the kvnc<pid>[-<random>] directories in base that
+ * this account owns and whose process is gone, so they do not pile up in
+ * %TEMP%. Bounded: a start never spends long here. */
+static void remove_stale_dirs(const char *base, PSID owner)
+{
+  char pattern[MAX_PATH], dir[MAX_PATH];
+  if (snprintf(pattern, sizeof(pattern), "%skvnc*", base) >= (int) sizeof(pattern))
+    return;
+  WIN32_FIND_DATAA fd;
+  HANDLE h = FindFirstFileA(pattern, &fd);
+  if (h == INVALID_HANDLE_VALUE)
+    return;
+  int budget = 512;
+  do {
+    if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+      continue;
+    const char *p = fd.cFileName + 4;
+    char *end = NULL;
+    const unsigned long pid = strtoul(p, &end, 10);
+    if (end == p || (*end && *end != '-') || pid == GetCurrentProcessId())
+      continue;
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD) pid);
+    if (proc) {
+      CloseHandle(proc);
+      continue;   /* a running process, maybe another server */
+    }
+    if (GetLastError() != ERROR_INVALID_PARAMETER)
+      continue;   /* running but not ours to open: keep */
+    if (snprintf(dir, sizeof(dir), "%s%s", base, fd.cFileName) >= (int) sizeof(dir))
+      continue;
+    if (owned_by(dir, owner))
+      remove_socket_dir(dir);
+  } while (--budget > 0 && FindNextFileA(h, &fd));
+  FindClose(h);
+}
+
 /* Creates the per-process socket directory with a DACL that only allows the
  * current user (and SYSTEM). Must be called with lock held. */
 static int ensure_dir(void)
@@ -56,19 +133,17 @@ static int ensure_dir(void)
   if (!n || n >= sizeof(tmp))
     return -1;
 
-  snprintf(sock_dir, sizeof(sock_dir), "%skvnc%lu", tmp, (unsigned long) GetCurrentProcessId());
-
-  /* Leave room for "\\s", "\\c<counter>" and the terminator. */
-  if (strlen(sock_dir) + 16 >= UNIX_PATH_MAX) {
+  /* Leave room for "-<8 hex>", "\\s", "\\c<counter>" and the terminator. */
+  char base[MAX_PATH];
+  snprintf(base, sizeof(base), "%s", tmp);
+  if (strlen(base) + 40 >= UNIX_PATH_MAX) {
     /* Very long %TEMP%; fall back to the shorter ProgramData-independent
      * location next to the Windows directory's drive root. */
     char root[4] = "C:\\";
     char windir[MAX_PATH];
     if (GetWindowsDirectoryA(windir, sizeof(windir)))
       root[0] = windir[0];
-    snprintf(sock_dir, sizeof(sock_dir), "%skvnc%lu", root, (unsigned long) GetCurrentProcessId());
-    if (strlen(sock_dir) + 16 >= UNIX_PATH_MAX)
-      return -1;
+    snprintf(base, sizeof(base), "%s", root);
   }
 
   HANDLE token = NULL;
@@ -79,10 +154,13 @@ static int ensure_dir(void)
   PSECURITY_DESCRIPTOR sd = NULL;
   int ret = -1;
 
+  BYTE ownerbuf[256];
   if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
     goto out;
   if (!GetTokenInformation(token, TokenUser, userbuf, sizeof(userbuf), &len))
     goto out;
+  if (GetTokenInformation(token, TokenOwner, ownerbuf, sizeof(ownerbuf), &len))
+    remove_stale_dirs(base, ((TOKEN_OWNER *) ownerbuf)->Owner);
   if (!ConvertSidToStringSidA(((TOKEN_USER *) userbuf)->User.Sid, &sidstr))
     goto out;
 
@@ -96,11 +174,23 @@ static int ensure_dir(void)
   sa.lpSecurityDescriptor = sd;
   sa.bInheritHandle = FALSE;
 
-  if (!CreateDirectoryA(sock_dir, &sa)) {
-    /* A leftover directory from a crashed process with a recycled PID would
-     * have someone else's ACL; refuse rather than reuse it. */
-    goto out;
+  /* A random suffix: a leftover directory of a killed process whose PID
+   * came round again, or one another user made in a shared %TEMP%, is
+   * never reused (it may have someone else's ACL) and never blocks us. */
+  int made = 0;
+  for (int attempt = 0; attempt < 8 && !made; attempt++) {
+    unsigned int r = 0;
+    if (RAND_bytes((unsigned char *) &r, sizeof(r)) != 1)
+      goto out;
+    snprintf(sock_dir, sizeof(sock_dir), "%skvnc%lu-%08x", base,
+             (unsigned long) GetCurrentProcessId(), r);
+    if (CreateDirectoryA(sock_dir, &sa))
+      made = 1;
+    else if (GetLastError() != ERROR_ALREADY_EXISTS)
+      goto out;
   }
+  if (!made)
+    goto out;
 
   snprintf(server_path, sizeof(server_path), "%s\\s", sock_dir);
   dir_ready = 1;
@@ -252,8 +342,8 @@ void kasm_internal_cleanup(void)
 
   EnterCriticalSection(&lock);
   if (dir_ready) {
-    DeleteFileA(server_path);
-    RemoveDirectoryA(sock_dir);
+    /* Client sockets whose connection was never accepted are left too. */
+    remove_socket_dir(sock_dir);
     dir_ready = 0;
   }
   LeaveCriticalSection(&lock);

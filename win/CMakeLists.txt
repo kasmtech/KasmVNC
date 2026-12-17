@@ -44,17 +44,22 @@ add_executable(kasmvncserver
   kasmvncserver/CrashHandler.cxx
   kasmvncserver/InputDesktop.cxx
   kasmvncserver/Service.cxx
+  kasmvncserver/SsoBroker.cxx
   # kasmvnc.yaml handling shared with the native Linux launcher
   ${CMAKE_SOURCE_DIR}/unix/vncserver-native/config.cxx)
 
-target_include_directories(kasmvncserver PRIVATE ${CMAKE_SOURCE_DIR}/win/kasmvncserver ${KASM_EVENTS_DIR})
+target_include_directories(kasmvncserver PRIVATE ${CMAKE_SOURCE_DIR}/win/kasmvncserver
+  ${CMAKE_SOURCE_DIR}/win/credprov ${KASM_EVENTS_DIR})
 target_link_libraries(kasmvncserver
   rfb network rdr os
   yaml
   PNG::PNG
   OpenSSL::SSL OpenSSL::Crypto
   d3d11 dxgi user32 gdi32 advapi32 shcore psapi ws2_32 iphlpapi dbghelp
-  cfgmgr32 swdevice userenv)
+  cfgmgr32 swdevice userenv wtsapi32 crypt32)
+
+# Credential provider for single sign-on into the console (SsoMode).
+add_subdirectory(credprov)
 
 # --- Password tool -----------------------------------------------------------
 

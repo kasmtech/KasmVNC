@@ -10,6 +10,10 @@ set(NETWORK_SOURCES
         TcpSocket.cxx
         cJSON.c
         jsonescape.c
+        JwtAuth.cxx
+        JwtCore.cxx
+        IdentityCore.cxx
+        OsIdentity.cxx
         websocket.c
         websockify.c
 
@@ -33,7 +37,7 @@ add_library(network STATIC ${NETWORK_SOURCES})
 if(WIN32)
     # vcpkg provides libdatachannel (with libsrtp, libjuice and usrsctp) as a
     # CMake package; see cmake/Windows.cmake.
-    target_link_libraries(network ${KASM_LIBDATACHANNEL_TARGET} ${OPENSSL_LIBS} ws2_32 iphlpapi)
+    target_link_libraries(network ${KASM_LIBDATACHANNEL_TARGET} ${OPENSSL_LIBS} ws2_32 iphlpapi advapi32)
     target_compile_definitions(network PUBLIC RTC_ENABLE_WEBSOCKET=0 RTC_ENABLE_MEDIA=1)
 else()
 find_package(PkgConfig REQUIRED)
@@ -94,7 +98,8 @@ target_link_libraries(network
     ${KASM_datachannel_STATIC}
     ${KASM_juice_STATIC}
     ${KASM_usrsctp_STATIC}
-    ${KASM_SRTP2_LIBS})
+    ${KASM_SRTP2_LIBS}
+    ${CMAKE_DL_LIBS})
 endif() # WIN32
 
 if(UNIX)

@@ -344,7 +344,9 @@ removes them after `watchdog_ms`.
 - Anyone with a web login can see and use the sign-in screen and whatever
   session is on the console, as someone at the physical keyboard could. Web
   logins are not Windows accounts. Windows sign-in still needs a Windows
-  password.
+  password. A proposal for JWT and Windows-account authentication, and for
+  signing users in to Windows automatically, is in
+  [docs/authentication-and-sso.md](docs/authentication-and-sso.md).
 - Enabling `SoftwareSASGeneration` lets any service send Ctrl+Alt+Del.
 - The `www` folder and the YAML next to the executable are trusted. They
   must stay in the admin-only install folder.

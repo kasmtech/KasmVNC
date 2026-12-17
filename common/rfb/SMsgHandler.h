@@ -110,6 +110,13 @@ namespace rfb {
     virtual void supportsDirectMouse();
     virtual void supportsTouchEvents();
 
+    // supportsConnectionQuery() is called the first time the client
+    // announces pseudoEncodingConnectionQuery.
+    virtual void supportsConnectionQuery() {}
+    // The client answered a connection-approval prompt (msgTypeConnectionQuery):
+    // decision 1 accepts, 0 rejects; anything else is ignored.
+    virtual void connectionQueryReply(rdr::U32 /*id*/, rdr::U8 /*decision*/) {}
+
     virtual void webrtcSignal(rdr::U8 kind, rdr::U8 screenId, const char *payload, size_t len) {}
 
     virtual void subscribeUnixRelay(const char *name) = 0;

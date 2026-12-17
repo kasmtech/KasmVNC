@@ -44,6 +44,9 @@
     <category name="VirtualDisplay" displayName="$(string.Cat_VirtualDisplay)">
       <parentCategory ref="KasmVNC"/>
     </category>
+    <category name="Authentication" displayName="$(string.Cat_Authentication)">
+      <parentCategory ref="KasmVNC"/>
+    </category>
   </categories>
   <policies>
     <!-- Network and TLS -->
@@ -206,6 +209,16 @@
       <supportedOn ref="SUPPORTED_KasmVNC"/>
       <elements>
         <text id="VirtualDisplayGpu" valueName="VirtualDisplayGpu" required="true" maxLength="128"/>
+      </elements>
+    </policy>
+    <!-- Authentication -->
+    <policy name="DefaultDomain" class="Machine" displayName="$(string.DefaultDomain)"
+            explainText="$(string.DefaultDomain_Help)" presentation="$(presentation.DefaultDomain)"
+            key="SOFTWARE\Policies\KasmVNC">
+      <parentCategory ref="Authentication"/>
+      <supportedOn ref="SUPPORTED_KasmVNC"/>
+      <elements>
+        <text id="DefaultDomain" valueName="DefaultDomain" required="true" maxLength="255"/>
       </elements>
     </policy>
   </policies>

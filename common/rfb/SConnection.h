@@ -72,8 +72,9 @@ namespace rfb {
     // If accept is false, the reason string gives the reason for the
     // rejection.  It can either be called directly from queryConnection() or
     // later, after queryConnection() has returned.  It can only be called when
-    // in state RFBSTATE_QUERYING.  On rejection, an AuthFailureException is
-    // thrown, so this must be handled appropriately by the caller.
+    // in state RFBSTATE_QUERYING.  On rejection, a ConnRefusedException is
+    // thrown, so this must be handled appropriately by the caller. The client
+    // has already authenticated, so this is not an authentication failure.
     void approveConnection(bool accept, const char* reason=nullptr);
 
 

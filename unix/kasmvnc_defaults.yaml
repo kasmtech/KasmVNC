@@ -73,6 +73,45 @@ security:
   brute_force_protection:
     blacklist_threshold: 5
     blacklist_timeout: 10
+  authentication:
+    # basic: HTTP Basic against server.advanced.kasm_password_file, for every
+    #        request.
+    # jwt:   a signed JSON Web Token for the websocket and /api/ (static web
+    #        client files need none). Tokens come from an issuer such as Kasm
+    #        Workspaces (issuer + public_key_file and/or jwks_url), from this
+    #        server's login page (signing_key_file), or both.
+    method: basic
+    jwt:
+      # issuer: https://workspaces.example.com
+      # public_key_file: /etc/kasmvnc/jwt-issuer.pem
+      # jwks_url: https://workspaces.example.com/.well-known/jwks.json
+      # jwks_ca_file: /etc/kasmvnc/issuer-ca.pem
+      audience: kasmvnc
+      clock_skew_seconds: 60
+      # Permissions for a token without a kasmvnc_perms claim; empty refuses it.
+      default_permissions: rw
+      # signing_key_file: ${HOME}/.vnc/jwt-signing.pem
+      token_lifetime_seconds: 3600
+    # Who checks the user name and password of a basic login or the jwt
+    # login page:
+    # kasmpasswd: server.advanced.kasm_password_file (kasmvncpasswd).
+    # os:         the operating system. Linux: PAM service os.pam_service;
+    #             only the user this server runs as may sign in, as owner.
+    #             A PAM stack that asks for a one-time code gets it from the
+    #             login page. Windows: the local or domain account; the
+    #             groups below give the permissions.
+    identity_source: kasmpasswd
+    os:
+      pam_service: kasmvnc
+      # Windows only: a group name or SID per role. Members of none of
+      # them are refused. An empty string means nobody has that role.
+      # owners_group: S-1-5-32-544     # BUILTIN\Administrators
+      # users_group: S-1-5-11          # Authenticated Users
+      # viewers_group: ""
+      # Windows only: the domain of a user name typed without one (neither
+      # DOMAIN\user nor user@domain), for logins and token subjects. Empty,
+      # "." or localhost: this computer's local accounts.
+      # default_domain: ""
 
 data_loss_prevention:
   visible_region:
@@ -188,6 +227,10 @@ server:
 #     gpu: ""
 #     # Monitors are removed if the server stops. -VirtualDisplayWatchdog.
 #     watchdog_ms: 5000
+#   sso:
+#     # Single sign-on into the console after a web login: none or password.
+#     # -SsoMode. password needs identity_source os and require_ssl.
+#     mode: none
 
 command_line:
   prompt: true

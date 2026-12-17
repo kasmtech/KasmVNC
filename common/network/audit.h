@@ -34,6 +34,9 @@ enum kasm_audit_event {
   KASM_AUDIT_CLIENT_CONNECTED,      /* RFB client accepted */
   KASM_AUDIT_CLIENT_DISCONNECTED,   /* RFB client closed; detail = reason */
   KASM_AUDIT_CLIPBOARD_BLOCKED,     /* DLP refused a clipboard transfer */
+  KASM_AUDIT_LOGOUT,                /* web logout; detail = what it ended */
+  KASM_AUDIT_CONNECTION_APPROVED,   /* connection prompt accepted; detail = by whom */
+  KASM_AUDIT_CONNECTION_REFUSED,    /* connection prompt refused, timed out or not asked; detail = why */
 };
 
 /* Which way a blocked clipboard transfer was going. */

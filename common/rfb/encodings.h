@@ -91,6 +91,8 @@ namespace rfb {
   constexpr int pseudoEncodingDirectMouse = -1884;
   constexpr int pseudoEncodingTouchEvents = -1883;
   constexpr int pseudoEncodingImageChannelMarker = -1882;
+  // The client can show the connection-approval prompt (msgTypeConnectionQuery).
+  constexpr int pseudoEncodingConnectionQuery = -1881;
 
     constexpr int pseudoEncodingHardwareProfile0 = -1170;
     constexpr int pseudoEncodingHardwareProfile4 = -1166;

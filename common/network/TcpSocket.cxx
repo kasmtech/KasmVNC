@@ -46,6 +46,7 @@
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include "websocket.h"
+#include "identity.h"
 #ifdef _WIN32
 #include "internalsock_win32.h"
 #endif
@@ -587,6 +588,19 @@ static void get_system_stats_cb(void *messager, const char **ptr, uint32_t *len)
     msgr->netGetSystemStats(ptr, len);
 }
 
+static int desktopSignOutAvailableCb()
+{
+  return kasm::identity::desktopSignOutAvailable() ? 1 : 0;
+}
+
+static int desktopSignOutCb(const char *user, const char *ip, const char **reason)
+{
+  const char *why = "";
+  const bool ok = kasm::identity::desktopSignOut(user ? user : "", ip, why);
+  *reason = why;
+  return ok ? 1 : 0;
+}
+
 #if OPENSSL_VERSION_NUMBER < 0x1010000f
 
 static pthread_mutex_t *sslmutex;
@@ -636,6 +650,10 @@ WebsocketListener::WebsocketListener(const struct sockaddr *listenaddr,
   int one = 1;
   vnc_sockaddr_t sa;
   int sock;
+
+  // Refuse to listen without the web authentication that was configured.
+  kasm::jwt::configureFromParameters();
+  kasm::identity::configureFromParameters();
 
   if ((sock = socket (listenaddr->sa_family, SOCK_STREAM, 0)) < 0)
     throw SocketException("unable to create listening socket", errorNumber);
@@ -744,6 +762,8 @@ WebsocketListener::WebsocketListener(const struct sockaddr *listenaddr,
   settings.clearClipboardCb = clearClipboardCb;
   settings.getSessionsCb = getSessionsCb;
   settings.get_system_stats_cb = get_system_stats_cb;
+  settings.desktopSignOutAvailableCb = desktopSignOutAvailableCb;
+  settings.desktopSignOutCb = desktopSignOutCb;
 
   openssl_threads();
 

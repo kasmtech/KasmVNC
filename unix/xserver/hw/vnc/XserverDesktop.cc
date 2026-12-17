@@ -70,11 +70,6 @@ BoolParameter freeKeyMappings("FreeKeyMappings",
                               "Automatically free added keyboard mappings "
                               "when there are not enough unused keys to "
                               "map symbols to.", false);
-IntParameter queryConnectTimeout("QueryConnectTimeout",
-                                 "Number of seconds to show the "
-                                 "Accept Connection dialog before "
-                                 "rejecting the connection",
-                                 10);
 
 XserverDesktop::XserverDesktop(int screenIndex_,
                                std::list<network::SocketListener*> listeners_,
@@ -84,13 +79,12 @@ XserverDesktop::XserverDesktop(int screenIndex_,
   : screenIndex(screenIndex_),
     server(0), listeners(listeners_),
     directFbptr(true),
-    queryConnectId(0), queryConnectTimer(this), resizing(false)
+    resizing(false)
 {
   format = pf;
 
   server = new VNCServerST(name, this, probe);
   setFramebuffer(width, height, fbptr, stride);
-  server->setQueryConnectionHandler(this);
 
   for (std::list<SocketListener*>::iterator i = listeners.begin();
        i != listeners.end();
@@ -157,36 +151,6 @@ void XserverDesktop::refreshScreenLayout()
     }
   vncSetGlueContext(screenIndex);
   server->setScreenLayout(::computeScreenLayout(&outputIdMap));
-}
-
-rfb::VNCServerST::queryResult
-XserverDesktop::queryConnection(network::Socket* sock,
-                                const char* userName,
-                                char** reason)
-{
-  int count;
-
-  if (queryConnectTimer.isStarted()) {
-    *reason = strDup("Another connection is currently being queried.");
-    return rfb::VNCServerST::REJECT;
-  }
-
-  count = vncNotifyQueryConnect();
-  if (count == 0) {
-    *reason = strDup("Unable to query the local user to accept the connection.");
-    return rfb::VNCServerST::REJECT;
-  }
-
-  queryConnectAddress.replaceBuf(sock->getPeerAddress());
-  if (!userName)
-    userName = "(anonymous)";
-  queryConnectUsername.replaceBuf(strDup(userName));
-  queryConnectId = (uint32_t)(intptr_t)sock;
-  queryConnectSocket = sock;
-
-  queryConnectTimer.start(queryConnectTimeout * 1000);
-
-  return rfb::VNCServerST::PENDING;
 }
 
 void XserverDesktop::clearLocalClipboards()
@@ -486,35 +450,6 @@ void XserverDesktop::disconnectClients()
   return server->closeClients("Disconnection from server end");
 }
 
-
-void XserverDesktop::getQueryConnect(uint32_t* opaqueId,
-                                     const char** address,
-                                     const char** username,
-                                     int *timeout)
-{
-  *opaqueId = queryConnectId;
-
-  if (!queryConnectTimer.isStarted()) {
-    *address = "";
-    *username = "";
-    *timeout = 0;
-  } else {
-    *address = queryConnectAddress.buf;
-    *username = queryConnectUsername.buf;
-    *timeout = queryConnectTimeout;
-  }
-}
-
-void XserverDesktop::approveConnection(uint32_t opaqueId, bool accept,
-                                       const char* rejectMsg)
-{
-  if (queryConnectId == opaqueId) {
-    server->approveConnection(queryConnectSocket, accept, rejectMsg);
-    queryConnectId = 0;
-    queryConnectTimer.stop();
-  }
-}
-
 ///////////////////////////////////////////////////////////////////////////
 //
 // SDesktop callbacks
@@ -674,17 +609,6 @@ void XserverDesktop::keyEvent(rdr::U32 keysym, rdr::U32 keycode, bool down)
     keycode = 0;
 
   vncKeyboardEvent(keysym, keycode, down);
-}
-
-bool XserverDesktop::handleTimeout(Timer* t)
-{
-  if (t == &queryConnectTimer) {
-    server->approveConnection(queryConnectSocket, false,
-                              "The attempt to prompt the user to "
-                              "accept the connection failed");
-  }
-
-  return false;
 }
 
 void XserverDesktop::receivedUnixRelayData(const char name[], const unsigned char *buf,

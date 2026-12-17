@@ -18,6 +18,7 @@
  */
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -38,6 +39,7 @@
 #include <rfb/ledStates.h>
 #include <rfb/Watermark.h>
 #include <network/iceip.h>
+#include <network/jwt.h>
 #include <network/TcpSocket.h>
 #include <network/UnixSocket.h>
 
@@ -291,11 +293,24 @@ void vncExtensionInit(void)
           port += 1000 * scr;
           if (strcasecmp(addr, "all") == 0)
             addr = 0;
-          if (!noWebsocket)
+          if (!noWebsocket) {
+            // A logged-out web login must stay logged out when Xvnc
+            // restarts: the signing key, and so the token, outlive it. One
+            // file per display, since displays may differ in who may log in.
+            const char *home = getenv("HOME");
+            if (home && home[0] == '/') {
+              std::string dir = std::string(home) + "/.vnc";
+              if (mkdir(dir.c_str(), 0700) == 0 || errno == EEXIST) {
+                std::string file = dir + "/web-logouts." + vncGetDisplay() + ".state";
+                kasm_web_logout_persist(file.c_str());
+              } else {
+                vlog.error("Cannot create %s: web logouts are kept in memory only", dir.c_str());
+              }
+            }
             network::createWebsocketListeners(&listeners, websocketPort,
                                               localhostOnly ? "local" : addr,
                                               sslonly, cert, certkey, disablebasicauth, httpDir);
-          else if (localhostOnly)
+          } else if (localhostOnly)
             network::createLocalTcpListeners(&listeners, port);
           else
             network::createTcpListeners(&listeners, addr, port);
@@ -455,24 +470,6 @@ int vncConnectClient(const char *addr)
   }
 
   return 0;
-}
-
-void vncGetQueryConnect(uint32_t *opaqueId, const char**username,
-                        const char **address, int *timeout)
-{
-  for (int scr = 0; scr < vncGetScreenCount(); scr++) {
-    desktop[scr]->getQueryConnect(opaqueId, username, address, timeout);
-    if (opaqueId != 0)
-      break;
-  }
-}
-
-void vncApproveConnection(uint32_t opaqueId, int approve)
-{
-  for (int scr = 0; scr < vncGetScreenCount(); scr++) {
-    desktop[scr]->approveConnection(opaqueId, approve,
-                                    "Connection rejected by local user");
-  }
 }
 
 void vncBell()

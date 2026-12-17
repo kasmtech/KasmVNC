@@ -75,12 +75,26 @@ namespace kasmwin {
     bool apply(const std::vector<Request>& want, unsigned primary,
                std::vector<Placed>& placed);
 
+    // The monitors that exist now, at their current sizes, positioned as
+    // Windows shows them (shifted so the layout starts at 0,0). A monitor
+    // with no active display path yet gets the next free spot to the
+    // right. Empty when there are none. The worker of the service starts
+    // from this so it does not resize a monitor while Windows is still
+    // attaching a session to it.
+    bool current(std::vector<Request>& have);
+
     void removeAll();
 
     // Adds monitor 'id' at this size unless it exists. Places nothing:
     // the Windows service uses it at boot, before a worker (in the console
     // session) can lay the monitors out.
     bool ensureMonitor(unsigned id, int width, int height);
+
+    // False when the driver no longer has a ready adapter, or when
+    // 'expectMonitors' and every monitor is gone. Seen after the PC resumed
+    // from sleep: the control interface stays, but every request fails
+    // (error 1168) until the device restarts. Sets lastError().
+    bool healthy(bool expectMonitors);
 
     const std::string& lastError() const { return error; }
 
@@ -90,9 +104,16 @@ namespace kasmwin {
     bool status(KVD_STATUS& s);
     bool openInterface();
     bool createDevice();
+    // Restarts the driver's device (as pnputil /restart-device does). Every
+    // handle to the control interface must be closed first, or Windows
+    // vetoes the removal.
+    bool restartDevice();
+    bool waitReady(KVD_STATUS& s, unsigned ms);
     bool waitForTargets(const std::vector<Request>& want, KVD_STATUS& s);
     bool setLayout(const std::vector<Request>& want, unsigned primary,
                    const KVD_STATUS& s);
+    bool layoutMatches(const std::vector<Request>& want, unsigned primary,
+                       const KVD_STATUS& s);
     bool locate(const std::vector<Request>& want, unsigned primary,
                 const KVD_STATUS& s, std::vector<Placed>& placed);
     void pingLoop();

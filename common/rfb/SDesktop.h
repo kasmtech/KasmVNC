@@ -44,6 +44,8 @@
 #include <rfb/screenTypes.h>
 #include <rfb/util.h>
 
+#include <string>
+
 namespace rfb {
 
   class VNCServer;
@@ -64,6 +66,15 @@ namespace rfb {
     // can be made once stop has returned.
 
     virtual void stop() {}
+
+    // authorizeUser() is called once a client has authenticated, before it
+    // is accepted. A desktop that shows one operating system account's
+    // session refuses other accounts here; reason goes to the client.
+    virtual bool authorizeUser(const char* __unused_attr user,
+                               const char* __unused_attr address,
+                               std::string& __unused_attr reason) {
+      return true;
+    }
 
     // setScreenLayout() requests to reconfigure the framebuffer and/or
     // the layout of screens.

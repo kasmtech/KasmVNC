@@ -35,6 +35,8 @@
 
 #include <network/TcpSocket.h>
 #include <network/iceip.h>
+#include <network/internalsock_win32.h>
+#include <network/jwt.h>
 #include <rfb/Configuration.h>
 #include <rfb/LogWriter.h>
 #include <rfb/Logger_file.h>
@@ -54,6 +56,7 @@
 #include "Policy.h"
 #include "PolicyRegistry.h"
 #include "Service.h"
+#include "SsoBroker.h"
 #include "WinDesktop.h"
 
 #include <sstream>
@@ -534,7 +537,8 @@ static void usage(const char* prog)
           "[-SessionMode console|virtual_display] "
           "[-<param> <value> ...]\n"
           "       %s -InstallService | -UninstallService | -StartService | "
-          "-StopService\n\n"
+          "-StopService\n"
+          "       %s -InstallCredentialProvider | -UninstallCredentialProvider\n\n"
           "Without -config, these files are read in order when present:\n"
           "  <install dir>\\kasmvnc_defaults.yaml, kasmvnc_windows.yaml\n"
           "  %%ProgramData%%\\KasmVNC\\kasmvnc.yaml\n"
@@ -542,7 +546,7 @@ static void usage(const char* prog)
           "The service (run from an elevated prompt) shares the console, "
           "including the\nsign-in screen; its settings, certificate and "
           "logins live in\n%%ProgramData%%\\KasmVNC.\n\n"
-          "Parameters:\n", prog, prog);
+          "Parameters:\n", prog, prog, prog);
   Configuration::listParams(79, 14);
 }
 
@@ -807,6 +811,10 @@ int main(int argc, char** argv)
       return kasmwin::startService();
     if (cli[0] == "-StopService")
       return kasmwin::stopService();
+    if (cli[0] == "-InstallCredentialProvider")
+      return kasmwin::sso::installProvider();
+    if (cli[0] == "-UninstallCredentialProvider")
+      return kasmwin::sso::uninstallProvider();
   }
 
   // The service and its worker take no other arguments: their
@@ -820,7 +828,7 @@ int main(int argc, char** argv)
     }
     runMode = RunMode::Service;
   } else if (!cli.empty() && cli[0] == "-ServiceWorker") {
-    if (cli.size() != 3 || !kasmwin::parseWorkerHandles(cli[1].c_str(), cli[2].c_str(), worker)) {
+    if (!kasmwin::parseWorkerHandles(std::vector<std::string>(cli.begin() + 1, cli.end()), worker)) {
       fprintf(stderr, "-ServiceWorker is started by the KasmVNC service only\n");
       return 1;
     }
@@ -891,6 +899,26 @@ int main(int argc, char** argv)
     vlog.error("Invalid watermark params");
     return 1;
   }
+  {
+    std::string ssoError;
+    if (!kasmwin::sso::configure(runMode == RunMode::Worker, sslonly, ssoError)) {
+      vlog.error("%s", ssoError.c_str());
+      if (runMode == RunMode::Interactive)
+        kasmwin::events::configurationError(ssoError);
+      return 1;
+    }
+    if (runMode == RunMode::Worker) {
+      kasmwin::sso::setHandoffPipe(worker.handoffOut);
+      kasmwin::sso::adoptHandoff(worker.handoffIn);
+    }
+  }
+
+  // The service restarts its worker whenever the console moves, e.g. after
+  // a web Log out signed the user out of Windows: web logouts must outlive
+  // the worker, or a revoked token would sign straight back in. The data
+  // folder is SYSTEM and Administrators only.
+  if (underService())
+    kasm_web_logout_persist((dataDir() / "web-logouts.state").string().c_str());
 
   // websocket.c wakes the main loop through this pipe.
   if (_pipe(wakeuppipe, 256, _O_BINARY) != 0) {
@@ -955,10 +983,14 @@ int main(int argc, char** argv)
     desktop.run();
     g_desktop = NULL;
   } catch (rdr::Exception& e) {
+    kasmwin::sso::shutdown();
+    kasm_internal_cleanup();
     vlog.error("%s", e.str());
     return 1;
   }
 
+  kasmwin::sso::shutdown();
+  kasm_internal_cleanup();   // the socket directory in %TEMP%
   kasmwin::events::close();
   WSACleanup();
   return 0;

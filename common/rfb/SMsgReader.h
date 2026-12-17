@@ -75,6 +75,7 @@ namespace rfb {
     void readDirectMouseEvent() const;
     void readLatencyMeasurementRequest() const;
     void readTouchEvent() const;
+    void readConnectionQueryReply() const;
 
     SMsgHandler* handler;
     rdr::InStream* is;

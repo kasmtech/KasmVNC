@@ -139,8 +139,15 @@ rfb::BoolParameter rfb::Server::acceptSetDesktopSize
  true);
 rfb::BoolParameter rfb::Server::queryConnect
 ("QueryConnect",
- "Prompt the local user to accept or reject incoming connections.",
+ "When other users are connected, ask them in the browser to accept or "
+ "reject each new connection. With no other user connected, a connection "
+ "is accepted without asking.",
  false);
+rfb::IntParameter rfb::Server::queryConnectTimeout
+("QueryConnectTimeout",
+ "Number of seconds to wait for a connected user to accept a new "
+ "connection (QueryConnect) before rejecting it",
+ 10, 1, 3600);
 rfb::BoolParameter rfb::Server::detectScrolling
 ("DetectScrolling",
  "Try to detect scrolled sections in a changed area.",
@@ -340,6 +347,61 @@ rfb::StringParameter rfb::Server::kasmPasswordFile
 ("KasmPasswordFile",
  "Password file for BasicAuth, created with the kasmvncpasswd utility.",
  "~/.kasmpasswd");
+
+rfb::StringParameter rfb::Server::webAuthMethod("WebAuthMethod",
+    "How web clients authenticate: 'basic' (HTTP Basic against KasmPasswordFile, "
+    "for every request) or 'jwt' (a signed JSON Web Token for the websocket and "
+    "the /api/ endpoints; the web client's static files need none). See JwtIssuer.",
+    "basic");
+rfb::StringParameter rfb::Server::jwtPublicKeyFile("JwtPublicKeyFile",
+    "File with the public keys (PEM keys or certificates, or a JWK Set) that sign "
+    "tokens of JwtIssuer.", "");
+rfb::StringParameter rfb::Server::jwtJwksUrl("JwtJwksUrl",
+    "https:// URL of a JWK Set with the public keys that sign tokens of JwtIssuer. "
+    "Fetched at startup and every 15 minutes, and again (at most once a minute) "
+    "when a token names an unknown key.", "");
+rfb::StringParameter rfb::Server::jwtJwksCaFile("JwtJwksCaFile",
+    "PEM CA bundle that verifies JwtJwksUrl's certificate instead of the system roots.", "");
+rfb::StringParameter rfb::Server::jwtIssuer("JwtIssuer",
+    "The 'iss' that tokens signed by JwtPublicKeyFile or JwtJwksUrl must carry.", "");
+rfb::StringParameter rfb::Server::jwtAudience("JwtAudience",
+    "The 'aud' every token must carry, including tokens this server issues.", "kasmvnc");
+rfb::IntParameter rfb::Server::jwtClockSkew("JwtClockSkew",
+    "Seconds of clock difference allowed when checking a token's exp, nbf and iat.",
+    60, 0, 300);
+rfb::StringParameter rfb::Server::jwtDefaultPermissions("JwtDefaultPermissions",
+    "Permissions (r, w, o as in kasmvncpasswd) for a token without a kasmvnc_perms "
+    "claim. Empty refuses such tokens.", "rw");
+rfb::StringParameter rfb::Server::jwtSigningKeyFile("JwtSigningKeyFile",
+    "PEM private key (RSA, EC P-256/384/521 or Ed25519). When set, POST "
+    "/api/auth/login checks a KasmPasswordFile user's password and returns a "
+    "token signed with this key, for the web client's login page.", "");
+rfb::IntParameter rfb::Server::jwtTokenLifetime("JwtTokenLifetime",
+    "Seconds a token issued by /api/auth/login stays valid for new connections.",
+    3600, 60, 86400);
+rfb::StringParameter rfb::Server::identitySource("IdentitySource",
+    "Who checks a web user's name and password: 'kasmpasswd' (KasmPasswordFile) or "
+    "'os' (the operating system: PAM on Linux, where only the user this server runs as "
+    "may sign in, as owner; LogonUser on Windows, with permissions from "
+    "IdentityOwnersGroup, IdentityUsersGroup and IdentityViewersGroup). Used by "
+    "WebAuthMethod basic and by the jwt login page.", "kasmpasswd");
+rfb::StringParameter rfb::Server::identityPamService("IdentityPamService",
+    "Linux: PAM service (a file in /etc/pam.d) that checks passwords when "
+    "IdentitySource is os.", "kasmvnc");
+rfb::StringParameter rfb::Server::identityOwnersGroup("IdentityOwnersGroup",
+    "Windows: group (name or SID) whose members get owner permissions when "
+    "IdentitySource is os. Default: BUILTIN\\Administrators.", "S-1-5-32-544");
+rfb::StringParameter rfb::Server::identityUsersGroup("IdentityUsersGroup",
+    "Windows: group (name or SID) whose members may view and control the desktop when "
+    "IdentitySource is os. Default: Authenticated Users. Empty: nobody.", "S-1-5-11");
+rfb::StringParameter rfb::Server::identityViewersGroup("IdentityViewersGroup",
+    "Windows: group (name or SID) whose members may only view the desktop when "
+    "IdentitySource is os. Empty (default): nobody.", "");
+rfb::StringParameter rfb::Server::identityDefaultDomain("IdentityDefaultDomain",
+    "Windows: the domain of a user name typed without one (neither DOMAIN\\user "
+    "nor user@domain) when IdentitySource is os, for password logins and token "
+    "subjects. Empty (default), '.' or 'localhost': this computer's local accounts.",
+    "");
 
 rfb::StringParameter rfb::Server::publicIP("publicIP",
     "The server's public IP. WebRTC advertises each host ICE candidate with this "

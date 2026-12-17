@@ -50,6 +50,8 @@ namespace kasmwin {
       // Virtual display
       {"VirtualDisplaySize", PolicyKind::String, "windows.virtual_display.size"},
       {"VirtualDisplayGpu", PolicyKind::String, "windows.virtual_display.gpu"},
+      // Authentication
+      {"DefaultDomain", PolicyKind::String, "security.authentication.os.default_domain"},
     };
     return defs;
   }
@@ -171,7 +173,8 @@ namespace kasmwin {
       "geometry", "depth", "fp", "auth", "hw3d", "drinode", "UnixRelay",
       "FreeKeyMappings", "AvoidShiftNumLock", "RawKeyboard", "RemapKeys",
       "SetPrimary", "SendPrimary", "rfbunixpath", "rfbunixmode", "rfbauth",
-      "rfbport", "rfbwait", "AllowOverride", "noWebsocket", "QueryConnectTimeout",
+      "rfbport", "rfbwait", "AllowOverride", "noWebsocket",
+      "IdentityPamService",
     };
     return names;
   }

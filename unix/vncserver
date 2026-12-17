@@ -1636,6 +1636,127 @@ sub DefineConfigToCLIConversion {
         ]
     }),
     KasmVNC::CliOption->new({
+        name => 'WebAuthMethod',
+        configKeys => [
+          KasmVNC::ConfigKey->new({
+            name => "security.authentication.method",
+            validator => KasmVNC::EnumValidator->new({
+              allowedValues => [qw(basic jwt)]
+            })
+          })
+        ]
+    }),
+    KasmVNC::CliOption->new({
+        name => 'JwtPublicKeyFile',
+        configKeys => [
+          KasmVNC::ConfigKey->new({
+            name => "security.authentication.jwt.public_key_file",
+            type => KasmVNC::ConfigKey::ANY
+          })
+        ]
+    }),
+    KasmVNC::CliOption->new({
+        name => 'JwtJwksUrl',
+        configKeys => [
+          KasmVNC::ConfigKey->new({
+            name => "security.authentication.jwt.jwks_url",
+            validator => KasmVNC::PatternValidator->new({
+              pattern => qr/^https:\/\/\S+$/,
+              errorMessage => "must be an https:// URL"
+            })
+          })
+        ]
+    }),
+    KasmVNC::CliOption->new({
+        name => 'JwtJwksCaFile',
+        configKeys => [
+          KasmVNC::ConfigKey->new({
+            name => "security.authentication.jwt.jwks_ca_file",
+            type => KasmVNC::ConfigKey::ANY
+          })
+        ]
+    }),
+    KasmVNC::CliOption->new({
+        name => 'JwtIssuer',
+        configKeys => [
+          KasmVNC::ConfigKey->new({
+            name => "security.authentication.jwt.issuer",
+            type => KasmVNC::ConfigKey::ANY
+          })
+        ]
+    }),
+    KasmVNC::CliOption->new({
+        name => 'JwtAudience',
+        configKeys => [
+          KasmVNC::ConfigKey->new({
+            name => "security.authentication.jwt.audience",
+            type => KasmVNC::ConfigKey::ANY
+          })
+        ]
+    }),
+    KasmVNC::CliOption->new({
+        name => 'JwtClockSkew',
+        configKeys => [
+          KasmVNC::ConfigKey->new({
+            name => "security.authentication.jwt.clock_skew_seconds",
+            type => KasmVNC::ConfigKey::INT
+          })
+        ]
+    }),
+    KasmVNC::CliOption->new({
+        name => 'JwtDefaultPermissions',
+        configKeys => [
+          KasmVNC::ConfigKey->new({
+            name => "security.authentication.jwt.default_permissions",
+            validator => KasmVNC::PatternValidator->new({
+              pattern => qr/^[rwo]*$/,
+              errorMessage => "may contain only r, w and o"
+            })
+          })
+        ]
+    }),
+    KasmVNC::CliOption->new({
+        name => 'JwtSigningKeyFile',
+        configKeys => [
+          KasmVNC::ConfigKey->new({
+            name => "security.authentication.jwt.signing_key_file",
+            type => KasmVNC::ConfigKey::ANY
+          })
+        ]
+    }),
+    KasmVNC::CliOption->new({
+        name => 'JwtTokenLifetime',
+        configKeys => [
+          KasmVNC::ConfigKey->new({
+            name => "security.authentication.jwt.token_lifetime_seconds",
+            type => KasmVNC::ConfigKey::INT
+          })
+        ]
+    }),
+    KasmVNC::CliOption->new({
+        name => 'IdentitySource',
+        configKeys => [
+          KasmVNC::ConfigKey->new({
+            name => "security.authentication.identity_source",
+            validator => KasmVNC::EnumValidator->new({
+              allowedValues => [qw(kasmpasswd os)]
+            })
+          })
+        ]
+    }),
+    KasmVNC::CliOption->new({
+        name => 'IdentityPamService',
+        configKeys => [
+          KasmVNC::ConfigKey->new({
+            name => "security.authentication.os.pam_service",
+            validator => KasmVNC::PatternValidator->new({
+              pattern => qr/^[A-Za-z0-9_.-]+$/,
+              errorMessage => "must name a file in /etc/pam.d"
+            })
+          })
+        ]
+    }),
+    KasmVNC::CliOption->new({
         name => 'DLP_Region',
         configKeys => [
           KasmVNC::ConfigKey->new({
@@ -3203,6 +3324,14 @@ sub  DefineConfigSettings {
           name => "windows.session_mode",
           validator => KasmVNC::EnumValidator->new({
             allowedValues => [qw(console virtual_display multi_session)]
+          })
+        })
+    }),
+    KasmVNC::ConfigSetting->new({
+        configKey => KasmVNC::ConfigKey->new({
+          name => "windows.sso.mode",
+          validator => KasmVNC::EnumValidator->new({
+            allowedValues => [qw(none password)]
           })
         })
     }),

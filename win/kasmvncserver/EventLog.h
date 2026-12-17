@@ -54,6 +54,7 @@ namespace events {
   void certificateSelfSigned(const std::string& path);                // 1022
   void virtualDisplayUnavailable(const std::string& message);         // 1030
   void virtualDisplayReady(const std::string& size);                  // 1031
+  void virtualDisplayStalled(const std::string& message);            // 1032
   void sasPolicyBlocks(uint32_t policy);                              // 1040
 
   // KasmVNC/Operational
@@ -62,7 +63,33 @@ namespace events {
   void inputDesktopChanged(const std::string& from, const std::string& to);  // 2022
   void sessionModeChanged(const char* from, const char* to);          // 2023
   void ctrlAltDelRequested(uint32_t policy, const char* result);      // 2030
-  // 2000, 2001, 2010, 2011 and 2040 come from network/audit.h.
+  // Single sign-on into the console (SsoBroker.h). scenario: logon, unlock.
+  void ssoTicketIssued(const std::string& address, const std::string& user,
+                       const char* scenario, uint32_t session);      // 2050
+  void ssoTicketDelivered(const std::string& address, const std::string& user,
+                          const char* scenario, uint32_t session);   // 2051
+  void ssoTicketExpired(const std::string& address, const std::string& user,
+                        const char* scenario, uint32_t session);     // 2052
+  void ssoRefused(const std::string& address, const std::string& user,
+                  const char* reason);                                // 2054
+  // Console session access: only the account signed in to the session the
+  // worker shows may connect (ServicePolicy.h consoleAccessAllowed).
+  void consoleAccessRefused(const std::string& address, const std::string& user,
+                            const std::string& owner, uint32_t session);
+  void consoleAccessEnded(const std::string& address, const std::string& user,
+                          const std::string& owner, uint32_t session);
+  // Single sign-on: Log out signed the account out of Windows (2062); the
+  // session was locked after its web connections closed (2063, method
+  // "lock" or "disconnect"); another account switched user away from a
+  // locked session (2064).
+  void desktopSignedOut(const std::string& address, const std::string& user,
+                        const std::string& owner, uint32_t session);
+  void consoleLocked(const std::string& owner, uint32_t session, const char* method);
+  void consoleUserSwitched(const std::string& address, const std::string& user,
+                           const std::string& owner, uint32_t session);
+  void ssoPipeClientRejected(const std::string& pipe, uint32_t pid,
+                             const char* reason);                     // 2055
+  // 2000, 2001, 2010, 2011, 2012 and 2040 come from network/audit.h.
 
 }
 }

@@ -38,5 +38,14 @@ namespace rfb {
     ConnFailedException(const char* reason)
       : Exception("Connection failed: %s", reason) {}
   };
+  // A connection that authenticated but may not proceed (another account owns
+  // the session, the server is in use, a user rejected it). Not an
+  // authentication failure: the credentials were correct.
+  struct ConnRefusedException : public Exception {
+    ConnRefusedException()
+      : Exception("Connection refused") {}
+    ConnRefusedException(const char* reason)
+      : Exception("Connection refused: %s", reason) {}
+  };
 }
 #endif

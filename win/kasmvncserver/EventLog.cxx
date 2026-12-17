@@ -116,11 +116,20 @@ namespace {
     case KASM_AUDIT_AUTH_FAILED:
       EventWriteKASMVNC_AUTH_FAILED(orDash(address), orDash(user), orDash(detail));
       break;
+    case KASM_AUDIT_LOGOUT:
+      EventWriteKASMVNC_LOGOUT(orDash(address), orDash(user), orDash(detail));
+      break;
     case KASM_AUDIT_CLIENT_CONNECTED:
       EventWriteKASMVNC_CLIENT_CONNECTED(orDash(address), orDash(user));
       break;
     case KASM_AUDIT_CLIENT_DISCONNECTED:
       EventWriteKASMVNC_CLIENT_DISCONNECTED(orDash(address), orDash(user), orDash(detail), r->bytes);
+      break;
+    case KASM_AUDIT_CONNECTION_APPROVED:
+      EventWriteKASMVNC_CONNECTION_APPROVED(orDash(address), orDash(user), orDash(detail));
+      break;
+    case KASM_AUDIT_CONNECTION_REFUSED:
+      EventWriteKASMVNC_CONNECTION_REFUSED(orDash(address), orDash(user), orDash(detail));
       break;
     case KASM_AUDIT_CLIPBOARD_BLOCKED:
       EventWriteKASMVNC_CLIPBOARD_BLOCKED(orDash(address), orDash(user), directionName(r->direction),
@@ -241,6 +250,11 @@ void events::virtualDisplayReady(const std::string& size)
   EventWriteKASMVNC_VIRTUAL_DISPLAY_READY(field(size.c_str()).c_str());
 }
 
+void events::virtualDisplayStalled(const std::string& message)
+{
+  EventWriteKASMVNC_VIRTUAL_DISPLAY_STALLED(field(message.c_str()).c_str());
+}
+
 void events::sasPolicyBlocks(uint32_t policy) { EventWriteKASMVNC_SAS_POLICY_BLOCKS(policy); }
 
 void events::workerSessionChanged(uint32_t previous, uint32_t session)
@@ -267,4 +281,70 @@ void events::sessionModeChanged(const char* from, const char* to)
 void events::ctrlAltDelRequested(uint32_t policy, const char* result)
 {
   EventWriteKASMVNC_CTRL_ALT_DEL_REQUESTED(policy, field(result).c_str());
+}
+
+void events::ssoTicketIssued(const std::string& address, const std::string& user,
+                             const char* scenario, uint32_t session)
+{
+  std::wstring a = field(address.c_str()), u = field(user.c_str());
+  EventWriteKASMVNC_SSO_TICKET_ISSUED(orDash(a), orDash(u), field(scenario).c_str(), session);
+}
+
+void events::ssoTicketDelivered(const std::string& address, const std::string& user,
+                                const char* scenario, uint32_t session)
+{
+  std::wstring a = field(address.c_str()), u = field(user.c_str());
+  EventWriteKASMVNC_SSO_TICKET_DELIVERED(orDash(a), orDash(u), field(scenario).c_str(), session);
+}
+
+void events::ssoTicketExpired(const std::string& address, const std::string& user,
+                              const char* scenario, uint32_t session)
+{
+  std::wstring a = field(address.c_str()), u = field(user.c_str());
+  EventWriteKASMVNC_SSO_TICKET_EXPIRED(orDash(a), orDash(u), field(scenario).c_str(), session);
+}
+
+void events::ssoRefused(const std::string& address, const std::string& user, const char* reason)
+{
+  std::wstring a = field(address.c_str()), u = field(user.c_str());
+  EventWriteKASMVNC_SSO_REFUSED(orDash(a), orDash(u), field(reason).c_str());
+}
+
+void events::consoleAccessRefused(const std::string& address, const std::string& user,
+                                  const std::string& owner, uint32_t session)
+{
+  std::wstring a = field(address.c_str()), u = field(user.c_str()), o = field(owner.c_str());
+  EventWriteKASMVNC_CONSOLE_ACCESS_REFUSED(orDash(a), orDash(u), orDash(o), session);
+}
+
+void events::consoleAccessEnded(const std::string& address, const std::string& user,
+                                const std::string& owner, uint32_t session)
+{
+  std::wstring a = field(address.c_str()), u = field(user.c_str()), o = field(owner.c_str());
+  EventWriteKASMVNC_CONSOLE_ACCESS_ENDED(orDash(a), orDash(u), orDash(o), session);
+}
+
+void events::desktopSignedOut(const std::string& address, const std::string& user,
+                              const std::string& owner, uint32_t session)
+{
+  std::wstring a = field(address.c_str()), u = field(user.c_str()), o = field(owner.c_str());
+  EventWriteKASMVNC_DESKTOP_SIGNED_OUT(orDash(a), orDash(u), orDash(o), session);
+}
+
+void events::consoleLocked(const std::string& owner, uint32_t session, const char* method)
+{
+  std::wstring o = field(owner.c_str());
+  EventWriteKASMVNC_CONSOLE_LOCKED(orDash(o), session, field(method).c_str());
+}
+
+void events::consoleUserSwitched(const std::string& address, const std::string& user,
+                                 const std::string& owner, uint32_t session)
+{
+  std::wstring a = field(address.c_str()), u = field(user.c_str()), o = field(owner.c_str());
+  EventWriteKASMVNC_CONSOLE_USER_SWITCHED(orDash(a), orDash(u), orDash(o), session);
+}
+
+void events::ssoPipeClientRejected(const std::string& pipe, uint32_t pid, const char* reason)
+{
+  EventWriteKASMVNC_SSO_PIPE_CLIENT_REJECTED(field(pipe.c_str()).c_str(), pid, field(reason).c_str());
 }

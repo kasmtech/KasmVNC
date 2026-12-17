@@ -76,37 +76,6 @@ void vncAddExtension(void)
   }
 }
 
-int vncNotifyQueryConnect(void)
-{
-  int count;
-  xVncExtQueryConnectNotifyEvent ev;
-
-  ev.type = vncEventBase + VncExtQueryConnectNotify;
-
-  count = 0;
-  for (struct VncInputSelect* cur = vncInputSelectHead; cur; cur = cur->next) {
-    if (cur->mask & VncExtQueryConnectMask) {
-      ev.sequenceNumber = cur->client->sequence;
-      ev.window = cur->window;
-      if (cur->client->swapped) {
-#if XORG < 112
-        int n;
-        swaps(&ev.sequenceNumber, n);
-        swapl(&ev.window, n);
-#else
-        swaps(&ev.sequenceNumber);
-        swapl(&ev.window);
-#endif
-      }
-      WriteToClient(cur->client, sizeof(xVncExtQueryConnectNotifyEvent),
-                    (char *)&ev);
-      count++;
-    }
-  }
-
-  return count;
-}
-
 static int ProcVncExtSetParam(ClientPtr client)
 {
   char *param;
@@ -450,15 +419,15 @@ static int SProcVncExtConnect(ClientPtr client)
 
 static int ProcVncExtGetQueryConnect(ClientPtr client)
 {
-  uint32_t opaqueId;
-  const char *qcAddress, *qcUsername;
-  int qcTimeout;
+  // Connection approval moved to the browser (rfb::ConnectionQuery): no
+  // query is ever pending here. Old vncconfig clients get an empty reply.
+  uint32_t opaqueId = 0;
+  const char *qcAddress = "", *qcUsername = "";
+  int qcTimeout = 0;
 
   xVncExtGetQueryConnectReply rep;
 
   REQUEST_SIZE_MATCH(xVncExtGetQueryConnectReq);
-
-  vncGetQueryConnect(&opaqueId, &qcAddress, &qcUsername, &qcTimeout);
 
   rep.type = X_Reply;
   rep.sequenceNumber = client->sequence;
@@ -511,9 +480,8 @@ static int ProcVncExtApproveConnect(ClientPtr client)
 {
   REQUEST(xVncExtApproveConnectReq);
   REQUEST_SIZE_MATCH(xVncExtApproveConnectReq);
-  vncApproveConnection(stuff->opaqueId, stuff->approve);
-  // Inform other clients of the event and tidy up
-  vncNotifyQueryConnect();
+  // Ignored: connections are approved in the browser (rfb::ConnectionQuery).
+  (void)stuff;
   return (client->noClientException);
 }
 

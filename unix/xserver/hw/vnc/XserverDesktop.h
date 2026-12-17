@@ -45,9 +45,9 @@ namespace rfb {
 
 namespace network { class SocketListener; class Socket; class SocketServer; }
 
-class XserverDesktop : public rfb::SDesktop, public rfb::FullFramePixelBuffer,
-                       public rfb::VNCServerST::QueryConnectionHandler,
-                       public rfb::Timer::Callback {
+// Connection approval (QueryConnect) is no longer drawn on the X display by
+// vncconfig: VNCServerST asks the connected users in their browsers.
+class XserverDesktop : public rfb::SDesktop, public rfb::FullFramePixelBuffer {
 public:
 
   XserverDesktop(int screenIndex,
@@ -82,18 +82,6 @@ public:
   void addClient(network::Socket* sock, bool reverse);
   void disconnectClients();
 
-  // QueryConnect methods called from X server code
-  // getQueryConnect()
-  //   Returns information about the currently waiting query
-  //   (or an id of 0 if there is none waiting)
-  void getQueryConnect(uint32_t* opaqueId, const char** address,
-                       const char** username, int *timeout);
-
-  // approveConnection()
-  //   Used by X server code to supply the result of a query.
-  void approveConnection(uint32_t opaqueId, bool accept,
-                         const char* rejectMsg=0);
-
   // rfb::SDesktop callbacks
   virtual void pointerEvent(const rfb::Point& pos, int buttonMask,
                             const bool skipClick, const bool skipRelease, int scrollX = 0, int scrollY = 0);
@@ -111,11 +99,6 @@ public:
   // rfb::PixelBuffer callbacks
   virtual void grabRegion(const rfb::Region& r);
 
-  // rfb::VNCServerST::QueryConnectionHandler callback
-  virtual rfb::VNCServerST::queryResult queryConnection(network::Socket* sock,
-                                                        const char* userName,
-                                                        char** reason);
-
   virtual void receivedUnixRelayData(const char name[], const unsigned char *buf,
                                      const unsigned len);
 
@@ -127,20 +110,12 @@ protected:
                          network::SocketServer* sockserv,
                          bool read, bool write);
 
-  virtual bool handleTimeout(rfb::Timer* t);
-
 private:
 
   int screenIndex;
   rfb::VNCServerST* server;
   std::list<network::SocketListener*> listeners;
   bool directFbptr;
-
-  uint32_t queryConnectId;
-  network::Socket* queryConnectSocket;
-  rfb::CharArray queryConnectAddress;
-  rfb::CharArray queryConnectUsername;
-  rfb::Timer queryConnectTimer;
 
   OutputIdMap outputIdMap;
 

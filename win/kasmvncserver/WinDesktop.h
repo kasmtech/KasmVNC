@@ -28,6 +28,7 @@
 #ifndef KASMWIN_WINDESKTOP_H
 #define KASMWIN_WINDESKTOP_H
 
+#include <map>
 #include <atomic>
 #include <list>
 #include <memory>
@@ -40,6 +41,7 @@
 
 #include "DxgiCapture.h"
 #include "InputDesktop.h"
+#include "ServicePolicy.h"
 #include "SessionMode.h"
 #include "VirtualDisplay.h"
 #include "WinClipboard.h"
@@ -87,6 +89,9 @@ namespace kasmwin {
     // WinInput types the client's keysym whatever the host lock state, so
     // the server must not toggle the host's CapsLock/NumLock (and LEDs).
     bool syncLockKeys() const override { return false; }
+    // identity_source os: only the account signed in to this session.
+    bool authorizeUser(const char* user, const char* address,
+                       std::string& reason) override;
 
     // InputHandler
     void keyEvent(rdr::U32 keysym, rdr::U32 keycode, bool down) override;
@@ -110,6 +115,7 @@ namespace kasmwin {
       bool open = false;
       DWORD lastRetry = 0;
       bool cursorVisible = false;  // the pointer is on this output
+      CaptureStall stall;          // Windows blocking capture, no frames
     };
 
     // Decides, among other things, whether clients may resize.
@@ -132,6 +138,18 @@ namespace kasmwin {
     void updateClipboardGate();
     unsigned frameIntervalMs() const;
 
+    // Console session access (ServicePolicy.h consoleAccessAllowed).
+    void refreshSessionOwner();
+    void enforceSessionOwner();
+    const std::vector<unsigned char>& accountSid(const std::string& name);
+    // Authenticated web connections of the session's owner and of others.
+    void countClients(unsigned& owner, unsigned& other);
+    // Single sign-on: another account may switch user away from the
+    // owner's locked session (ServicePolicy.h userSwitchable).
+    bool switchable(unsigned ownerClients) const;
+    void lockSession();
+    void switchUser(const std::string& user);
+
     // virtual_display
     void initVirtualDisplay();
     bool applyVirtualLayout(int fbWidth, int fbHeight,
@@ -153,6 +171,11 @@ namespace kasmwin {
     rfb::ScreenSet vlayout;  // virtual_display: the layout in effect
 
     bool running;          // clients connected (between start and stop)
+    // Display (and system) required while clients are connected: a
+    // locked console turns its display off after a minute, and capture
+    // then shows black until someone moves the mouse (E1).
+    HANDLE powerRequest = nullptr;
+    void holdDisplay(bool hold);
     std::atomic<bool> stopRequested;
 
     InputDesktop inputDesktop;
@@ -162,6 +185,15 @@ namespace kasmwin {
     unsigned lastLeds;
     rfb::Point lastCursorPos;
     bool cursorVisible;
+
+    DWORD ownSession = 0;                  // the session this process runs in
+    std::vector<unsigned char> ownerSid;   // its account; empty: sign-in screen
+    std::string ownerName;
+    bool ownerLocked = false;              // the session is locked
+    std::map<std::string, std::vector<unsigned char>> sidCache;  // web user -> SID
+    ULONGLONG nextOwnerCheck = 0;
+    IdleLock idleLock{10000};              // single sign-on: lock 10 s after the last connection
+    bool switchingUser = false;            // the session was disconnected for another account
   };
 
 }

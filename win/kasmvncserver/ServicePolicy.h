@@ -17,6 +17,7 @@
 #include <stdint.h>
 
 #include <string>
+#include <vector>
 
 namespace kasmwin {
 
@@ -63,6 +64,54 @@ namespace kasmwin {
     uint64_t nextAt;
   };
 
+  // Capture that Windows blocks far past its timeout. After a mode change
+  // the Kasm virtual display can stop delivering frames while
+  // AcquireNextFrame, asked to wait a few milliseconds, holds the thread
+  // for seconds; the worker's one thread then serves no input and no new
+  // connections. Two slow attempts in a row mark the output stalled: it is
+  // then tried only after a pause, doubling from initialMs to maxMs, until
+  // an attempt returns in time.
+  class CaptureStall {
+  public:
+    enum class Change { None, Began, Ended };
+
+    CaptureStall(uint64_t slowMs = 1000, uint64_t initialMs = 1000, uint64_t maxMs = 10000)
+      : slow(slowMs), initial(initialMs ? initialMs : 1),
+        maximum(maxMs < initial ? initial : maxMs), delay(initial) {}
+
+    // Whether to attempt capture at 'now' (milliseconds, monotonic).
+    bool due(uint64_t now) const { return !isStalled || now >= nextAt; }
+    bool stalled() const { return isStalled; }
+
+    // Records an attempt that ended at 'now' and took 'tookMs'.
+    Change attempted(uint64_t now, uint64_t tookMs) {
+      if (tookMs < slow) {
+        slowRun = 0;
+        if (!isStalled)
+          return Change::None;
+        isStalled = false;
+        delay = initial;
+        nextAt = 0;
+        return Change::Ended;
+      }
+      if (slowRun < 2)
+        slowRun++;
+      if (!isStalled && slowRun < 2)
+        return Change::None;
+      const bool began = !isStalled;
+      isStalled = true;
+      nextAt = now + delay;
+      delay = delay * 2 < maximum ? delay * 2 : maximum;
+      return began ? Change::Began : Change::None;
+    }
+
+  private:
+    uint64_t slow, initial, maximum, delay;
+    uint64_t nextAt = 0;
+    unsigned slowRun = 0;
+    bool isStalled = false;
+  };
+
   // What the service does with its worker, given the console session.
   enum class WorkerAction {
     None,     // keep things as they are
@@ -86,6 +135,16 @@ namespace kasmwin {
     if (!workerRunning)
       return WorkerAction::Start;
     return workerSession == consoleSession ? WorkerAction::None : WorkerAction::Restart;
+  }
+
+  // A worker exit Windows caused, not the worker: the session it ran in
+  // was signed out or torn down (DBG_TERMINATE_PROCESS), or it got the
+  // console's close or logoff signal (STATUS_CONTROL_C_EXIT). Not reported
+  // as a worker failure; the restart backoff still applies, so a session
+  // that keeps ending the worker does not make it spin.
+  inline bool endedByWindows(uint32_t exitCode)
+  {
+    return exitCode == 0x40010004u || exitCode == 0xC000013Au;
   }
 
   inline bool sameDesktopName(const std::string& a, const char* b)
@@ -121,6 +180,75 @@ namespace kasmwin {
 
   // Quotes one argument so that CommandLineToArgvW and the C runtime
   // read it back unchanged.
+  // Who may connect to a worker. A worker shows exactly one Windows
+  // session. owner: the SID of the account signed in to it, empty while it
+  // shows the sign-in screen. user: the SID of the web login's Windows
+  // account, empty when the login is not a Windows account. Nobody watches
+  // or drives another account's session, whatever their KasmVNC role;
+  // anyone who authenticated may see the sign-in screen, to sign in there
+  // or through single sign-on.
+  //
+  // switchable: the owner's session may be switched away from (see
+  // userSwitchable()). Then any Windows account may connect, to see the lock
+  // screen and switch user, as anyone at a locked PC may.
+  inline bool consoleAccessAllowed(const std::vector<unsigned char>& owner,
+                                   const std::vector<unsigned char>& user,
+                                   bool switchable = false)
+  {
+    return owner.empty() || (!user.empty() && (owner == user || switchable));
+  }
+
+  // Whether another account may switch user away from the session's owner:
+  // single sign-on is on (it signs the other account in), the session is
+  // locked (nobody is using it) and none of the owner's web connections is
+  // open. The owner's programs keep running in the disconnected session.
+  inline bool userSwitchable(bool ssoOn, bool locked, unsigned ownerClients)
+  {
+    return ssoOn && locked && ownerClients == 0;
+  }
+
+  // Locks the session once the web connections that used it have been gone
+  // for a grace period, so a desktop a browser left behind does not stay
+  // unlocked on the console (single sign-on unlocks it again at the next
+  // login). Only a session some web connection used is locked: someone
+  // working at the PC itself, with no browser ever connected, is left alone.
+  // The grace period lets a page reload reconnect without a lock.
+  class IdleLock {
+  public:
+    explicit IdleLock(uint64_t graceMs) : grace(graceMs) {}
+
+    // Call periodically. clients: authenticated web connections now.
+    // signedIn: an account is signed in to the session; locked: the session
+    // is locked. Returns true once, when the session should be locked now.
+    bool update(uint64_t now, unsigned clients, bool signedIn, bool locked) {
+      if (!signedIn || locked) {
+        used = pending = false;
+        return false;
+      }
+      if (clients > 0) {
+        used = true;
+        pending = false;
+        return false;
+      }
+      if (!used)
+        return false;
+      if (!pending) {
+        pending = true;
+        deadline = now + grace;
+      }
+      if (now < deadline)
+        return false;
+      used = pending = false;
+      return true;
+    }
+
+  private:
+    uint64_t grace;
+    bool used = false;      // a web connection used the signed-in session
+    bool pending = false;   // the last one closed; deadline is set
+    uint64_t deadline = 0;
+  };
+
   inline std::string quoteArgument(const std::string& arg)
   {
     if (!arg.empty() && arg.find_first_of(" \t\n\v\"") == std::string::npos)

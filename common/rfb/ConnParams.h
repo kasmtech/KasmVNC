@@ -125,6 +125,7 @@ namespace rfb {
     bool supportsDisconnectNotify;
     bool supportsDirectMouse;
     bool supportsTouchEvents{false};
+    bool supportsConnectionQuery{false};
 
     bool supportsWebRTCMedia;
 

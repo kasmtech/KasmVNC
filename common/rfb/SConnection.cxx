@@ -337,10 +337,7 @@ void SConnection::approveConnection(bool accept, const char* reason)
     } else {
       os->writeU32(secResultFailed);
       if (!cp.beforeVersion(3,8)) { // 3.8 onwards have failure message
-        if (reason)
-          os->writeString(reason);
-        else
-          os->writeString("Authentication failure");
+        os->writeString(reason ? reason : "Connection refused");
       }
     }
     os->flush();
@@ -354,9 +351,9 @@ void SConnection::approveConnection(bool accept, const char* reason)
   } else {
     state_ = RFBSTATE_INVALID;
     if (reason)
-      throw AuthFailureException(reason);
+      throw ConnRefusedException(reason);
     else
-      throw AuthFailureException();
+      throw ConnRefusedException();
   }
 }
 

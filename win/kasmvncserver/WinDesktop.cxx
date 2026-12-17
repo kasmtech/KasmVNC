@@ -8,12 +8,17 @@
 
 #include "WinDesktop.h"
 
+#include <algorithm>
 #include <io.h>
 #include <stdio.h>
 #include <string.h>
 #include <vector>
 
+#include <wtsapi32.h>
+
 #include <network/TcpSocket.h>
+#include <network/identity.h>
+#include <network/websocket_reconnect.h>
 #include <rfb/Configuration.h>
 #include <rfb/LogWriter.h>
 #include <rfb/ServerCore.h>
@@ -21,7 +26,9 @@
 #include <rfb/ledStates.h>
 #include <rfb/screenTypes.h>
 
+#include "EventLog.h"
 #include "ServicePolicy.h"
+#include "SsoBroker.h"
 
 using namespace kasmwin;
 using namespace network;
@@ -85,6 +92,8 @@ WinDesktop::WinDesktop(std::list<SocketListener*> listeners_,
   // boot).
   inputDesktop.sync();
   updateClipboardGate();
+  ProcessIdToSessionId(GetCurrentProcessId(), &ownSession);
+  refreshSessionOwner();
 
   // The framebuffer must exist before the server: clients get its size in
   // ServerInit.
@@ -121,6 +130,9 @@ WinDesktop::WinDesktop(std::list<SocketListener*> listeners_,
 
 WinDesktop::~WinDesktop()
 {
+  holdDisplay(false);
+  if (powerRequest)
+    CloseHandle(powerRequest);
   clipboard.stop();
   input.releaseAll();
   delete server;
@@ -249,6 +261,27 @@ void WinDesktop::initVirtualDisplay()
 
   rfb::ScreenSet layout;
   layout.add_screen(rfb::Screen(0, 0, 0, w, h, 0));
+
+  // Under the service, keep the monitors as they are: a previous client
+  // may have resized them, and resizing back to VirtualDisplaySize here
+  // lands while Windows attaches the session to the console (a reconnect
+  // after sign-in). The driver re-creates a resized monitor, and Windows
+  // can then stop committing modes on the adapter until a reboot. The
+  // next client sets its own size anyway.
+  std::vector<VirtualDisplay::Request> have;
+  if (serviceWorker && vdisplay->current(have) && !have.empty()) {
+    rfb::ScreenSet adopted;
+    w = h = 0;
+    for (const VirtualDisplay::Request& r : have) {
+      adopted.add_screen(rfb::Screen(r.id, r.x, r.y, r.width, r.height, 0));
+      w = std::max(w, r.x + r.width);
+      h = std::max(h, r.y + r.height);
+    }
+    layout = adopted;
+    vlog.info("Keeping the service's %u virtual monitor(s), %dx%d",
+              (unsigned)have.size(), w, h);
+  }
+
   if (!applyVirtualLayout(w, h, layout))
     throw rdr::Exception("virtual_display: cannot create the virtual "
                          "monitor: %s", vdisplay->lastError().c_str());
@@ -352,6 +385,8 @@ void WinDesktop::followInputDesktop()
 {
   if (!inputDesktop.sync())
     return;
+  // A sign-in switches to the user's desktop: settle who may see it first.
+  enforceSessionOwner();
   updateClipboardGate();
   // Duplications belong to the desktop they were made on: recreate them
   // through the capture's recovery path. Outputs that are closed are
@@ -363,6 +398,250 @@ void WinDesktop::followInputDesktop()
   }
   if (server && running)
     server->add_changed(pb->getRect());
+}
+
+///////////////////////////////////////////////////////////////////////////
+// Console session access
+//
+// A worker shows one Windows session. With identity_source os every web
+// login is a Windows account, and only the account signed in to this
+// session may connect: anyone else would watch and drive another person's
+// desktop. Anyone who authenticated may see the sign-in screen.
+//
+// With single sign-on, a session its browsers left is locked after a grace
+// period (IdleLock), and another account may switch user away from a locked
+// session nobody is connected to, as anyone at a locked PC may: the worker
+// disconnects the session (its programs keep running) and single sign-on
+// signs the other account in at the sign-in screen that follows.
+
+namespace {
+  std::wstring wideUtf8(const std::string& s)
+  {
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
+    std::wstring w(n > 0 ? n : 0, L'\0');
+    if (n > 0)
+      MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), &w[0], n);
+    return w;
+  }
+
+  std::string narrowUtf8(const std::wstring& w)
+  {
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    std::string s(n > 0 ? n : 0, '\0');
+    if (n > 0)
+      WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &s[0], n, nullptr, nullptr);
+    return s;
+  }
+
+  // A user account's SID, or empty.
+  std::vector<unsigned char> lookupUserSid(const std::wstring& name)
+  {
+    BYTE buf[SECURITY_MAX_SID_SIZE];
+    DWORD sidLen = sizeof(buf), domLen = 0;
+    SID_NAME_USE use;
+    LookupAccountNameW(nullptr, name.c_str(), buf, &sidLen, nullptr, &domLen, &use);
+    std::wstring dom(domLen ? domLen : 1, L'\0');
+    sidLen = sizeof(buf);
+    if (name.empty() ||
+        !LookupAccountNameW(nullptr, name.c_str(), buf, &sidLen, &dom[0], &domLen, &use) ||
+        use != SidTypeUser)
+      return {};
+    return std::vector<unsigned char>(buf, buf + GetLengthSid(buf));
+  }
+
+  // The client's IP from the server's connection label (user@ip_id), as
+  // the connect audit record has it.
+  std::string clientIp(const char* label)
+  {
+    std::string a = label ? label : "";
+    if (const auto at = a.rfind('@'); at != std::string::npos)
+      a.erase(0, at + 1);
+    if (const auto us = a.rfind('_'); us != std::string::npos)
+      a.resize(us);
+    return a;
+  }
+
+  // Never equal to a real SID: when the owner cannot be determined, nobody
+  // is let in (fail closed).
+  const std::vector<unsigned char> unknownOwner = { 0 };
+}
+
+const std::vector<unsigned char>& WinDesktop::accountSid(const std::string& name)
+{
+  auto it = sidCache.find(name);
+  if (it == sidCache.end())
+    it = sidCache.emplace(name, lookupUserSid(wideUtf8(name))).first;
+  return it->second;
+}
+
+void WinDesktop::refreshSessionOwner()
+{
+  std::vector<unsigned char> sid;
+  std::string name;
+  bool locked = false;
+  WTSINFOEXW* info = nullptr;
+  DWORD bytes = 0;
+  if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, ownSession, WTSSessionInfoEx,
+                                  (LPWSTR*)&info, &bytes) && info && info->Level == 1) {
+    const WTSINFOEX_LEVEL1_W& l1 = info->Data.WTSInfoExLevel1;
+    const std::wstring user = l1.UserName, domain = l1.DomainName;
+    if (!user.empty()) {
+      locked = l1.SessionFlags == WTS_SESSIONSTATE_LOCK;
+      const std::wstring full = domain.empty() ? user : domain + L"\\" + user;
+      name = narrowUtf8(full);
+      sid = lookupUserSid(full);
+      if (sid.empty())
+        sid = unknownOwner;
+    }
+  } else {
+    name = "(unknown)";
+    sid = unknownOwner;
+  }
+  if (info)
+    WTSFreeMemory(info);
+  if (sid != ownerSid) {
+    vlog.info("Session %lu: %s", ownSession,
+              sid.empty() ? "nobody is signed in" : ("signed in: " + name).c_str());
+    sidCache.clear();
+  }
+  ownerSid = sid;
+  ownerName = name;
+  ownerLocked = locked;
+}
+
+void WinDesktop::countClients(unsigned& owner, unsigned& other)
+{
+  owner = other = 0;
+  if (!server)
+    return;
+  // Counts; drops nobody.
+  server->closeClientsIf(
+    [&](const std::string& user, const char*) {
+      if (!ownerSid.empty() && accountSid(user) == ownerSid)
+        owner++;
+      else
+        other++;
+      return false;
+    },
+    "");
+}
+
+bool WinDesktop::switchable(unsigned ownerClients) const
+{
+  return !ownerSid.empty() && ownerSid != unknownOwner &&
+         userSwitchable(sso::active(), ownerLocked, ownerClients);
+}
+
+// Locks the console session; LockWorkStation from this SYSTEM process in
+// the session, or, should Windows refuse that, disconnecting the session,
+// which also leaves its programs running behind the sign-in screen.
+void WinDesktop::lockSession()
+{
+  const char* method = "lock";
+  if (!LockWorkStation()) {
+    const DWORD err = GetLastError();
+    if (!WTSDisconnectSession(WTS_CURRENT_SERVER_HANDLE, ownSession, FALSE)) {
+      vlog.error("Cannot lock session %lu (LockWorkStation error %lu, WTSDisconnectSession error %lu)",
+                 ownSession, err, GetLastError());
+      return;
+    }
+    vlog.info("LockWorkStation failed (error %lu); disconnected session %lu instead", err, ownSession);
+    method = "disconnect";
+  }
+  vlog.info("Locked %s's session %lu: its web connections closed", ownerName.c_str(), ownSession);
+  events::consoleLocked(ownerName, ownSession, method);
+}
+
+// Switch user: disconnects the owner's locked session for another
+// account's web login. The console moves to a new session with the
+// sign-in screen; the service restarts the worker there, the web clients
+// reconnect (closeClientsForReconnect) and single sign-on signs the
+// account in.
+void WinDesktop::switchUser(const std::string& user)
+{
+  std::string ip;
+  server->closeClientsIf(
+    [&](const std::string& u, const char* address) {
+      if (u == user && ip.empty())
+        ip = clientIp(address);
+      return false;
+    },
+    "");
+  vlog.info("Switching user: disconnecting %s's locked session %lu for %s", ownerName.c_str(), ownSession,
+            user.c_str());
+  if (!WTSDisconnectSession(WTS_CURRENT_SERVER_HANDLE, ownSession, FALSE)) {
+    vlog.error("Cannot disconnect session %lu to switch user (error %lu)", ownSession, GetLastError());
+    sso::clearSwitchRequest();
+    return;
+  }
+  sso::handOffSwitchTicket();
+  switchingUser = true;
+  events::consoleUserSwitched(ip, user, ownerName, ownSession);
+}
+
+bool WinDesktop::authorizeUser(const char* user, const char* address,
+                               std::string& reason)
+{
+  if (!kasm_identity_os())
+    return true;
+  refreshSessionOwner();
+  unsigned own = 0, other = 0;
+  countClients(own, other);
+  if (consoleAccessAllowed(ownerSid, accountSid(user ? user : ""), switchable(own)))
+    return true;
+  const std::string ip = clientIp(address);
+  vlog.info("Refused %s from %s: %s is signed in to session %lu", user ? user : "",
+            ip.c_str(), ownerName.c_str(), ownSession);
+  events::consoleAccessRefused(ip, user ? user : "", ownerName, ownSession);
+  reason = "Another Windows account is signed in to this computer";
+  return false;
+}
+
+// Closes the connections the session's current owner does not allow: a
+// sign-in at the console, or through single sign-on, while others watched
+// the sign-in screen.
+void WinDesktop::enforceSessionOwner()
+{
+  nextOwnerCheck = GetTickCount64() + 1000;
+  if (!server || !kasm_identity_os())
+    return;
+  refreshSessionOwner();
+  unsigned own = 0, other = 0;
+  countClients(own, other);
+  if (sso::active() && !switchingUser &&
+      idleLock.update(GetTickCount64(), own + other, !ownerSid.empty(), ownerLocked)) {
+    lockSession();
+    refreshSessionOwner();
+  }
+  if (ownerSid.empty())
+    return;
+  const bool sw = switchable(own);
+  if (sw && !switchingUser) {
+    const std::string req = sso::switchRequest();
+    bool connected = false;
+    if (!req.empty())
+      server->closeClientsIf(
+        [&](const std::string& user, const char*) {
+          connected |= user == req;
+          return false;
+        },
+        "");
+    if (connected) {
+      switchUser(req);
+      return;
+    }
+  }
+  server->closeClientsIf(
+    [this, sw](const std::string& user, const char* address) {
+      if (consoleAccessAllowed(ownerSid, accountSid(user), sw))
+        return false;
+      const std::string ip = clientIp(address);
+      vlog.info("Closing %s from %s: %s signed in to session %lu", user.c_str(), ip.c_str(),
+                ownerName.c_str(), ownSession);
+      events::consoleAccessEnded(ip, user, ownerName, ownSession);
+      return true;
+    },
+    "Another Windows account signed in to this computer");
 }
 
 void WinDesktop::updateClipboardGate()
@@ -543,12 +822,40 @@ void WinDesktop::captureOnce(unsigned timeoutMs)
       }
     }
 
+    // A stalled output is tried only now and then: each attempt can hold
+    // this thread for seconds, and input and connections wait meanwhile.
+    if (!o.stall.due(GetTickCount64()))
+      continue;
+
     // Each output writes straight into its own part of the framebuffer.
     rdr::U8* base = fb + ((size_t)o.rect.tl.y * stride + o.rect.tl.x) * 4;
     CaptureUpdate update;
-    DxgiCapture::Result r = c.acquire(waited ? 0 : timeoutMs, base, stride,
-                                      update);
+    const unsigned asked = waited ? 0 : timeoutMs;
+    const ULONGLONG started = GetTickCount64();
+    DxgiCapture::Result r = c.acquire(asked, base, stride, update);
     waited = true;
+    const ULONGLONG ended = GetTickCount64();
+    switch (o.stall.attempted(ended, ended - started)) {
+    case CaptureStall::Change::Began: {
+      char msg[512];
+      snprintf(msg, sizeof(msg),
+               "%s: Windows held a capture %llu ms (asked to wait %u ms) and "
+               "delivers no frames. Capture is retried every few seconds; "
+               "connections and input are served meanwhile. If the screen "
+               "stays black, restart Windows.",
+               o.gdiName.empty() ? c.outputName().c_str() : o.gdiName.c_str(),
+               (unsigned long long)(ended - started), asked);
+      vlog.error("%s", msg);
+      events::virtualDisplayStalled(msg);
+      break;
+    }
+    case CaptureStall::Change::Ended:
+      vlog.info("%s: capture returns in time again",
+                o.gdiName.empty() ? c.outputName().c_str() : o.gdiName.c_str());
+      break;
+    case CaptureStall::Change::None:
+      break;
+    }
 
     switch (r) {
     case DxgiCapture::Result::NoChange:
@@ -609,6 +916,8 @@ void WinDesktop::run()
     pollSockets(running ? 0 : (timeout > 0 && timeout < 100 ? timeout : 100));
     drainWakeup();
     followInputDesktop();
+    if (GetTickCount64() >= nextOwnerCheck)
+      enforceSessionOwner();
     if (clipboardOn)
       clipboard.poll(server);
 
@@ -631,16 +940,60 @@ void WinDesktop::run()
       pollSockets(0);
     }
   }
+  // The service stops this worker when the console moves to another
+  // session and starts one there at once: the web clients should connect
+  // again by themselves, as after a dropped connection.
+  if (serviceWorker && WTSGetActiveConsoleSessionId() != ownSession) {
+    vlog.info("The console moved to another session; asking the web clients to reconnect");
+    // Also as the websocket close code: the notice below can be lost.
+    ws_request_reconnect();
+    server->closeClientsForReconnect("The Windows console moved to another session");
+    // Let the notices reach the websocket layer before the process exits.
+    const ULONGLONG until = GetTickCount64() + 300;
+    while (GetTickCount64() < until)
+      pollSockets(50);
+  }
   vlog.info("Event loop stopped");
 }
 
 ///////////////////////////////////////////////////////////////////////////
 // SDesktop
 
+void WinDesktop::holdDisplay(bool hold)
+{
+  if (!powerRequest) {
+    if (!hold)
+      return;
+    static wchar_t reason[] = L"KasmVNC: a browser is connected to this desktop";
+    REASON_CONTEXT ctx = {};
+    ctx.Version = POWER_REQUEST_CONTEXT_VERSION;
+    ctx.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING;
+    ctx.Reason.SimpleReasonString = reason;
+    powerRequest = PowerCreateRequest(&ctx);
+    if (powerRequest == INVALID_HANDLE_VALUE)
+      powerRequest = nullptr;
+    if (!powerRequest) {
+      vlog.error("PowerCreateRequest failed (error %lu)", GetLastError());
+      return;
+    }
+  }
+  if (hold) {
+    // Turns a display that is already off back on, then keeps it on.
+    SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+    if (!PowerSetRequest(powerRequest, PowerRequestDisplayRequired) ||
+        !PowerSetRequest(powerRequest, PowerRequestSystemRequired))
+      vlog.error("PowerSetRequest failed (error %lu)", GetLastError());
+  } else {
+    PowerClearRequest(powerRequest, PowerRequestDisplayRequired);
+    PowerClearRequest(powerRequest, PowerRequestSystemRequired);
+  }
+}
+
 void WinDesktop::start(rfb::VNCServer* /*vs*/)
 {
   vlog.debug("First client connected, starting capture");
   running = true;
+  holdDisplay(true);
   reopenOutputs();
 }
 
@@ -648,6 +1001,7 @@ void WinDesktop::stop()
 {
   vlog.debug("Last client gone, pausing capture");
   running = false;
+  holdDisplay(false);
   input.releaseAll();
   // Free the duplications (and their GPU resources) while nobody watches.
   // virtual_display keeps the monitors, so windows stay where they are.
