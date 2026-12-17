@@ -511,7 +511,7 @@ namespace {
     bool configOk;
     bool stopping = false;  // stopWorker() in progress: the exit is expected
     PolicyWatcher policyWatcher;
-    HANDLE job = nullptr;
+    HANDLE workerJob = nullptr;   // the running worker's own job (newWorkerJob)
     HANDLE workerStop = nullptr;
     HANDLE sasEvent = nullptr;
     PROCESS_INFORMATION worker = {};
@@ -531,17 +531,6 @@ namespace {
 
   bool Supervisor::init()
   {
-    // Kill-on-close: if the service process dies, so does its worker.
-    job = CreateJobObjectW(nullptr, nullptr);
-    if (!job) {
-      vlog.error("%s", lastErrorText("CreateJobObject").c_str());
-      return false;
-    }
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
-                                              JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
-    SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
-
     // Inheritable, but only into the worker (PROC_THREAD_ATTRIBUTE_HANDLE_LIST).
     SECURITY_ATTRIBUTES sa = { sizeof(sa), nullptr, TRUE };
     workerStop = CreateEventW(&sa, TRUE, FALSE, nullptr);
@@ -650,10 +639,9 @@ namespace {
       vlog.info("Removing the virtual monitors");
       vdisplay.reset();
     }
-    if (job) CloseHandle(job);
     if (workerStop) CloseHandle(workerStop);
     if (sasEvent) CloseHandle(sasEvent);
-    job = workerStop = sasEvent = nullptr;
+    workerStop = sasEvent = nullptr;
   }
 
   // virtual_display: the service owns the monitors. Monitor 0 exists from
@@ -751,15 +739,39 @@ namespace {
     return h;
   }
 
+  // Kill-on-close: if the service process dies, so does its worker. Each
+  // worker gets a new job: Windows ties a job to the session of the first
+  // process put in it and refuses (error 5) a process of any other session,
+  // so a job kept for the service's lifetime refused every worker once the
+  // console had moved to another session.
+  static HANDLE newWorkerJob()
+  {
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (!job) {
+      vlog.error("%s", lastErrorText("CreateJobObject").c_str());
+      return nullptr;
+    }
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
+                                              JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+      vlog.error("%s", lastErrorText("SetInformationJobObject").c_str());
+      CloseHandle(job);
+      return nullptr;
+    }
+    return job;
+  }
+
   bool Supervisor::startWorker(DWORD session)
   {
-    HANDLE self = nullptr, restricted = nullptr;
+    HANDLE self = nullptr, restricted = nullptr, job = nullptr;
     // The single sign-on hand-off (SsoHandoff.h): a pipe this worker may
     // write for the next one, and the ticket the previous one wrote.
     HANDLE outRead = nullptr, outWrite = nullptr, inRead = nullptr;
     void* env = nullptr;
     HANDLE log = nullptr;
     LPPROC_THREAD_ATTRIBUTE_LIST attrs = nullptr;
+    BOOL attrsInit = FALSE;   // DeleteProcThreadAttributeList only after a successful Initialize
     bool ok = false;
     std::string why;
     auto fail = [&](const std::string& message) {
@@ -809,17 +821,19 @@ namespace {
         }
       }
 
-      // The worker joins the kill-on-close job as it is created: assigning
-      // it afterwards failed (error 5) for workers started as a new
-      // console session came up, which then outlived a crashed service.
+      // The worker joins its job as it is created, so it is never running
+      // outside it. Without a job it still starts: only a crash of the
+      // service would then leave it running.
+      job = newWorkerJob();
+      const DWORD nattrs = job ? 2 : 1;
       SIZE_T size = 0;
-      InitializeProcThreadAttributeList(nullptr, 2, 0, &size);
+      InitializeProcThreadAttributeList(nullptr, nattrs, 0, &size);
       attrs = (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0, size);
-      if (!attrs || !InitializeProcThreadAttributeList(attrs, 2, 0, &size) ||
+      if (!attrs || !(attrsInit = InitializeProcThreadAttributeList(attrs, nattrs, 0, &size)) ||
           !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit.data(),
                                      inherit.size() * sizeof(HANDLE), nullptr, nullptr) ||
-          !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job,
-                                     sizeof(job), nullptr, nullptr)) {
+          (job && !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job,
+                                             sizeof(job), nullptr, nullptr))) {
         fail(lastErrorText("UpdateProcThreadAttribute"));
         break;
       }
@@ -854,23 +868,23 @@ namespace {
                                     env, dir.c_str(), &si.StartupInfo, &pi);
       };
       bool created = create();
-      if (!created && GetLastError() == ERROR_ACCESS_DENIED) {
-        // Should the job refuse the worker, a worker outside it beats none:
-        // only a crash of the service would then leave it running.
-        vlog.error("%s; starting the worker outside the service's job",
+      if (!created && job && GetLastError() == ERROR_ACCESS_DENIED) {
+        // Should the job still refuse the worker, a worker outside it beats
+        // none: only a crash of the service would then leave it running.
+        vlog.error("%s; starting the worker outside a job",
                    lastErrorText("CreateProcessAsUser with the job").c_str());
+        CloseHandle(job);
+        job = nullptr;
         DeleteProcThreadAttributeList(attrs);
+        attrsInit = FALSE;
         SIZE_T one = 0;
         InitializeProcThreadAttributeList(nullptr, 1, 0, &one);
-        if (one <= size && InitializeProcThreadAttributeList(attrs, 1, 0, &one) &&
+        if (one <= size && (attrsInit = InitializeProcThreadAttributeList(attrs, 1, 0, &one)) &&
             UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit.data(),
-                                      inherit.size() * sizeof(HANDLE), nullptr, nullptr)) {
+                                      inherit.size() * sizeof(HANDLE), nullptr, nullptr))
           created = create();
-        } else {
-          HeapFree(GetProcessHeap(), 0, attrs);   // not initialized: no Delete
-          attrs = nullptr;
+        else
           SetLastError(ERROR_ACCESS_DENIED);
-        }
       }
       if (!created) {
         fail(lastErrorText("CreateProcessAsUser"));
@@ -884,6 +898,10 @@ namespace {
         CloseHandle(handoffRead);
       handoffRead = outRead;
       outRead = nullptr;
+      if (workerJob)
+        CloseHandle(workerJob);   // a reaped worker's job (closed there); defensive
+      workerJob = job;
+      job = nullptr;
       worker = pi;
       workerSession = session;
       workerStarted = GetTickCount64();
@@ -896,9 +914,11 @@ namespace {
       events::workerStartFailed(why);
 
     if (attrs) {
-      DeleteProcThreadAttributeList(attrs);
+      if (attrsInit)
+        DeleteProcThreadAttributeList(attrs);
       HeapFree(GetProcessHeap(), 0, attrs);
     }
+    if (job) CloseHandle(job);   // a failed start: no process in it
     // The worker has its own copies; a failed start drops them all.
     if (outRead) CloseHandle(outRead);
     if (outWrite) CloseHandle(outWrite);
@@ -1031,6 +1051,11 @@ namespace {
       events::workerFailed(worker.dwProcessId, code, ran / 1000, restartBackoff.remaining(now));
     CloseHandle(worker.hProcess);
     worker = PROCESS_INFORMATION();
+    // The worker has exited; closing its job ends anything it left in it.
+    if (workerJob) {
+      CloseHandle(workerJob);
+      workerJob = nullptr;
+    }
   }
 
   void Supervisor::handleSas()
