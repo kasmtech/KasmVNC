@@ -1,7 +1,9 @@
-# Windows MSI installer: recommendation
+# Windows MSI installer
 
-Status: **proposal, not implemented.** Nothing here is built yet. It needs
-the decisions in [section 7](#7-decisions-needed-before-implementing) first.
+Status: **decided 2026-12-17, implementation started.** The decisions are in
+[section 0](#0-decisions); where an older recommendation below differs, the
+decision wins and the section says so. The questions for legal in
+[section 7.1](#71-for-kasm-legalcompliance) are still open.
 
 Evidence labels, as in the other Windows docs: **[V]** verified (repository
 code read, a command run here, or a cited page), **[I]** inference,
@@ -10,13 +12,35 @@ Licensing, agreement and redistribution questions are listed for Kasm
 legal/compliance in [section 7.1](#71-for-kasm-legalcompliance); nothing here
 is a legal conclusion.
 
+## 0. Decisions
+
+Made by the product owner on 2026-12-17:
+
+| Topic | Decision |
+|---|---|
+| Driver delivery | Package registry pin (section 3). The driver project gets its own pipeline to build, sign and publish the package. |
+| Signing order | First a working, tested MSI (unsigned). Then sign it, and the Kasm binaries, with Kasm's EV certificate and test installing on a machine with Secure Boot on. That test also answers whether the EV-only driver signature is enough (driver `docs/signing.md` §3B). |
+| Features | **Virtual Display** and **SSO** are checkboxes, **checked by default**, each with a short explanation in the feature tree. Silent install: `INSTALL_VIRTUAL_DISPLAY=0/1`, `INSTALL_SSO=0/1` (default 1). |
+| Session mode default | New value `windows.session_mode: auto`, the Windows default: `virtual_display` when the driver is installed, otherwise `console`. An explicit `virtual_display` without the driver is an error that says how to fix it. |
+| Authentication default | `security.authentication.identity_source: os` on Windows (web logins are Windows accounts). Owners: `BUILTIN\Administrators`; users: the local group **`KasmVNC Users`**, created by the installer (and by `-InstallService`), removed at uninstall only if empty; viewers: none. |
+| SSO default | New value `windows.sso.mode: auto`, the Windows default: `password` when the credential provider is registered and `identity_source` is `os`, otherwise `none`. An explicit `password` without the provider logs Admin event 1050. |
+| VC++ runtime | **Prerequisite**, not shipped with KasmVNC: Kasm does not own runtime security updates. The MSI refuses to install without a new enough Visual C++ v14 redistributable (section 4.4). |
+| Third-party DLLs | Not signed with Kasm's certificate. Only Kasm's own binaries are signed: `kasmvncserver.exe`, `kasmvncpasswd.exe`, `KasmVNCCredentialProvider.dll`. |
+| Supported OS | Windows 11 **25H2** and later (build 26200 [I: build number to confirm on Microsoft's release information page]); Windows Server **2019** and later. On Windows Server the Virtual Display feature is not offered (attestation-signed drivers are not accepted there [V, S11]); the server runs in `console` mode. |
+| Service | Started at the end of install. |
+| Firewall | Program rule, Domain and Private profiles. |
+| Uninstall | Offers removing `%ProgramData%\KasmVNC` (`PURGEDATA=1`; default keeps it). |
+| Version | The MSI version is the KasmVNC version (tag `v1.5.2` → `1.5.2`); branch builds use the next version, same-version upgrades allowed, the pipeline number in the ignored fourth field (section 5.6). |
+| S3 | The zip and the MSI are both uploaded. |
+| Runner | `kasm-windows2022` set-up (protected runner, enabling it for KasmVNC, WiX and signing tools) is walked through with the user when the signed job is built. |
+
 ## 1. Summary
 
 | Question | Recommendation |
 |---|---|
 | How the driver gets in | **Not a submodule.** The driver project publishes a built, signed driver package to its GitLab package registry, by version. KasmVNC pins version + SHA-256 in a file in the repository, and the MSI job downloads and verifies it. The copied `kvd_ioctl.h` stays copied, and a CI check compares it with the header inside the pinned package. |
 | Tooling | **WiX Toolset v7** (`wix` .NET tool or SDK-style `.wixproj`, version pinned; its binary-release EULA and maintenance fee go to legal first), hand-written `.wxs` in `win/installer/`. One per-machine x64 MSI, no bootstrapper. Service, Event Log manifest, credential provider, firewall rule and folder ACLs are declarative MSI tables. Only the driver needs a custom action: new `kasmvncserver.exe -InstallDriver` / `-UninstallDriver` verbs that call SetupAPI, not `pnputil` text parsing. |
-| VC++ runtime | **App-local** (a decision: Microsoft recommends the central redistributable instead): copy the four runtime DLLs the binaries import next to them, in the zip too. This fixes 0xC0000135 without a bootstrapper, so the MSI stays deployable by Group Policy; Kasm then owns shipping runtime security fixes. |
+| VC++ runtime | **Prerequisite** (decided; section 0): the MSI checks for the Visual C++ v14 redistributable and refuses to install without it. The zip documents it. |
 | Pipeline | Keep `windows_x64_build` on the hosted runner. Add an MSI job: unsigned on the hosted runner for every branch, signed on Kasm's own Windows runner for protected refs only (DigiCert KeyLocker, as kasm-desktop-service and the driver draft do). Add an install/upgrade/uninstall test job on a fresh hosted runner. Upload the MSI from the existing Linux upload job. |
 | ADMX/ADML | In the MSI under `policy\` (as in the zip today), plus a separate `KasmVNC-policy-templates_<version>.zip` download for the domain central store. Copying into `%WINDIR%\PolicyDefinitions` is an optional feature, off by default. |
 
@@ -29,11 +53,11 @@ From `win/CMakeLists.txt`, `win/credprov/CMakeLists.txt`, `Service.cxx`,
 |---|---|---|
 | `kasmvncserver.exe`, `kasmvncpasswd.exe` | `cmake --install` | Feature **Server** (required), `[ProgramFiles64Folder]KasmVNC` |
 | vcpkg DLLs (FFmpeg, OpenSSL, x264, x265, libdatachannel, …; 28 in the current install tree) | copied next to the exe by vcpkg applocal | Server |
-| VC++ runtime: `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`, `MSVCP140.dll`, `MSVCP140_ATOMIC_WAIT.dll` | **missing**: the cause of 0xC0000135 on clean machines. `dumpbin /dependents` over every exe/DLL in the install tree lists exactly these four [V]. The UCRT is part of Windows 10 and later [V, S6] | Server, app-local (section 4.4) |
+| VC++ runtime: `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`, `MSVCP140.dll`, `MSVCP140_ATOMIC_WAIT.dll` | **missing**: the cause of 0xC0000135 on clean machines. `dumpbin /dependents` over every exe/DLL in the install tree lists exactly these four [V]. The UCRT is part of Windows 10 and later [V, S6] | Not shipped: a prerequisite the MSI checks for (section 4.4) |
 | `kasmvnc_defaults.yaml`, `kasmvnc_windows.yaml` | `cmake --install` | Server. Never edited by admins; overwritten on upgrade |
 | `kasmvnc-events.man` | `cmake --install`; registered by `-InstallService` with `wevtutil im` | Server; registered by the MSI (section 4.3) |
 | `www\` (kasmweb `dist`) | `build_www` artifact | Server. About 100+ files, harvested at build time |
-| `KasmVNCCredentialProvider.dll` | `win/credprov`, static CRT (LogonUI cannot load app-local CRT DLLs) | Feature **SSO**, off by default |
+| `KasmVNCCredentialProvider.dll` | `win/credprov`, static CRT (LogonUI cannot load app-local CRT DLLs) | Feature **SSO**, on by default |
 | Credential provider registration | `-InstallCredentialProvider`: two HKLM registry keys | SSO, as MSI registry rows |
 | Kasm Virtual Display driver: `KasmVirtualDisplay.inf`, `.dll`, `.cat` | driver repo; installed by hand with `pnputil` | Feature **VirtualDisplay**, files under `driver\`, staged by a custom action |
 | `policy\KasmVNC.admx`, `policy\en-US\KasmVNC.adml` | `cmake --install` | Server (files only). Optional feature **PolicyTemplatesLocal** copies them to `%WINDIR%\PolicyDefinitions` |
@@ -43,7 +67,7 @@ From `win/CMakeLists.txt`, `win/credprov/CMakeLists.txt`, `Service.cxx`,
 | Firewall rule | none | Server, on by default, property `FIREWALL` (section 4.6) |
 | TLS certificate | the server creates `self.pem` on first start | Nothing in the MSI (section 4.7) |
 | Web logins (`.kasmpasswd`) | `kasmvncpasswd` by hand | Nothing in the MSI: no secrets in MSI properties (section 4.7) |
-| Local groups `KasmVNC Owners/Users/Viewers` | planned in [authentication-and-sso.md §8](authentication-and-sso.md#8-what-the-msi-must-provision), phase 2; no code creates them yet [V] | Later, when the `windows` identity method needs them |
+| Local group `KasmVNC Users` | decided (section 0): the default `users_group` | Server: created by `kasmvncserver.exe -CreateGroups` (custom action), removed at uninstall only if empty |
 
 Not changed by the MSI, as [authentication-and-sso.md §8](authentication-and-sso.md#8-what-the-msi-must-provision)
 already says: `SoftwareSASGeneration`, `DisableCAD`, lockout policy, audit
@@ -192,14 +216,16 @@ so local and CI builds use the same version. Facts behind the version choice:
 ### 4.2 Package shape
 
 - Per-machine (`Scope="perMachine"`), x64 only, `[ProgramFiles64Folder]KasmVNC`.
-- Launch conditions: 64-bit Windows; build 17134 (1803) or later for the
-  server (AF_UNIX); elevated. The **VirtualDisplay** feature is only offered
-  where the driver's catalog OS list applies: the driver catalogs for
-  `10_CO_X64,10_NI_X64,10_GE_X64` (Windows 11 21H2 and later) [V, driver
-  `docs/signing.md`], and attestation is not accepted on Windows Server
-  [V, S11].
-- Features: **Server** (required), **VirtualDisplay**, **SSO**,
-  **PolicyTemplatesLocal**. Default selection is a decision (section 7.2).
+- Launch conditions (decided, section 0): 64-bit Windows; on client
+  editions build 26200 (Windows 11 25H2) or later; on Windows Server build
+  17763 (Server 2019) or later; elevated; the VC++ redistributable
+  (section 4.4). The **VirtualDisplay** feature is not offered on Windows
+  Server: attestation-signed drivers are not accepted there [V, S11]. The
+  driver itself catalogs for `10_CO_X64,10_NI_X64,10_GE_X64` [V, driver
+  `docs/signing.md`], which covers 25H2.
+- Features: **Server** (required), **VirtualDisplay** and **SSO** (both
+  checked by default, each with a one-line explanation), and
+  **PolicyTemplatesLocal** (off).
 - A fixed `UpgradeCode`, generated once and never changed.
 - **Major upgrades only** [V for the mechanism, S8] (`MajorUpgrade`, scheduled
   `afterInstallInitialize`: the old product is removed first, then the new
@@ -249,15 +275,37 @@ Deleting a service the MSI did not create, silently, is not worth the risk.
 
 ### 4.4 VC++ runtime
 
+**Decision: prerequisite** (section 0). The comparison below led to it;
+app-local was the earlier recommendation and was rejected because Kasm
+would own runtime security updates. Microsoft says central deployment lets
+it update the libraries through Windows Update [V, S14]; whether that
+reaches every machine automatically or only with Microsoft Update for other
+products, WSUS or Configuration Manager is [U].
+
+Implementation:
+
+- The MSI reads `HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64`
+  (`Installed`, `Major`, `Minor`, `Bld`) [V that this is the key to check,
+  S5] and refuses to install, with a message and the download link, when
+  it is missing or older than the toolset the build used. The minimum is
+  written into the MSI at build time from the build's MSVC version, so a
+  build with a newer compiler cannot pass the check with an older runtime.
+- CI pins one toolset for release builds (the hosted runner has VS 2022
+  Build Tools; local builds use VS 2026), so the minimum is predictable.
+- A WiX Burn `setup.exe` that runs `vc_redist.x64.exe` first remains
+  possible later for hand installs; Group Policy still needs the plain MSI.
+
+Options considered:
+
 | Option | For | Against |
 |---|---|---|
-| **App-local** copy of the four DLLs from Visual Studio's `VC\Redist\MSVC\<ver>\x64\Microsoft.VC14x.CRT` (recommended) | One plain MSI; works for the zip too; the build pins the exact runtime it was tested with | Microsoft allows app-local copies but says "For servicing reasons, we don't recommend" them [V, S5]: Kasm, not Windows Update, has to ship runtime security fixes by rebuilding with a current VS. App-local DLLs load before a newer system-wide copy [I, normal DLL search order]. The UCRT is not affected: Windows 10+ always uses the system UCRT [V, S6] |
+| **App-local** copy of the four DLLs from Visual Studio's `VC\Redist\MSVC\<ver>\x64\Microsoft.VC14x.CRT` (rejected) | One plain MSI; works for the zip too; the build pins the exact runtime it was tested with | Microsoft allows app-local copies but says "For servicing reasons, we don't recommend" them [V, S5]: Kasm, not Windows Update, has to ship runtime security fixes by rebuilding with a current VS. App-local DLLs load before a newer system-wide copy [I, normal DLL search order]. The UCRT is not affected: Windows 10+ always uses the system UCRT [V, S6] |
 | Central `vc_redist.x64.exe` in a WiX Burn bundle (`setup.exe`) | Microsoft's recommended option, "because they enable automatic updating" [V, S5] | The deliverable becomes an EXE: Group Policy Software Installation deploys MSIs only [I]; two products to manage |
 | Merge modules | MSI-native | Microsoft marks the VC++ merge modules deprecated [V, S5] |
 | Require the redistributable (launch condition on the `VC\Runtimes\x64` registry key) | Smallest MSI | Pushes a prerequisite onto every admin; the zip still fails |
 | Static CRT (`/MT`) everywhere, including vcpkg (`x64-windows-static` triplet) | No runtime DLLs at all | A rebuild of every dependency and different DLL/static-link boundaries for FFmpeg and OpenSSL; the credential provider already does this because it must [V] |
 
-Recommendation: **app-local**, knowingly against Microsoft's general
+Earlier recommendation (rejected, kept for the record): **app-local**, knowingly against Microsoft's general
 preference, because the deliverable must stay one MSI that Group Policy can
 assign and the zip must run too. That makes a VC++ runtime update part of
 Kasm's release checklist (rebuild on a current VS when Microsoft ships a
@@ -339,8 +387,10 @@ changes it. Removed at uninstall.
 - **Uninstall:** removes the service, Event Log registration, credential
   provider keys, driver, firewall rule and the install folder.
   `%ProgramData%\KasmVNC` (config, logins, certificate, logs, dumps) stays,
-  as `-UninstallService` does today [V]. A `PURGEDATA=1` property could
-  remove it; decision in section 7.2.
+  as `-UninstallService` does today [V]. `PURGEDATA=1` removes it
+  (decided, section 0), with a checkbox in the MSI's own maintenance UI.
+  An uninstall from Settings > Apps runs without that UI, so it keeps the
+  data unless the property is passed [I].
 - **Credential provider in use:** LogonUI may hold the DLL; Windows Installer
   then replaces or deletes it at the next reboot (the files-in-use path),
   after the registry keys are already gone, so nothing tries to load it [I].
@@ -354,11 +404,13 @@ msiexec /i kasmvncserver_windows_<version>_x64.msi /qn /l*v kasmvnc-install.log 
 | Property | Default | Meaning |
 |---|---|---|
 | `INSTALLFOLDER` | `[ProgramFiles64Folder]KasmVNC` | Locked down by the MSI wherever it is |
-| `ADDLOCAL` | per section 7.2 | `Server`, `VirtualDisplay`, `SSO`, `PolicyTemplatesLocal` |
-| `START_SERVICE` | decision 7.2 | Start the service at the end of install |
+| `INSTALL_VIRTUAL_DISPLAY` | `1` | Feature VirtualDisplay (ignored on Windows Server) |
+| `INSTALL_SSO` | `1` | Feature SSO (credential provider) |
+| `ADDLOCAL` | | Alternative to the two above: `Server`, `VirtualDisplay`, `SSO`, `PolicyTemplatesLocal` |
+| `START_SERVICE` | `1` | Start the service at the end of install |
 | `FIREWALL` / `FIREWALL_PROFILES` | `1` / `domain,private` | Section 4.6 |
 | `CONFIGFILE` | empty | Section 4.7 |
-| `PURGEDATA` | `0` | Only if decision 7.2 adds it |
+| `PURGEDATA` | `0` | At uninstall: also remove `%ProgramData%\KasmVNC` |
 
 Group Policy Software Installation assigns MSIs per computer and takes
 properties only through a transform (`.mst`) [I, standard GPSI behaviour];
@@ -374,7 +426,7 @@ ADMX/ADML go to the central store separately (section 1); the
 ```
 www          build_www (exists)
 build        windows_x64_build (exists, hosted)   ── install tree + PDBs
-             └─ fix: build credprov; app-local CRT; dependency check
+             └─ fix: build credprov; dependency check; licences
 package      windows_x64_msi        hosted runner, all refs, UNSIGNED
              windows_x64_msi_signed kasm-windows2022, protected refs only
                1. fetch + verify pinned driver package (sha256, signature)
@@ -397,8 +449,8 @@ Order matters: Authenticode-sign `kasmvncserver.exe`, `kasmvncpasswd.exe`,
 vcpkg-built DLLs **before** `wix build`, because WiX compresses them into
 the MSI's cabinet; then sign the MSI itself [V that signtool signs MSI files,
 S9]. The driver package arrives already signed and is not re-signed.
-Whether to sign third-party DLLs Kasm compiles from source with Kasm's
-certificate is a decision (7.2).
+Third-party DLLs are not signed with Kasm's certificate (decided,
+section 0).
 
 ### 5.2 Runner requirements
 
@@ -483,15 +535,15 @@ cite in implementation]). Proposal:
   so a newer branch MSI of the same `x.y.z` replaces an older one, and the
   pipeline IID in the fourth field for diagnosis only.
 
-Decision 7.2.
+Decided (section 0).
 
 ## 6. Proposed implementation plan
 
 Each step is its own MR (or thread), in this order:
 
 0. **CI fixes that help today's zip** (small): build the credprov target in
-   `.ci/windows-build.ps1`; install the VC++ runtime app-local; add the
-   `dumpbin` dependency check; ship vcpkg copyright files under
+   `.ci/windows-build.ps1`; add the `dumpbin` dependency check (the four
+   VC++ runtime DLLs are allowed as the documented prerequisite); ship vcpkg copyright files under
    `licenses\`. Verify on a clean VM or the laptop (with OK) that the zip
    starts without 0xC0000135.
 1. **Driver publishing** (driver repository): activate CI on
@@ -533,7 +585,7 @@ Listed only; no conclusions here.
 2. **Shipping the MS-PL-derived driver in the same MSI as GPL-2.0-or-later
    KasmVNC** (driver `NOTICE.md` question 2), and what notices the MSI must
    carry for it.
-3. **Redistribution of the VC++ runtime DLLs** app-local, under the terms of
+3. ~~**Redistribution of the VC++ runtime DLLs** app-local~~ No longer needed: the runtime is a prerequisite (section 0). Was: under the terms of
    the Visual Studio edition the CI and signing runners use (Build Tools
    on the hosted runner, VS 2026 locally).
 4. **Third-party notices and source obligations** for the vcpkg
@@ -554,6 +606,9 @@ Listed only; no conclusions here.
    silent installs.
 
 ### 7.2 For the user / product
+
+**Decided on 2026-12-17; see [section 0](#0-decisions).** The list as it was
+put to the user:
 
 1. Driver delivery: package registry pin (recommended) vs submodule.
 2. Required driver signature level for the first customer release: Kasm EV
@@ -645,6 +700,12 @@ External sources:
 - [S12] PnPUtil syntax (updated 2025-11-12) and return values (updated 2025-07-18):
   https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax ,
   https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-return-values
+- [S14] Determining which DLLs to redistribute (updated 2023-10-26):
+  https://learn.microsoft.com/en-us/cpp/windows/determining-which-dlls-to-redistribute
+- [S15] Windows 11 and Windows Server lifecycle (read 2026-12-17):
+  https://learn.microsoft.com/en-us/lifecycle/products/windows-11-enterprise-and-education ,
+  https://learn.microsoft.com/en-us/lifecycle/products/windows-11-home-and-pro ,
+  https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2019 (and -2022, -2025)
 - [S13] Credential providers: overview (updated 2025-07-10)
   https://learn.microsoft.com/en-us/windows/win32/secauthn/credential-providers-in-windows ;
   Microsoft's sample registration
