@@ -374,7 +374,10 @@ int kasmwin::configureService()
     fprintf(stderr, "%s (run this from an elevated prompt)\n", lastErrorText("OpenSCManager").c_str());
     return 1;
   }
-  ScHandle svc(OpenServiceW(scm, serviceName, SERVICE_CHANGE_CONFIG | WRITE_DAC | READ_CONTROL));
+  // SERVICE_START too: failure actions that restart the service need it
+  // (ChangeServiceConfig2 fails with ERROR_ACCESS_DENIED otherwise).
+  ScHandle svc(OpenServiceW(scm, serviceName,
+                            SERVICE_CHANGE_CONFIG | SERVICE_START | WRITE_DAC | READ_CONTROL));
   if (!svc) {
     fprintf(stderr, "%s\n", lastErrorText("OpenService").c_str());
     return 1;

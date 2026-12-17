@@ -164,16 +164,32 @@ int setup::installDriver(const std::wstring& folder)
     fprintf(stderr, "%s not found\n", narrow(inf).c_str());
     return ExitFailed;
   }
+  // Stage the package in the driver store. This is what matters: the
+  // service creates the software device later and Windows then picks the
+  // driver from the store. SetupCopyOEMInf returns the published name, and
+  // succeeds with the existing name when the same package is there already.
+  wchar_t published[MAX_PATH] = {};
+  wchar_t* publishedFile = nullptr;
+  if (!SetupCopyOEMInfW(full, nullptr, SPOST_PATH, 0, published, MAX_PATH, nullptr, &publishedFile)) {
+    DWORD e = GetLastError();
+    fprintf(stderr, "Adding the Kasm Virtual Display driver to the driver store failed (error 0x%08lx)%s\n",
+            e, e == ERROR_ACCESS_DENIED ? "; run from an elevated prompt" : "");
+    return ExitFailed;
+  }
+  printf("Added the Kasm Virtual Display driver to the driver store as %s.\n",
+         narrow(publishedFile ? publishedFile : published).c_str());
+
+  // Update a device that exists already (a running service's monitors).
+  // ERROR_NO_MORE_ITEMS: no such device yet, or it has this driver.
   BOOL reboot = FALSE;
   if (!DiInstallDriverW(nullptr, full, 0, &reboot)) {
     DWORD e = GetLastError();
-    fprintf(stderr, "Installing the Kasm Virtual Display driver failed (error 0x%08lx)%s\n", e,
-            e == ERROR_ACCESS_DENIED ? "; run from an elevated prompt" : "");
-    return ExitFailed;
+    if (e != ERROR_NO_MORE_ITEMS) {
+      fprintf(stderr, "Installing the Kasm Virtual Display driver failed (error 0x%08lx)%s\n", e,
+              e == ERROR_ACCESS_DENIED ? "; run from an elevated prompt" : "");
+      return ExitFailed;
+    }
   }
-  std::vector<std::wstring> infs = installedDriverInfs();
-  printf("Installed the Kasm Virtual Display driver%s%s.\n", infs.empty() ? "" : " as ",
-         infs.empty() ? "" : narrow(fileName(infs.front())).c_str());
   if (reboot)
     printf("Windows needs a restart to finish installing the driver.\n");
   return ExitOk;
@@ -183,12 +199,19 @@ int setup::uninstallDriver()
 {
   bool reboot = false;
   bool ok = removeDevice(reboot);
+  // DiUninstallDriver, not SetupUninstallOEMInf: it first takes the package
+  // off devices that still use it (a removed software device may stay
+  // registered as non-present), which SetupUninstallOEMInf refuses with
+  // ERROR_INF_IN_USE_BY_DEVICES even with SUOI_FORCEDELETE.
   for (const std::wstring& inf : installedDriverInfs()) {
     const std::wstring name = fileName(inf);
-    if (SetupUninstallOEMInfW(name.c_str(), SUOI_FORCEDELETE, nullptr)) {
+    BOOL needReboot = FALSE;
+    if (DiUninstallDriverW(nullptr, inf.c_str(), 0, &needReboot)) {
       printf("Removed %s from the driver store.\n", narrow(name).c_str());
+      if (needReboot)
+        reboot = true;
     } else {
-      fprintf(stderr, "Removing %s from the driver store failed (error %lu)\n", narrow(name).c_str(),
+      fprintf(stderr, "Removing %s from the driver store failed (error 0x%08lx)\n", narrow(name).c_str(),
               GetLastError());
       ok = false;
     }

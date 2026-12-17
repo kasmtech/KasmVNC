@@ -206,7 +206,7 @@ following, plus the driver, the SSO credential provider and the firewall
 rule; see [docs/msi-installer.md](docs/msi-installer.md) for its features
 and silent-install properties. Both the MSI and the zip need the
 Microsoft Visual C++ x64 redistributable (14.x, at least the version the
-build used); the MSI refuses to install without it. By hand, from the zip:
+build used, from https://aka.ms/vc14/vc_redist.x64.exe); the MSI refuses to install without it. By hand, from the zip:
 
 The service runs as SYSTEM, so its folder must be writable by SYSTEM and
 Administrators only. Copy `dist-win` to `C:\Program Files\KasmVNC`, then from

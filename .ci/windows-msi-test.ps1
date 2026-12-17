@@ -52,6 +52,14 @@ function Invoke-Msiexec([string[]]$Arguments, [string]$Log) {
   if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { throw "msiexec exited with $($p.ExitCode); see $Log" }
 }
 
+# Published names (oemNN.inf) of Kasm Virtual Display packages in the driver
+# store. The original INF name is not localised, unlike pnputil's labels.
+function Get-KvdDriverPackages {
+  return @(Get-ChildItem (Join-Path $env:WINDIR 'INF') -Filter 'oem*.inf' |
+    Where-Object { Select-String -Quiet -Path $_.FullName -Pattern 'KasmVirtualDisplay' } |
+    ForEach-Object { $_.Name })
+}
+
 function Get-LocalGroupSafe([string]$Name) {
   return Get-LocalGroup -Name $Name -ErrorAction SilentlyContinue
 }
@@ -86,6 +94,12 @@ try {
   Test-Check 'credential provider registered' {
     Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\{561449E1-928A-4C0A-8C97-EB63773BE1B4}'
   }
+  $withDriver = Test-Path (Join-Path $installDir 'driver\KasmVirtualDisplay.inf')
+  Write-Log ("MSI built with the Virtual Display driver: {0}" -f $withDriver)
+  if ($withDriver) {
+    Test-Check 'driver package in the driver store' { @(Get-KvdDriverPackages).Count -gt 0 }
+  }
+  Copy-Item -ErrorAction SilentlyContinue (Join-Path $dataDir 'logs\service.log') (Join-Path $LogDir 'service.log')
   Get-WinEvent -LogName 'KasmVNC/Admin' -MaxEvents 20 -ErrorAction SilentlyContinue |
     Format-Table -AutoSize TimeCreated, Id, LevelDisplayName, Message | Out-String -Width 200 |
     Set-Content (Join-Path $LogDir 'admin-events.txt')
@@ -97,10 +111,15 @@ try {
   Test-Check 'data folder purged' { -not (Test-Path $dataDir) }
   Test-Check 'empty group removed' { $null -eq (Get-LocalGroupSafe 'KasmVNC Users') }
   Test-Check 'event provider unregistered' {
-    & wevtutil.exe gp KasmVNC 2>$null | Out-Null; $LASTEXITCODE -ne 0
+    # wevtutil reports the missing provider on stderr; keep it out of
+    # PowerShell, where stderr under ErrorAction Stop would throw.
+    & cmd.exe /c "wevtutil.exe gp KasmVNC >nul 2>&1"; $LASTEXITCODE -ne 0
   }
   Test-Check 'credential provider unregistered' {
     -not (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\{561449E1-928A-4C0A-8C97-EB63773BE1B4}')
+  }
+  if ($withDriver) {
+    Test-Check 'driver packages removed from the driver store' { @(Get-KvdDriverPackages).Count -eq 0 }
   }
 } catch {
   $failures.Add('msiexec'); Write-Log ("FAILED: {0}" -f $_.Exception.Message)

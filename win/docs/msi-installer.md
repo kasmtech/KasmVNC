@@ -366,15 +366,23 @@ runs after `StopServices` and before `RemoveFiles`.
 driver's `oem*.inf` names through SetupAPI (`SetupDiBuildDriverInfoList`
 with `SPDIT_COMPATDRIVER` for the `KasmVirtualDisplay` hardware ID),
 removes the `SWD\KasmVirtualDisplay\KVD0` device with `DiUninstallDevice`,
-then calls `SetupUninstallOEMInf(…, SUOI_FORCEDELETE)` for each one. The
-same search tells the server whether the driver is installed (session mode
-`auto`). Both verbs return 0 on success and print when Windows asks for a
-restart: `WixQuietExec` treats any non-zero code as a failure, so a 3010
-cannot reach the MSI's reboot flag that way [I, from how `WixQuietExec` reports exit codes; check in the MSI log on the first test install].
+then calls `DiUninstallDriver` for each one. (`SetupUninstallOEMInf` with
+`SUOI_FORCEDELETE` was tried first and failed on the test laptop with
+`ERROR_INF_IN_USE_BY_DEVICES` [V, 2026-12-17].) `-InstallDriver` stages the
+package with `SetupCopyOEMInf`, then calls `DiInstallDriver` only to update
+a device that already exists; with no device (the normal case, because the
+service creates it later) `DiInstallDriver` returns `ERROR_NO_MORE_ITEMS`,
+which is not an error [V, 2026-12-17]. The same search tells the server
+whether the driver is installed (session mode `auto`). Both verbs return 0
+on success and print when Windows asks for a restart: `WixQuietExec` fails
+the install on a non-zero exit code [V for exit code 1, 2026-12-17; I for
+3010], so a 3010 cannot reach the MSI's reboot flag that way.
 Setting `REBOOT` from the result is left as an open question (section 8).
 
-Upgrading the driver: `-InstallDriver` with a newer `DriverVer` replaces it
-in the store; the old `oemNN.inf` is removed afterwards. The service
+Upgrading the driver: `-InstallDriver` with a newer `DriverVer` adds it to
+the store and Windows picks the newest. **Not implemented yet:** removing the
+older package afterwards; until then a major upgrade leaves it in the store
+(uninstall removes all of them). The service
 restarts after the upgrade and re-creates its monitors.
 
 ### 4.6 Firewall
@@ -771,3 +779,38 @@ Not done yet:
 - The PURGEDATA checkbox in the maintenance UI; the EULA dialog.
 - Turning a restart request from the driver verbs into the MSI's reboot
   flag (section 4.5).
+- Removing the previous driver package on upgrade (section 4.5).
+
+### 10.1 Test laptop, 2026-12-17
+
+On windows-dev-002 (Windows 11 Home, build 26300, test-signing on), with
+the user's go-ahead. Unsigned MSI built with WiX 5.0.2 and the test-signed
+driver 0.2.4.0; `.ci/windows-msi-test.ps1` plus a browser check.
+
+- **VC++ prerequisite.** The machine had no system-wide runtime (the zip
+  deploy carried app-local copies), so the redistributable was installed
+  first. `https://aka.ms/vs/17/release/vc_redist.x64.exe` gave 14.44, older
+  than the 14.52 this build needs (VS 2026 toolset);
+  `https://aka.ms/vc14/vc_redist.x64.exe` gave 14.52.37025, signed by
+  Microsoft [V, downloaded 2026-12-17]. The launch-condition message now
+  points at the second link. CI builds with VS 2022 need less.
+- **Found and fixed:** `-ConfigureService` lacked `SERVICE_START`, which
+  restart failure actions need (error 5, install rolled back);
+  `-InstallDriver` failed on `ERROR_NO_MORE_ITEMS` (rolled back);
+  `-UninstallDriver` could not remove the package (see 4.5); `PURGEDATA`
+  set its folder property after WiX's `RemoveFoldersEx` had run.
+- **Result:** install, service (automatic, running, LocalSystem, restart
+  on failure), group, event provider, firewall rules on Domain and Private
+  only, folder ACLs, credential provider, driver in the store, then
+  uninstall with `PURGEDATA=1` removing all of them: 22 of 22 checks.
+- **Upgrade** 1.5.3.4 → 1.5.3.5 (same three-field version,
+  `AllowSameVersionUpgrades`): one product afterwards, `kasmvnc.yaml`
+  unchanged, driver and group membership kept, service back in
+  `virtual_display`.
+- **Browser:** `kasmid-user` (member of `KasmVNC Users`) signed in with its
+  Windows password and saw the desktop on the virtual display; another
+  account was refused while it was signed in.
+- **Rollback** after the first two failures left no service, folder or
+  product behind.
+- WiX logs `RemoveFoldersEx` "Missing folder property" on every install
+  (the property is set only for a purge); it continues and is harmless.

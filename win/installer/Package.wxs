@@ -80,7 +80,7 @@
     <Launch Condition="Installed OR (MsiNTProductType = 1 AND WINDOWSBUILDNUMBER &gt;= 26200) OR (MsiNTProductType &gt; 1 AND WINDOWSBUILDNUMBER &gt;= 17763)"
             Message="KasmVNC needs Windows 11 version 25H2 or later, or Windows Server 2019 or later." />
     <Launch Condition="Installed OR REMOVE OR (VCRUNTIME140 AND VCRUNTIME140_1)"
-            Message="KasmVNC needs the Microsoft Visual C++ Redistributable for Visual Studio (x64), version $(var.VcRuntimeMinVersion) or later. Install it from https://aka.ms/vs/17/release/vc_redist.x64.exe and run this installer again." />
+            Message="KasmVNC needs the Microsoft Visual C++ Redistributable for Visual Studio (x64), version $(var.VcRuntimeMinVersion) or later. Install the latest one from https://aka.ms/vc14/vc_redist.x64.exe and run this installer again." />
     <Launch Condition="Installed OR WIX_UPGRADE_DETECTED OR NOT EXISTINGSERVICE"
             Message="A KasmVNC service installed from the zip package exists. Run &quot;kasmvncserver.exe -UninstallService&quot; from that folder first (your settings in %ProgramData%\KasmVNC are kept)." />
 
@@ -272,8 +272,12 @@
       </Component>
     </ComponentGroup>
 
-    <!-- PURGEDATA=1 at uninstall removes %ProgramData%\KasmVNC. -->
-    <SetProperty Id="DATADIRTOPURGE" Value="[DATADIR]" After="CostFinalize" Sequence="execute"
+    <!-- PURGEDATA=1 at uninstall removes %ProgramData%\KasmVNC. WiX's
+         RemoveFoldersEx reads the property before costing, when [DATADIR]
+         is not resolved yet, so build the path from the system folder
+         property, which Windows Installer sets at startup. -->
+    <SetProperty Id="DATADIRTOPURGE" Value="[CommonAppDataFolder]KasmVNC\"
+                 Before="Wix4RemoveFoldersEx_X64" Sequence="execute"
                  Condition="PURGEDATA = &quot;1&quot; AND REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
 
     <ComponentGroup Id="ServerFiles" Directory="INSTALLFOLDER">
@@ -310,7 +314,16 @@
   <?if $(var.DriverDir) != "" ?>
   <Fragment>
     <ComponentGroup Id="VirtualDisplayFiles" Directory="DRIVERFOLDER">
-      <Files Include="$(var.DriverDir)\**" />
+      <!-- Only the driver package: a build folder may hold tools too. -->
+      <Component>
+        <File Source="$(var.DriverDir)\KasmVirtualDisplay.inf" />
+      </Component>
+      <Component>
+        <File Source="$(var.DriverDir)\KasmVirtualDisplay.dll" />
+      </Component>
+      <Component>
+        <File Source="$(var.DriverDir)\KasmVirtualDisplay.cat" />
+      </Component>
     </ComponentGroup>
   </Fragment>
   <?endif?>
