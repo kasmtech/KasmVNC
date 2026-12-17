@@ -817,7 +817,8 @@ int main(int argc, char** argv)
       return 0;
     }
     if (a == "-version" || a == "--version") {
-      fprintf(stderr, "KasmVNC for Windows - built %s %s\n", __DATE__, __TIME__);
+      fprintf(stderr, "KasmVNC for Windows %s - built %s %s\n",
+              KASMVNC_WIN_VERSION_STRING, __DATE__, __TIME__);
       return 0;
     }
   }

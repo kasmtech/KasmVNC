@@ -573,6 +573,17 @@ cite in implementation]). Proposal:
   so a newer branch MSI of the same `x.y.z` replaces an older one, and the
   pipeline IID in the fourth field for diagnosis only.
 
+As implemented: `.ci/windows-version.ps1` computes the version once.
+`.ci/windows-build.ps1` stamps it, with the commit, into the version
+resources of `kasmvncserver.exe`, `kasmvncpasswd.exe` and
+`KasmVNCCredentialProvider.dll` (`win/version.rc.in`), and fails if a file
+does not carry it. `.ci/windows-msi.ps1` then takes the MSI version from
+`kasmvncserver.exe`, so the files and the MSI always agree. Windows
+Installer compares file versions when it replaces a file during an upgrade;
+before this, the programs had no version resource. A local CMake build is
+`0.0.0.0` ("development build"); an MSI built from it takes its version from
+git instead.
+
 Decided (section 0).
 
 ## 6. Proposed implementation plan

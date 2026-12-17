@@ -6,6 +6,53 @@ IF(CMAKE_BUILD_TYPE MATCHES Debug)
   add_definitions(-D_DEBUG)
 ENDIF()
 
+# --- Version resources --------------------------------------------------------
+# CI passes the product version (.ci/windows-build.ps1, the same one the MSI
+# gets) and the commit. A local build stays 0.0.0.0, which marks it as a
+# development build; .ci/windows-msi.ps1 then picks the version from git.
+set(KASMVNC_WIN_VERSION "0.0.0.0" CACHE STRING
+    "Version of the Windows programs: major.minor.patch.build")
+set(KASMVNC_WIN_COMMIT "" CACHE STRING "Commit the Windows programs are built from")
+if(NOT KASMVNC_WIN_VERSION MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)\\.([0-9]+)$")
+  message(FATAL_ERROR "KASMVNC_WIN_VERSION must be major.minor.patch.build, got '${KASMVNC_WIN_VERSION}'")
+endif()
+foreach(field 1 2 3 4)
+  if(CMAKE_MATCH_${field} GREATER 65535)
+    message(FATAL_ERROR "KASMVNC_WIN_VERSION field ${CMAKE_MATCH_${field}} exceeds 65535")
+  endif()
+endforeach()
+string(REPLACE "." "," KASM_RC_VERSION "${KASMVNC_WIN_VERSION}")
+set(KASM_RC_PRODUCT_VERSION "${KASMVNC_WIN_VERSION}")
+if(KASMVNC_WIN_COMMIT)
+  if(NOT KASMVNC_WIN_COMMIT MATCHES "^[0-9a-fA-F]+$")
+    message(FATAL_ERROR "KASMVNC_WIN_COMMIT must be a commit hash, got '${KASMVNC_WIN_COMMIT}'")
+  endif()
+  string(APPEND KASM_RC_PRODUCT_VERSION " (${KASMVNC_WIN_COMMIT})")
+endif()
+if(KASMVNC_WIN_VERSION STREQUAL "0.0.0.0")
+  string(APPEND KASM_RC_PRODUCT_VERSION " development build")
+  set(KASM_RC_FLAGS "VS_FF_PRERELEASE")
+else()
+  set(KASM_RC_FLAGS "0x0L")
+endif()
+message(STATUS "Windows programs version: ${KASM_RC_PRODUCT_VERSION}")
+
+# Adds a VERSIONINFO resource to target. filename is the built file's name.
+function(kasm_win_version_resource target filename description)
+  set(KASM_RC_FILENAME "${filename}")
+  get_filename_component(KASM_RC_NAME "${filename}" NAME_WE)
+  set(KASM_RC_DESCRIPTION "${description}")
+  get_target_property(type ${target} TYPE)
+  if(type STREQUAL "SHARED_LIBRARY")
+    set(KASM_RC_FILETYPE "VFT_DLL")
+  else()
+    set(KASM_RC_FILETYPE "VFT_APP")
+  endif()
+  set(rc ${CMAKE_CURRENT_BINARY_DIR}/version-${target}.rc)
+  configure_file(${CMAKE_SOURCE_DIR}/win/version.rc.in ${rc} @ONLY)
+  target_sources(${target} PRIVATE ${rc})
+endfunction()
+
 # --- KasmVNC server for the interactive Windows desktop --------------------
 
 # Event Log manifest -> EventWrite macros (KasmVNCEvents.h) and the message
@@ -58,6 +105,9 @@ target_link_libraries(kasmvncserver
   OpenSSL::SSL OpenSSL::Crypto
   d3d11 dxgi user32 gdi32 advapi32 shcore psapi ws2_32 iphlpapi dbghelp
   cfgmgr32 swdevice userenv wtsapi32 crypt32 setupapi newdev netapi32)
+kasm_win_version_resource(kasmvncserver kasmvncserver.exe "KasmVNC Server")
+target_compile_definitions(kasmvncserver PRIVATE
+  KASMVNC_WIN_VERSION_STRING="${KASM_RC_PRODUCT_VERSION}")
 
 # Credential provider for single sign-on into the console (SsoMode).
 add_subdirectory(credprov)
@@ -68,6 +118,7 @@ add_executable(kasmvncpasswd
   ${CMAKE_SOURCE_DIR}/unix/kasmvncpasswd/kasmvncpasswd.c
   ${CMAKE_SOURCE_DIR}/unix/kasmvncpasswd/kasmpasswd.c)
 target_link_libraries(kasmvncpasswd kasm_win32_compat OpenSSL::Crypto)
+kasm_win_version_resource(kasmvncpasswd kasmvncpasswd.exe "KasmVNC password tool")
 
 # Ship the vcpkg DLLs the build copied next to the programs (applocal).
 install(DIRECTORY $<TARGET_FILE_DIR:kasmvncserver>/ DESTINATION .

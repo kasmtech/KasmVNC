@@ -28,8 +28,10 @@
   without the Virtual Display feature.
 
 .PARAMETER ProductVersion
-  x.y.z[.n]. Default: the latest vX.Y.Z tag when HEAD is on it, otherwise
-  the next patch version, with CI_PIPELINE_IID as the fourth field.
+  x.y.z[.n]. Default: the file version of kasmvncserver.exe, which
+  .ci/windows-build.ps1 stamps; for a local build (0.0.0.0) the rule in
+  .ci/windows-version.ps1 (next patch after the latest vX.Y.Z tag, with
+  CI_PIPELINE_IID as the fourth field).
 
 .PARAMETER WixExe
   A wix.exe to use instead of the pinned .NET tool (for example WiX 5,
@@ -88,25 +90,16 @@ function Get-VcRuntimeMinVersion([string]$Exe) {
   return "14.$minor.0.0"
 }
 
-# Same rule as .ci/next_release_version, which names the zip: release/X.Y.Z
-# branches build X.Y.Z, other refs the highest vX.Y.Z tag plus one patch.
-# MSI upgrades compare only the first three fields; the fourth is the
-# pipeline IID, so builds of one version can be told apart.
-function Get-DefaultProductVersion {
-  if ($env:CI_COMMIT_REF_NAME -match '^release/(\d+)\.(\d+)\.(\d+)$') {
-    $major = [int]$Matches[1]; $minor = [int]$Matches[2]; $patch = [int]$Matches[3]
-  } else {
-    $tags = & git -C $RepoRoot tag --list 'v*'
-    if ($LASTEXITCODE -ne 0) { throw "git tag failed; pass -ProductVersion" }
-    $latest = $tags | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } |
-      ForEach-Object { [version]$_.Substring(1) } | Sort-Object -Descending | Select-Object -First 1
-    if (-not $latest) { throw "No vX.Y.Z tag found; pass -ProductVersion" }
-    $major = $latest.Major; $minor = $latest.Minor; $patch = $latest.Build + 1
-  }
-  if ($major -gt 255 -or $minor -gt 255 -or $patch -gt 65535) { throw "version $major.$minor.$patch exceeds MSI limits (255.255.65535)" }
-  $build = 0
-  if ($env:CI_PIPELINE_IID) { $build = [int]$env:CI_PIPELINE_IID % 65536 }
-  return "$major.$minor.$patch.$build"
+. (Join-Path $PSScriptRoot 'windows-version.ps1')
+
+# The MSI takes the version stamped into kasmvncserver.exe by
+# .ci/windows-build.ps1, so the two never differ. A local build is 0.0.0.0:
+# then the version comes from git (.ci/windows-version.ps1).
+function Get-DefaultProductVersion([string]$Exe) {
+  $v = (Get-Item $Exe).VersionInfo
+  $stamped = '{0}.{1}.{2}.{3}' -f $v.FileMajorPart, $v.FileMinorPart, $v.FileBuildPart, $v.FilePrivatePart
+  if ($stamped -ne '0.0.0.0') { return $stamped }
+  return Get-KasmWindowsVersion $RepoRoot
 }
 
 function Get-PinnedWixVersion {
@@ -146,7 +139,7 @@ try {
   }
 
   $vcMin = Get-VcRuntimeMinVersion (Join-Path $InstallDir 'kasmvncserver.exe')
-  if (-not $ProductVersion) { $ProductVersion = Get-DefaultProductVersion }
+  if (-not $ProductVersion) { $ProductVersion = Get-DefaultProductVersion (Join-Path $InstallDir 'kasmvncserver.exe') }
   Write-Log "product version $ProductVersion; requires VC++ runtime $vcMin or newer"
 
   $pinned = Get-PinnedWixVersion

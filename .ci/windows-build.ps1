@@ -25,6 +25,15 @@
 .PARAMETER VcpkgRoot
   Existing vcpkg checkout to use instead of fetching the pinned baseline.
 
+.PARAMETER Version
+  major.minor.patch.build stamped into the programs' version resources (and
+  so the MSI's version, see .ci/windows-msi.ps1). Default: the rule in
+  .ci/windows-version.ps1.
+
+.PARAMETER Commit
+  Commit shown in the product version. Default: CI_COMMIT_SHORT_SHA, else
+  git rev-parse --short HEAD.
+
 .PARAMETER Triplet
   vcpkg triplet for the dependencies. The default, from win/triplets, builds
   release-only ports: a RelWithDebInfo server never links the debug half.
@@ -39,7 +48,9 @@ param(
   [string]$VcpkgRoot = '',
   [string]$VcpkgCacheDir = '.vcpkg-cache',
   [string]$NinjaVersion = '1.12.1',
-  [string]$Triplet = 'x64-windows-release'
+  [string]$Triplet = 'x64-windows-release',
+  [string]$Version = '',
+  [string]$Commit = ''
 )
 
 Set-StrictMode -Version Latest
@@ -174,6 +185,15 @@ try {
   Set-VcpkgCaches $baseline
   $env:VCPKG_DISABLE_METRICS = '1'
 
+  . (Join-Path $RepoRoot '.ci\windows-version.ps1')
+  if (-not $Version) { $Version = Get-KasmWindowsVersion $RepoRoot }
+  if (-not $Commit) { $Commit = $env:CI_COMMIT_SHORT_SHA }
+  if (-not $Commit) {
+    $Commit = (& git -C $RepoRoot rev-parse --short HEAD)
+    if ($LASTEXITCODE -ne 0) { throw "git rev-parse failed; pass -Commit" }
+  }
+  Write-Log "version $Version ($Commit)"
+
   $installDir = Join-Path $BuildDir 'install'
   Invoke-Native 'cmake' @(
     '-S', $RepoRoot, '-B', $BuildDir, '-G', 'Ninja',
@@ -184,7 +204,9 @@ try {
     "-DVCPKG_HOST_TRIPLET=$Triplet",
     "-DVCPKG_OVERLAY_TRIPLETS=$(Join-Path $RepoRoot 'win\triplets')",
     '-DCMAKE_POLICY_VERSION_MINIMUM=3.5',
-    "-DKASMVNC_WWW_DIR=$WwwDir")
+    "-DKASMVNC_WWW_DIR=$WwwDir",
+    "-DKASMVNC_WIN_VERSION=$Version",
+    "-DKASMVNC_WIN_COMMIT=$Commit")
   Invoke-Native 'cmake' @('--build', $BuildDir, '--target', 'kasmvncserver', 'kasmvncpasswd', 'KasmVNCCredentialProvider')
   if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
   Invoke-Native 'cmake' @('--install', $BuildDir, '--prefix', $installDir)
@@ -197,6 +219,11 @@ try {
   }
   Test-Dependencies $installDir
   Invoke-Native (Join-Path $installDir 'kasmvncserver.exe') @('-version')
+  foreach ($f in 'kasmvncserver.exe', 'kasmvncpasswd.exe', 'KasmVNCCredentialProvider.dll') {
+    $v = (Get-Item (Join-Path $installDir $f)).VersionInfo
+    $stamped = '{0}.{1}.{2}.{3}' -f $v.FileMajorPart, $v.FileMinorPart, $v.FileBuildPart, $v.FilePrivatePart
+    if ($stamped -ne $Version) { throw "$f has file version $stamped, expected $Version" }
+  }
 
   New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
   $zip = Join-Path $OutDir 'kasmvncserver_windows_x64.zip'

@@ -78,6 +78,12 @@ class PipelinePolicy(unittest.TestCase):
         self.assertEqual(msi['artifacts']['paths'], ['output/windows_x64_msi/'])
         # The WiX 7 EULA is accepted explicitly here, nowhere implicitly (FOUND-45).
         self.assertEqual(msi['variables']['WIX_OSMF_EULA'], 'wix7')
+        # One version for the programs and the MSI: the build stamps it, the
+        # MSI reads it back from kasmvncserver.exe.
+        build_script = (ROOT / '.ci/windows-build.ps1').read_text()
+        self.assertIn('-DKASMVNC_WIN_VERSION=$Version', build_script)
+        self.assertIn("windows-version.ps1", build_script)
+        self.assertIn("windows-version.ps1", (ROOT / '.ci/windows-msi.ps1').read_text())
 
     def test_windows_dependency_cache_survives_timeouts_and_is_pruned(self):
         ci = yaml.safe_load((ROOT / '.ci/build-pipeline.yml').read_text())

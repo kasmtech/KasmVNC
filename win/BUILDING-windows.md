@@ -64,8 +64,11 @@ built; pass `-DBUILD_WINVNC=ON` only to check that it still compiles.
 `.ci/windows-build.ps1` does all of the above in one step. It enters the
 newest Visual Studio (2022 or later) developer environment, fetches vcpkg at the
 `builtin-baseline` pinned in `win/vcpkg.json` into `.vcpkg/`, and builds into
-`build-win-ci/`. It then smoke-checks the install (`kasmvncserver.exe -version`)
-and writes `output/windows_x64/kasmvncserver_windows_x64.zip`, plus a `.pdb.zip`
+`build-win-ci/`. It stamps the version from `.ci/windows-version.ps1` (or
+`-Version`) and the commit into the programs' version resources; a plain CMake
+build is `0.0.0.0`, unless you pass `-DKASMVNC_WIN_VERSION=a.b.c.d` (quote the
+argument in PowerShell). It then smoke-checks the install (`kasmvncserver.exe -version`,
+which prints that version) and writes `output/windows_x64/kasmvncserver_windows_x64.zip`, plus a `.pdb.zip`
 of the symbols and SHA-256 files:
 
 ```powershell
