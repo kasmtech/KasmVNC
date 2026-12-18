@@ -257,7 +257,7 @@ void CConnection::processSecurityResultMsg()
   if (cp.beforeVersion(3,8) && csecurity->getType() == secTypeNone) {
     result = secResultOK;
   } else {
-    if (!is->checkNoWait(1)) return;
+    if (!is->hasData(4)) return;
     result = is->readU32();
   }
   switch (result) {

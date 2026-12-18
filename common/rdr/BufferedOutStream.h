@@ -24,6 +24,8 @@
 #ifndef __RDR_BUFFEREDOUTSTREAM_H__
 #define __RDR_BUFFEREDOUTSTREAM_H__
 
+#include <sys/time.h>
+
 #include <rdr/OutStream.h>
 
 namespace rdr {
@@ -36,7 +38,11 @@ namespace rdr {
     virtual size_t length();
     virtual void flush();
 
-    size_t bufferUsage();
+    // hasBufferedData() checks if there is any data yet to be flushed
+
+    bool hasBufferedData();
+
+    void setMaxBufferSize(size_t size);
 
   private:
     // flushBuffer() requests that the stream be flushed. Returns true if it is
@@ -50,8 +56,12 @@ namespace rdr {
 
   private:
     size_t bufSize;
+    size_t maxBufSize;
     size_t offset;
     U8* start;
+
+    struct timeval lastSizeCheck;
+    size_t peakUsage;
 
   protected:
     U8* sentUpTo;

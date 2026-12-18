@@ -49,7 +49,7 @@ VncAuthPasswdParameter SSecurityVncAuth::vncAuthPasswd
  "access the server", &SSecurityVncAuth::vncAuthPasswdFile);
 
 SSecurityVncAuth::SSecurityVncAuth(void)
-  : sentChallenge(false), responsePos(0), pg(&vncAuthPasswd), accessRights(0)
+  : sentChallenge(false), pg(&vncAuthPasswd), accessRights(0)
 {
 }
 
@@ -77,6 +77,8 @@ bool SSecurityVncAuth::processMsg(SConnection* sc)
 
   if (!sentChallenge) {
     rdr::RandomStream rs;
+    if (!rs.hasData(vncAuthChallengeSize))
+      throw Exception("Could not generate random data for VNC auth challenge");
     rs.readBytes(challenge, vncAuthChallengeSize);
     os->writeBytes(challenge, vncAuthChallengeSize);
     os->flush();
@@ -84,10 +86,10 @@ bool SSecurityVncAuth::processMsg(SConnection* sc)
     return false;
   }
 
-  while (responsePos < vncAuthChallengeSize && is->checkNoWait(1))
-    response[responsePos++] = is->readU8();
+  if (!is->hasData(vncAuthChallengeSize))
+    return false;
 
-  if (responsePos < vncAuthChallengeSize) return false;
+  is->readBytes(response, vncAuthChallengeSize);
 
   PlainPasswd passwd, passwdReadOnly;
   pg->getVncAuthPasswd(&passwd, &passwdReadOnly);
