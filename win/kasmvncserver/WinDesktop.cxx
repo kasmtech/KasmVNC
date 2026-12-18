@@ -714,7 +714,7 @@ void WinDesktop::pollSockets(int timeoutMs)
     WSAPOLLFD p = {};
     p.fd = (SOCKET)s->getFd();
     p.events = POLLRDNORM;
-    if (s->outStream().bufferUsage() > 0)
+    if (s->outStream().hasBufferedData())
       p.events |= POLLWRNORM;
     fds.push_back(p);
   }
