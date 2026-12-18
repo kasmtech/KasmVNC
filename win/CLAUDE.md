@@ -103,6 +103,10 @@ which has its own agent file and docs.
   - Record how to undo each change.
 - **CI:**
   - `windows_x64_msi_test` runs install/uninstall on a hosted VM.
+  - `functional_test_windows_standard` (Server 2025) and
+    `functional_test_windows_extended` (every other supported version, now
+    Server 2022) are manual jobs. They install this pipeline's MSI on AWS
+    hosts and run the `e2e_windows` suite in `kasmvnc-functional-tests`.
   - Hosted runners are Windows Server, which won't load an attestation-signed
     driver, so driver installs remain a manual test-machine step until
     FOUND-49.

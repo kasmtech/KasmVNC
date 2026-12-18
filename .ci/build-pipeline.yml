@@ -144,6 +144,72 @@ functional_test_standard:
     - when: manual
       allow_failure: true
 
+# Windows tiers run every e2e_windows scenario (os and kasmvncpasswd
+# identity, Basic and JWT, with and without Windows SSO) on AWS Windows hosts,
+# against the MSI built above. Standard: Windows Server 2025. Extended: every
+# other supported Windows version (virtualization/windows_matrix.py).
+.functional_test_windows:
+  stage: functional_test
+  image: python:3.13-slim-trixie
+  services: []
+  timeout: 2h
+  retry: 0
+  needs:
+    - job: windows_x64_msi
+      artifacts: true
+  variables:
+    KASM_TEST_VM_TTL_MINUTES: "150"
+  before_script:
+    - . .ci/helpers.sh
+    - prepare_to_run_scripts_and_s3_uploads
+    - apt-get install -y --no-install-recommends openssh-client ca-certificates chromium fonts-liberation fonts-noto-cjk fonts-noto-color-emoji
+    - python -m venv kasmvnc-functional-tests/.vm/venv
+    - kasmvnc-functional-tests/.vm/venv/bin/python -m pip install --no-cache-dir -r kasmvnc-functional-tests/requirements-windows.txt
+  script:
+    - prepare_windows_functional_tests
+    - >-
+      set +e;
+      (export AWS_ACCESS_KEY_ID="${EC2_LAUNCHER_ID:-$AWS_ACCESS_KEY_ID}"
+      AWS_SECRET_ACCESS_KEY="${EC2_LAUNCHER_SECRET:-$AWS_SECRET_ACCESS_KEY}";
+      if [ -n "${EC2_LAUNCHER_ID:-}" ]; then unset AWS_SESSION_TOKEN AWS_SECURITY_TOKEN; fi;
+      .vm/venv/bin/python -m virtualization.windows_matrix --tier "$WINDOWS_TIER"
+      --state .vm/windows-state.json --report-dir report
+      ${WINDOWS_SCENARIOS:+$(printf -- '--scenario %s ' $WINDOWS_SCENARIOS)});
+      exit_code=$?; set -e
+    - upload_report_to_s3
+    - put_report_into_ci_pipeline "$exit_code"
+    - exit "$exit_code"
+  after_script:
+    - cd "$CI_PROJECT_DIR/kasmvnc-functional-tests"
+    - >-
+      if [ -f .vm/windows-state.json ]; then
+      (export AWS_ACCESS_KEY_ID="${EC2_LAUNCHER_ID:-$AWS_ACCESS_KEY_ID}"
+      AWS_SECRET_ACCESS_KEY="${EC2_LAUNCHER_SECRET:-$AWS_SECRET_ACCESS_KEY}";
+      if [ -n "${EC2_LAUNCHER_ID:-}" ]; then unset AWS_SESSION_TOKEN AWS_SECURITY_TOKEN; fi;
+      .vm/venv/bin/python -m virtualization cleanup --state .vm/windows-state.json --report-dir report);
+      fi
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths: [kasmvnc-functional-tests/report/]
+    reports:
+      junit: kasmvnc-functional-tests/report/*/*/junit.xml
+  rules:
+    - when: manual
+      allow_failure: true
+
+functional_test_windows_standard:
+  extends: .functional_test_windows
+  variables:
+    FUNCTIONAL_TEST_TIER: "windows-standard"
+    WINDOWS_TIER: "standard"
+
+functional_test_windows_extended:
+  extends: .functional_test_windows
+  variables:
+    FUNCTIONAL_TEST_TIER: "windows-extended"
+    WINDOWS_TIER: "extended"
+
 build_www:
   stage: www
   allow_failure: false

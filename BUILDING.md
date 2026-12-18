@@ -535,6 +535,14 @@ on the current commit and verify success before requesting review. Reviewers
 must check that job's result: a green pipeline alone does not prove Standard ran
 or passed. A new commit requires a new Standard run.
 
+Windows has two manual, optional functional tiers that install the MSI from the
+same pipeline's `windows_x64_msi` job on AWS Windows hosts and run every
+`e2e_windows` authentication scenario (OS and `kasmvncpasswd` identity, Basic
+and JWT, with and without Windows SSO). `functional_test_windows_standard`
+runs on Windows Server 2025. `functional_test_windows_extended` runs the same
+tests on every other supported version, currently Windows Server 2022. The
+tiers are defined in `kasmvnc-functional-tests/virtualization/windows_matrix.py`.
+
 The four portable resource groups are retained to protect shared dependency-cache
 publication across commits and branches. Different architecture/libc profiles
 run concurrently, but matching profiles in different pipelines serialize for

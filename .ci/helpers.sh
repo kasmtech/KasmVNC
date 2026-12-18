@@ -413,6 +413,20 @@ prepare_standard_functional_tests() {
   cp candidate/candidate.json report/candidate.json
 }
 
+# Windows tiers install the MSI this pipeline's windows_x64_msi job built.
+# Never fall back to S3, where another pipeline may replace the public name.
+prepare_windows_functional_tests() {
+  local msi=output/windows_x64_msi/kasmvncserver_windows_x64.msi
+  if [[ ! -f "$msi" || ! -f "$msi.sha256" ]]; then
+    echo "Expected the windows_x64_msi job's MSI and checksum in output/windows_x64_msi" >&2
+    return 1
+  fi
+  export KASMVNC_WINDOWS_MSI_PATH
+  KASMVNC_WINDOWS_MSI_PATH=$(realpath -e "$msi") || return 1
+  unset KASMVNC_WINDOWS_ARTIFACT_COMMIT KASMVNC_WINDOWS_ARTIFACT_BRANCH KASMVNC_WINDOWS_ARTIFACT_VERSION
+  prepare_functional_tests_source_and_cd_into_it
+}
+
 prepare_to_run_functional_tests() {
   install_packages_needed_for_functional_tests
   prepare_functional_tests_source_and_cd_into_it
