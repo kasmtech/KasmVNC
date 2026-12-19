@@ -139,6 +139,7 @@ int kasm_gettimeofday(struct timeval *tv, void *tz);
 char *kasm_realpath(const char *path, char *resolved);
 char *kasm_strndup(const char *s, size_t n);
 void *kasm_memrchr(const void *s, int c, size_t n);
+void *kasm_memmem(const void *haystack, size_t hlen, const void *needle, size_t nlen);
 int kasm_usleep(unsigned long usec);
 // Expands %VAR% and a leading "~" (USERPROFILE). Returns malloc'd string.
 char *kasm_expand_path(const char *path);
@@ -151,6 +152,7 @@ char *kasm_expand_path(const char *path);
 #define realpath kasm_realpath
 #define strndup kasm_strndup
 #define memrchr kasm_memrchr
+#define memmem kasm_memmem
 #define usleep kasm_usleep
 #define clock_gettime kasm_clock_gettime
 #define pread kasm_pread

@@ -30,22 +30,10 @@ Sec-WebSocket-Protocol: %s\r\n\
 #define KASM_WS_MAX_PROTOCOLS (1024 + 8192 + 16)
 
 typedef struct {
-    char path[1024+1];
-    char host[1024+1];
-    char origin[1024+1];
-    char version[1024+1];
-    char connection[1024+1];
-    /* Room for a token offered as a "kasmvnc.jwt.<token>" subprotocol. */
-    char protocols[KASM_WS_MAX_PROTOCOLS+1];
-    char key1[1024+1];
-} headers_t;
-
-typedef struct {
     int        sockfd;
     SSL_CTX   *ssl_ctx;
     SSL       *ssl;
     int        opcode;
-    headers_t *headers;
     char      *cin_buf;
     char      *cout_buf;
     char      *tin_buf;

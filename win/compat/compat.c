@@ -89,6 +89,18 @@ void *kasm_memrchr(const void *s, int c, size_t n)
   return NULL;
 }
 
+void *kasm_memmem(const void *haystack, size_t hlen, const void *needle, size_t nlen)
+{
+  const unsigned char *h = (const unsigned char *) haystack;
+  if (!nlen)
+    return (void *) h;
+  for (; hlen >= nlen; h++, hlen--) {
+    if (*h == *(const unsigned char *) needle && !memcmp(h, needle, nlen))
+      return (void *) h;
+  }
+  return NULL;
+}
+
 int kasm_usleep(unsigned long usec)
 {
   // Sleep() has millisecond granularity; round up so callers always yield.

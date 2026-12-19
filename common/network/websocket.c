@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <errno.h>
+#include <stddef.h>
 #include <string.h>
 #ifndef _WIN32
 #include <strings.h>
@@ -283,7 +284,6 @@ ws_ctx_t *alloc_ws_ctx() {
     if (! (ctx->tout_buf = malloc(BUFSIZE)) )
         { fatal("malloc of tout_buf"); }
 
-    ctx->headers = malloc(sizeof(headers_t));
     ctx->ssl = NULL;
     ctx->ssl_ctx = NULL;
     return ctx;
@@ -304,7 +304,6 @@ void free_ws_ctx(ws_ctx_t *ctx) {
     free(ctx->cout_buf);
     free(ctx->tin_buf);
     free(ctx->tout_buf);
-    free(ctx->headers);
     free(ctx);
 }
 
@@ -422,7 +421,7 @@ int ws_b64_ntop(const unsigned char * const src, size_t srclen, char * dst, size
     return len;
 }
 
-int ws_b64_pton(const char * const src, unsigned char * dst, size_t dstlen) {
+int ws_b64_pton(const char *const src, unsigned char *dst, size_t dstlen) {
     int len = 0;
     int total_len = 0;
     int pending = 0;
@@ -621,170 +620,238 @@ int decode_hybi(unsigned char *src, size_t srclength,
     return target_offset;
 }
 
-
-
-int parse_handshake(ws_ctx_t *ws_ctx, char *handshake) {
-    char *start, *end;
-    headers_t *headers = ws_ctx->headers;
-    const uint8_t extralogs = !!strstr(handshake, "/websockify");
-
-#define err(x) if (extralogs) { wserr("/websockify request failed websocket checks, " x "\n"); }
-#define CHECK_PTR(x, msg)                           \
-    if (!(x)) {                                     \
-        err(msg);                                   \
-                                                    \
-        return 0;                                   \
+static void trim_header(const char **start, const char **end) {
+    while (*start < *end) {
+        const unsigned char right = (unsigned char) *(*end - 1);
+        if (isspace((unsigned char) **start))
+            ++*start;
+        else if (isspace(right))
+            --*end;
+        else
+            break;
     }
+}
 
-#define CHECK_HEADER_PART(x, msg)                   \
-    if ((size_t)(end - start) > sizeof(x) - 1) {    \
-        err(msg);                                   \
-                                                    \
-        return 0;                                   \
-    }
+typedef struct {
+    const char *p;
+    size_t size;
+} str_view_t;
 
+#define STR_VIEW(begin, end) ((str_view_t) {(begin), (size_t) ((end) - (begin))})
 
-    headers->key1[0] = '\0';
+typedef struct {
+    str_view_t method, target, path, query, version;
+    str_view_t host, origin, ws_origin, upgrade, connection;
+    str_view_t ws_version, ws_key, ws_protocol;
+    str_view_t authorization, xff;
+    unsigned authorization_count;
+} http_req_t;
 
-    if (strlen(handshake) < 92
-        || bcmp(handshake, "GET ", 4) != 0
-        || !strcasestr(handshake, "Upgrade: websocket")) {
-        err("not a GET request, or missing Upgrade header");
+#define HDR_MAX 1024
+
+static int str_view_eq(const str_view_t s, const char *lit) {
+    const size_t size = strlen(lit);
+    return s.p && s.size == size && !memcmp(s.p, lit, size);
+}
+
+static int str_view_ieq(const str_view_t s, const char *lit) {
+    const size_t size = strlen(lit);
+    return s.p && s.size == size && !strncasecmp(s.p, lit, size);
+}
+
+static int str_view_has_prefix(const str_view_t s, const char *lit) {
+    const size_t size = strlen(lit);
+    return s.p && s.size >= size && !memcmp(s.p, lit, size);
+}
+
+static str_view_t str_view_trim(const char *p, const char *end) {
+    trim_header(&p, &end);
+    return STR_VIEW(p, end);
+}
+
+static str_view_t str_view_next_token(const char **pos, const char *end) {
+    const char *comma = memchr(*pos, ',', end - *pos);
+    const char *token_end = comma ? comma : end;
+    const str_view_t token = str_view_trim(*pos, token_end);
+
+    *pos = comma ? comma + 1 : end;
+    return token;
+}
+
+static int str_view_has_token(const str_view_t list, const char *tok) {
+    if (!list.p)
         return 0;
+
+    const char *p = list.p, *end = list.p + list.size;
+
+    while (p < end) {
+        if (str_view_ieq(str_view_next_token(&p, end), tok))
+            return 1;
     }
 
-    start = handshake+4;
-    end = strstr(start, " HTTP/1.1");
+    return 0;
+}
 
-    CHECK_PTR(end, "not HTTP");
-    CHECK_HEADER_PART(headers->path, "request path exceeds allowed length");
+static str_view_t str_view_first_token(const str_view_t list) {
+    const str_view_t none = {0};
+    if (!list.p)
+        return none;
 
-    strncpy(headers->path, start, end - start);
-    headers->path[end - start] = '\0';
+    const char *p = list.p, *end = list.p + list.size;
 
-    start = strcasestr(handshake, "\r\nHost: ");
-
-    CHECK_PTR(start, "missing Host header");
-
-    start += 8;
-    end = strstr(start, "\r\n");
-
-    CHECK_PTR(end, "missing or malformed Host header");
-    CHECK_HEADER_PART(headers->host, "request host exceeds allowed length");
-
-    strncpy(headers->host, start, end - start);
-    headers->host[end - start] = '\0';
-
-    headers->origin[0] = '\0';
-    start = strcasestr(handshake, "\r\nOrigin: ");
-    if (start) {
-        start += 10;
-    } else {
-        start = strcasestr(handshake, "\r\nSec-WebSocket-Origin: ");
-        CHECK_PTR(start, "missing Sec-WebSocket-Origin header");
-        start += 24;
+    while (p < end) {
+        const str_view_t token = str_view_next_token(&p, end);
+        if (token.size)
+            return token;
     }
-    end = strstr(start, "\r\n");
 
-    CHECK_PTR(end, "missing or malformed Origin header");
-    CHECK_HEADER_PART(headers->origin, "Origin exceeds allowed length");
+    return none;
+}
 
-    strncpy(headers->origin, start, end-start);
-    headers->origin[end-start] = '\0';
+#define HDR(name, field) {name, sizeof(name) - 1, offsetof(http_req_t, field)}
 
-    start = strcasestr(handshake, "\r\nSec-WebSocket-Version:");
-    if (start) {
-        // HyBi/RFC 6455
-        start += 24;
-        end = strstr(start, "\r\n");
+static const struct {
+    const char *name;
+    size_t len;
+    size_t offset;
+} hdr_map[] = {
+    HDR("Host", host),
+    HDR("Origin", origin),
+    HDR("Sec-WebSocket-Origin", ws_origin),
+    HDR("Upgrade", upgrade),
+    HDR("Connection", connection),
+    HDR("Sec-WebSocket-Version", ws_version),
+    HDR("Sec-WebSocket-Key", ws_key),
+    HDR("Sec-WebSocket-Protocol", ws_protocol),
+    HDR("Authorization", authorization),
+    HDR("X-Forwarded-For", xff),
+};
 
-        CHECK_PTR(end, "missing or malformed Sec-WebSocket-Version header");
-        CHECK_HEADER_PART(headers->version, "Sec-WebSocket-Version exceeds allowed length");
+#undef HDR
 
-        while (start < end) {
-            const unsigned char right = (unsigned char) *(end - 1);
-            if (isspace((unsigned char) *start))
-                ++start;
-            else if (isspace(right))
-                --end;
-            else
-                break;
-        }
+static int parse_http_request(const char *buf, http_req_t *req) {
+    memset(req, 0, sizeof(*req));
 
-        const ssize_t len = end - start;
-
-        strncpy(headers->version, start, len);
-        headers->version[len] = '\0';
-
-        if (strcmp(headers->version, "13") != 0) {
-            err("Unsupported WebSocket protocol version");
-
-            return 0;
-        }
-
-        start = strcasestr(handshake, "\r\nSec-WebSocket-Key: ");
-
-        CHECK_PTR(start, "missing Sec-WebSocket-Key header");
-
-        start += 21;
-        end = strstr(start, "\r\n");
-
-        CHECK_PTR(end, "missing Sec-WebSocket-Key header");
-        CHECK_HEADER_PART(headers->key1, "request Sec-WebSocket-Key exceeds allowed length");
-
-        strncpy(headers->key1, start, end-start);
-        headers->key1[end-start] = '\0';
-
-        start = strcasestr(handshake, "\r\nConnection: ");
-
-        CHECK_PTR(start, "missing Connection header");
-
-        start += 14;
-        end = strstr(start, "\r\n");
-
-        CHECK_PTR(end, "missing or malformed Connection header");
-        CHECK_HEADER_PART(headers->connection, "request Connection exceeds allowed length");
-
-        strncpy(headers->connection, start, end-start);
-        headers->connection[end-start] = '\0';
-
-        start = strcasestr(handshake, "\r\nSec-WebSocket-Protocol: ");
-
-        CHECK_PTR(start, "missing Sec-WebSocket-Protocol header");
-
-        start += 26;
-        end = strstr(start, "\r\n");
-
-        CHECK_PTR(end, "missing or malformed Sec-WebSocket-Protocol header");
-        CHECK_HEADER_PART(headers->protocols, "request Sec-WebSocket-Protocol exceeds allowed length");
-
-        strncpy(headers->protocols, start, end-start);
-        headers->protocols[end-start] = '\0';
-    } else {
-        err("Unsupported WebSocket protocol");
-
+    const char *head_end = strstr(buf, "\r\n\r\n");
+    if (!head_end)
         return 0;
+
+    const char *eol = strstr(buf, "\r\n");
+    const char *method_end = memchr(buf, ' ', eol - buf);
+    if (!method_end)
+        return 0;
+
+    const char *target_begin = method_end + 1;
+    const char *target_end = memchr(target_begin, ' ', eol - target_begin);
+    if (!target_end)
+        return 0;
+
+    req->method = STR_VIEW(buf, method_end);
+    req->target = STR_VIEW(target_begin, target_end);
+    req->version = STR_VIEW(target_end + 1, eol);
+
+    const char *str = memchr(req->target.p, '?', req->target.size);
+    req->path = STR_VIEW(target_begin, str ? str : target_end);
+    if (str)
+        req->query = STR_VIEW(str + 1, target_end);
+
+    for (const char *line = eol + 2; line < head_end + 2; line = eol + 2) {
+        eol = strstr(line, "\r\n");
+        const char *colon = memchr(line, ':', eol - line);
+        if (!colon)
+            continue;
+
+        const size_t name_len = colon - line;
+        for (size_t i = 0; i < sizeof(hdr_map) / sizeof(hdr_map[0]); i++) {
+            if (hdr_map[i].len != name_len || strncasecmp(line, hdr_map[i].name, name_len))
+                continue;
+
+            if (hdr_map[i].offset == offsetof(http_req_t, authorization))
+                req->authorization_count++;
+
+            str_view_t *field = (str_view_t *) ((char *) req + hdr_map[i].offset);
+            if (!field->p)
+                *field = str_view_trim(colon + 1, eol);
+            break;
+        }
     }
 
-#undef CHECK_HEADER_PART
-#undef CHECK_PTR
+    return 1;
+}
+
+static int is_jwt_subprotocol(const str_view_t token) {
+    return token.size > strlen(KASM_JWT_SUBPROTOCOL) && str_view_has_prefix(token, KASM_JWT_SUBPROTOCOL);
+}
+
+/* Sec-WebSocket-Protocol without its "kasmvnc.jwt.<token>" entries. A token
+ * may make the header longer than HDR_MAX; the other entries may not, since
+ * the chosen one is echoed back from a buffer of that size. */
+static int ws_protocol_size_ok(const str_view_t protocols) {
+    size_t tokens = 0;
+    const char *p = protocols.p, *end = protocols.p + protocols.size;
+    while (p < end) {
+        const str_view_t token = str_view_next_token(&p, end);
+        if (is_jwt_subprotocol(token))
+            tokens += token.size;
+    }
+    return protocols.size <= KASM_WS_MAX_PROTOCOLS && protocols.size - tokens <= HDR_MAX;
+}
+
+static int is_ws_upgrade(const http_req_t *r) {
+    const uint8_t extralogs = r->path.size && memmem(r->path.p, r->path.size, "/websockify", 11);
+
+#define err(x)                                                                 \
+    do {                                                                       \
+        if (extralogs)                                                         \
+            wserr("/websockify request failed websocket checks, " x "\n");    \
+    } while (0)
+#define REQUIRE(cond, msg)                                                     \
+    do {                                                                       \
+        if (!(cond)) {                                                         \
+            err(msg);                                                          \
+            return 0;                                                          \
+        }                                                                      \
+    } while (0)
+
+    REQUIRE(str_view_eq(r->method, "GET") && str_view_has_token(r->upgrade, "websocket"), "not a GET request, or missing Upgrade header");
+    REQUIRE(str_view_eq(r->version, "HTTP/1.1"), "not HTTP");
+    REQUIRE(r->target.size <= HDR_MAX, "request path exceeds allowed length");
+
+    REQUIRE(r->host.p, "missing Host header");
+    REQUIRE(r->host.size <= HDR_MAX, "request host exceeds allowed length");
+
+    const str_view_t origin = r->origin.p ? r->origin : r->ws_origin;
+    REQUIRE(origin.p, "missing Sec-WebSocket-Origin header");
+    REQUIRE(origin.size <= HDR_MAX, "Origin exceeds allowed length");
+
+    REQUIRE(r->ws_version.p, "Unsupported WebSocket protocol");
+    REQUIRE(str_view_eq(r->ws_version, "13"), "Unsupported WebSocket protocol version");
+
+    REQUIRE(r->ws_key.p, "missing Sec-WebSocket-Key header");
+    REQUIRE(r->ws_key.size <= HDR_MAX, "request Sec-WebSocket-Key exceeds allowed length");
+
+    REQUIRE(r->connection.p, "missing Connection header");
+    REQUIRE(r->connection.size <= HDR_MAX, "request Connection exceeds allowed length");
+
+    REQUIRE(r->ws_protocol.p, "missing Sec-WebSocket-Protocol header");
+    REQUIRE(ws_protocol_size_ok(r->ws_protocol), "request Sec-WebSocket-Protocol exceeds allowed length");
+
+#undef REQUIRE
 #undef err
 
     return 1;
 }
 
-static void gen_sha1(headers_t *headers, char *target) {
+static void gen_sha1(const str_view_t key, char *target) {
     SHA_CTX c;
     unsigned char hash[SHA_DIGEST_LENGTH];
-    //int r;
 
     SHA1_Init(&c);
-    SHA1_Update(&c, headers->key1, strlen(headers->key1));
+    SHA1_Update(&c, key.p, key.size);
     SHA1_Update(&c, HYBI_GUID, 36);
     SHA1_Final(hash, &c);
 
-    /*r =*/ ws_b64_ntop(hash, sizeof hash, target, HYBI10_ACCEPTHDRLEN);
-    //assert(r == HYBI10_ACCEPTHDRLEN - 1);
+    ws_b64_ntop(hash, sizeof hash, target, HYBI10_ACCEPTHDRLEN);
 }
 
 static const char *name2mime(const char *name) {
@@ -1153,51 +1220,33 @@ static const char *bearer_token(const char *req, size_t *len) {
 }
 
 /* A "kasmvnc.jwt.<token>" entry of Sec-WebSocket-Protocol. */
-static const char *subprotocol_token(const char *protocols, size_t *len) {
-    const size_t plen = strlen(KASM_JWT_SUBPROTOCOL);
-    const char *p = protocols;
-    while (*p) {
-        while (*p == ' ' || *p == ',')
-            p++;
-        const char *e = p;
-        while (*e && *e != ',')
-            e++;
-        const char *t = e;
-        while (t > p && t[-1] == ' ')
-            t--;
-        if ((size_t) (t - p) > plen && !strncmp(p, KASM_JWT_SUBPROTOCOL, plen)) {
-            *len = t - p - plen;
-            return p + plen;
+static const char *subprotocol_token(const str_view_t protocols, size_t *len) {
+    if (!protocols.p)
+        return NULL;
+    const char *p = protocols.p, *end = protocols.p + protocols.size;
+    while (p < end) {
+        const str_view_t token = str_view_next_token(&p, end);
+        if (is_jwt_subprotocol(token)) {
+            *len = token.size - strlen(KASM_JWT_SUBPROTOCOL);
+            return token.p + strlen(KASM_JWT_SUBPROTOCOL);
         }
-        p = e;
     }
     return NULL;
 }
 
-/* The subprotocol to answer with: the first entry that is not a token. */
-static void choose_protocol(const char *protocols, char *out, const size_t cap) {
-    const size_t plen = strlen(KASM_JWT_SUBPROTOCOL);
-    const char *p = protocols;
-    out[0] = '\0';
-    while (*p) {
-        while (*p == ' ' || *p == ',')
-            p++;
-        const char *e = p;
-        while (*e && *e != ',')
-            e++;
-        const char *t = e;
-        while (t > p && t[-1] == ' ')
-            t--;
-        const size_t n = t - p;
-        if (n && !(n > plen && !strncmp(p, KASM_JWT_SUBPROTOCOL, plen))) {
-            if (n < cap) {
-                memcpy(out, p, n);
-                out[n] = '\0';
-            }
-            return;
-        }
-        p = e;
+/* The subprotocol to answer with: the first non-empty entry that is not a
+ * token; empty if there is none. */
+static str_view_t choose_protocol(const str_view_t protocols) {
+    const str_view_t none = {0};
+    if (!protocols.p)
+        return none;
+    const char *p = protocols.p, *end = protocols.p + protocols.size;
+    while (p < end) {
+        const str_view_t token = str_view_next_token(&p, end);
+        if (token.size && !is_jwt_subprotocol(token))
+            return token;
     }
+    return none;
 }
 
 /* Checks a password against KasmPasswordFile. Returns 1 and the user's
@@ -2330,10 +2379,7 @@ timeout:
 
 ws_ctx_t *do_handshake(int sock, char * const ip) {
     char handshake[16 * 1024], response[4096], sha1[29];
-    headers_t *headers;
-    ssize_t i, offset;
-    ws_ctx_t * ws_ctx;
-    char *response_protocol;
+    ws_ctx_t *ws_ctx;
     // Taken before any credential is checked: a logout from now on ends
     // this connection (ws_logged_out).
     const unsigned long long logout_gen = kasm_web_logout_generation();
@@ -2348,7 +2394,7 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
     handshake[len] = 0;
 
     // wss
-    if (bcmp(handshake, "\x16", 1) == 0 || bcmp(handshake, "\x80", 1) == 0) {
+    if (memcmp(handshake, "\x16", 1) == 0 || memcmp(handshake, "\x80", 1) == 0) {
         // SSL
         if (!settings.cert) {
             handler_msg("SSL connection but no cert specified\n");
@@ -2374,8 +2420,8 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
         ws_socket(ws_ctx, sock);
         handler_msg("using plain (not SSL) socket\n");
     }
-    offset = 0;
-    for (i = 0; i < 10; i++) {
+    ssize_t offset = 0;
+    for (ssize_t i = 0; i < 10; i++) {
         /* (offset + 1): reserve one byte for the trailing '\0' */
         if (0 > (len = ws_recv(ws_ctx, handshake + offset, sizeof(handshake) - (offset + 1)))) {
             handler_emsg("Read error during handshake: %zd %m\n", offset);
@@ -2414,19 +2460,24 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
 
     ws_ctx->logout_since = ws_ctx->logout_seen = logout_gen;
 
+    http_req_t req;
+    parse_http_request(handshake, &req);
+
     // Proxied?
-    char origip[64];
-    memcpy(origip, ip, 64);
-    const char *fwd = strcasestr(handshake, "X-Forwarded-For: ");
-    if (fwd) {
-        fwd += 17;
-        const char *end = strchr(fwd, '\r');
-        const char *comma = memchr(fwd, ',', end - fwd);
+    char origin_ip[64];
+    const ssize_t origin_ip_len = sizeof(origin_ip);
+    memcpy(origin_ip, ip, origin_ip_len);
+    if (req.xff.p) {
+        const char *fwd = req.xff.p;
+        const char *end = fwd + req.xff.size;
+        const char *comma = memchr(fwd, ',', req.xff.size);
         if (comma)
             end = comma;
 
+        trim_header(&fwd, &end);
+
         // Sanity checks, in case it's malicious input
-        if (!isValidIp(fwd, end - fwd) || (end - fwd) >= 64) {
+        if (end == fwd || end - fwd >= origin_ip_len || !isValidIp(fwd, end - fwd)) {
             wserr("An invalid X-Forwarded-For was passed, maybe an attack\n");
         } else {
             memcpy(ip, fwd, end - fwd);
@@ -2437,14 +2488,10 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
 
     // Early URL parsing for the auth denies
     char url[2048] = "-";
-    const char *end = strchr(handshake + 4, ' ');
-    if (end) {
-        len = end - (handshake + 4);
-        if (len > 1024)
-            len = 1024;
-
-        memcpy(url, handshake + 4, len);
-        url[len] = '\0';
+    if (req.target.size) {
+        const size_t n = req.target.size > 1024 ? 1024 : req.target.size;
+        memcpy(url, req.target.p, n);
+        url[n] = '\0';
     }
 
     if (bl_isBlacklisted(ip)) {
@@ -2452,7 +2499,7 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
         sprintf(response, "HTTP/1.1 401 Forbidden\r\n"
                           "\r\n");
         ws_send(ws_ctx, response, strlen(response));
-        weblog(401, wsthread_handler_id, 0, origip, ip, "-", 1, url, strlen(response));
+        weblog(401, wsthread_handler_id, 0, origin_ip, ip, "-", 1, url, strlen(response));
         free_ws_ctx(ws_ctx);
         return NULL;
     }
@@ -2468,9 +2515,14 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
     unsigned char owner = 0;
     char inuser[USERNAME_LEN] = "-";
     if (!jwt_mode && !settings.disablebasicauth) {
-        const char *hdr = strcasestr(handshake, "Authorization: Basic ");
-        if (!hdr) {
-            // No credentials is no guess, so no strike against the IP
+        const char *hdr = req.authorization.p;
+        const size_t header_len = req.authorization.size;
+        const unsigned nauth = req.authorization_count;
+
+        const uint8_t basic = nauth && header_len > 6 && !strncasecmp(hdr, "Basic", 5) &&
+                              (hdr[5] == ' ' || hdr[5] == '\t');
+        if (!nauth || (nauth == 1 && !basic)) {
+            // No Basic credentials is no guess, so no strike against the IP
             // blacklist: every browser's first request, Chromium's credential
             // replacement on logout (webauth.js), a page left open after a
             // restart. Wrong credentials are what the blacklist counts.
@@ -2480,22 +2532,32 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
                               "%s"
                               "\r\n", extra_headers ? extra_headers : "");
             ws_send(ws_ctx, response, strlen(response));
-            weblog(401, wsthread_handler_id, 0, origip, ip, "-", 1, url, strlen(response));
+            weblog(401, wsthread_handler_id, 0, origin_ip, ip, "-", 1, url, strlen(response));
             free_ws_ctx(ws_ctx);
             return NULL;
         }
 
-        hdr += sizeof("Authorization: Basic ") - 1;
-        const char *end = strchr(hdr, '\r');
-        if (!end || end - hdr > 256) {
-            wserr("Authentication attempt failed, client sent invalid BasicAuth\n");
-            kasm_audit(KASM_AUDIT_AUTH_FAILED, ip, "", "malformed Authorization header");
+        if (nauth > 1) {
+            wserr("Authentication attempt failed, client sent multiple Authorization headers\n");
+            kasm_audit(KASM_AUDIT_AUTH_FAILED, ip, "", "multiple Authorization headers");
             bl_addFailure(ip);
-            send403(ws_ctx, origip, ip);
+            send403(ws_ctx, origin_ip, ip);
             free_ws_ctx(ws_ctx);
             return NULL;
         }
-        len = end - hdr;
+
+        const char *hdr_end = hdr + header_len;
+        hdr += 5;
+        trim_header(&hdr, &hdr_end);
+        len = hdr_end - hdr;
+        if (len > 256) {
+            wserr("Authentication attempt failed, client sent invalid BasicAuth\n");
+            kasm_audit(KASM_AUDIT_AUTH_FAILED, ip, "", "malformed Authorization header");
+            bl_addFailure(ip);
+            send403(ws_ctx, origin_ip, ip);
+            free_ws_ctx(ws_ctx);
+            return NULL;
+        }
         char tmp[257];
         memcpy(tmp, hdr, len);
         tmp[len] = '\0';
@@ -2519,9 +2581,9 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
             memset(response, 0, sizeof(response));
             if (!strcmp(reqpath, "/api/auth/logout"))
                 send_response(ws_ctx, 200, "OK", NULL, "application/json",
-                              "{\"logged_out\": true}", "-", origip, ip, reqpath);
+                              "{\"logged_out\": true}", "-", origin_ip, ip, reqpath);
             else
-                send401basic(ws_ctx, origip, ip, reqpath);
+                send401basic(ws_ctx, origin_ip, ip, reqpath);
             free_ws_ctx(ws_ctx);
             return NULL;
         }
@@ -2534,9 +2596,7 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
                 // Only the websocket (the connection to the desktop) may
                 // sign the user in to the console; the page's files and
                 // API calls answer from the cache (identity.h).
-                size_t uplen = 0;
-                const char *up = header_value(handshake, "Upgrade", &uplen);
-                const int upgrade = up && uplen == 9 && !strncasecmp(up, "websocket", 9);
+                const int upgrade = str_view_has_token(req.upgrade, "websocket");
                 os_rc = kasm_identity_check(inuser, resppw, NULL, ip,
                                             KASM_IDENTITY_CACHED | (upgrade ? KASM_IDENTITY_SIGN_IN : 0),
                                             &ws_ctx->jwt, &os_reason);
@@ -2599,7 +2659,7 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
                               "%s"
                               "\r\n", extra_headers ? extra_headers : "");
             ws_send(ws_ctx, response, strlen(response));
-            weblog(401, wsthread_handler_id, 0, origip, ip, inuser, 1, url, strlen(response));
+            weblog(401, wsthread_handler_id, 0, origin_ip, ip, inuser, 1, url, strlen(response));
             free_ws_ctx(ws_ctx);
             return NULL;
         }
@@ -2608,26 +2668,26 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
     }
 
     //handler_msg("handshake: %s\n", handshake);
-    if (!parse_handshake(ws_ctx, handshake)) {
+    if (!is_ws_upgrade(&req)) {
         handler_emsg("Invalid WS request, maybe a HTTP one\n");
 
         if (is_api) {
             handler_emsg("HTTP request under /api/\n");
 
             if (!strcmp(reqpath, "/api/auth/info")) {
-                auth_info(ws_ctx, handshake, ip, origip, reqpath);
+                auth_info(ws_ctx, handshake, ip, origin_ip, reqpath);
                 goto done;
             }
             if (!strcmp(reqpath, "/api/auth/login")) {
                 if (jwt_mode)
-                    auth_login(ws_ctx, handshake, ip, origip, reqpath);
+                    auth_login(ws_ctx, handshake, ip, origin_ip, reqpath);
                 else
                     send_response(ws_ctx, 404, "Not Found", NULL, "text/plain", "404 Not Found",
-                                  inuser, origip, ip, reqpath);
+                                  inuser, origin_ip, ip, reqpath);
                 goto done;
             }
             if (!strcmp(reqpath, "/api/auth/logout")) {
-                auth_logout(ws_ctx, handshake, jwt_mode, ip, origip, reqpath);
+                auth_logout(ws_ctx, handshake, jwt_mode, ip, origin_ip, reqpath);
                 goto done;
             }
 
@@ -2641,7 +2701,7 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
                     kasm_audit(KASM_AUDIT_AUTH_FAILED, ip, "", "no token");
                 }
                 if (!tok || !jwt_check(tok, toklen, &id, ip)) {
-                    send401bearer(ws_ctx, origip, ip, reqpath);
+                    send401bearer(ws_ctx, origin_ip, ip, reqpath);
                     goto done;
                 }
                 strcpy(inuser, id.user);
@@ -2649,7 +2709,7 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
             }
 
             if (owner) {
-                if (ownerapi(ws_ctx, handshake, inuser, ip, origip))
+                if (ownerapi(ws_ctx, handshake, inuser, ip, origin_ip))
                     goto done;
             } else {
                 sprintf(response, "HTTP/1.1 401 Unauthorized\r\n"
@@ -2660,20 +2720,20 @@ ws_ctx_t *do_handshake(int sock, char * const ip) {
                         "\r\n"
                         "401 Unauthorized", extra_headers ? extra_headers : "");
                 ws_send(ws_ctx, response, strlen(response));
-                weblog(401, wsthread_handler_id, 0, origip, ip, inuser, 1, url, strlen(response));
+                weblog(401, wsthread_handler_id, 0, origin_ip, ip, inuser, 1, url, strlen(response));
                 goto done;
             }
         }
 
         if (settings.httpdir && settings.httpdir[0])
-            servefile(ws_ctx, handshake, inuser, ip, origip);
+            servefile(ws_ctx, handshake, inuser, ip, origin_ip);
 
 done:
         free_ws_ctx(ws_ctx);
         return NULL;
     }
 
-    headers = ws_ctx->headers;
+    char response_protocol[HDR_MAX + 1] = "null";
 
     if (jwt_mode) {
         // A header from a proxy or a non-browser client wins over the
@@ -2681,14 +2741,14 @@ done:
         size_t toklen;
         const char *tok = bearer_token(handshake, &toklen);
         if (!tok)
-            tok = subprotocol_token(headers->protocols, &toklen);
+            tok = subprotocol_token(req.ws_protocol, &toklen);
         if (!tok) {
             // No token is no guess: not a blacklist strike.
             wserr("Authentication attempt failed, websocket without a token\n");
             kasm_audit(KASM_AUDIT_AUTH_FAILED, ip, "", "no token");
         }
         if (!tok || !jwt_check(tok, toklen, &ws_ctx->jwt, ip)) {
-            send401bearer(ws_ctx, origip, ip, reqpath);
+            send401bearer(ws_ctx, origin_ip, ip, reqpath);
             free_ws_ctx(ws_ctx);
             return NULL;
         }
@@ -2697,16 +2757,14 @@ done:
         strcpy(inuser, ws_ctx->jwt.user);
     }
 
-    char chosen[64];
-    choose_protocol(headers->protocols, chosen, sizeof(chosen));
-    response_protocol = chosen;
-    if (!chosen[0]) {
-        ws_ctx->opcode = OPCODE_BINARY;
-        response_protocol = "null";
-    } else if (!strcmp(chosen, "base64")) {
-      ws_ctx->opcode = OPCODE_TEXT;
-    } else {
-        ws_ctx->opcode = OPCODE_BINARY;
+    const str_view_t protocol = choose_protocol(req.ws_protocol);
+    ws_ctx->opcode = OPCODE_BINARY;
+    if (protocol.size) {
+        memcpy(response_protocol, protocol.p, protocol.size);
+        response_protocol[protocol.size] = '\0';
+
+        if (str_view_eq(protocol, "base64"))
+            ws_ctx->opcode = OPCODE_TEXT;
     }
 
     // One audit record per websocket session, not per static file: the
@@ -2717,7 +2775,7 @@ done:
         kasm_audit(KASM_AUDIT_AUTH_SUCCEEDED, ip, inuser, "");
 
     handler_msg("using protocol HyBi/IETF 6455\n");
-    gen_sha1(headers, sha1);
+    gen_sha1(req.ws_key, sha1);
     snprintf(response, sizeof(response), SERVER_HANDSHAKE_HYBI, sha1, response_protocol);
 
     //handler_msg("response: %s\n", response);
