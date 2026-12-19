@@ -10,6 +10,9 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 SUBMODULES = ('kasmvnc-unit-tests', 'kasmvnc-functional-tests', 'kasmweb')
+# Integration branches: every submodule, noVNC included, must be at the tip of
+# its branch of the same name.
+DEVELOPMENT_BRANCHES = ('develop-2',)
 
 
 class CheckError(Exception):
@@ -66,7 +69,10 @@ def target_branch(env):
         raise CheckError('Multiple MR targets: ' + ', '.join(sorted(targets)))
     if targets:
         return targets.pop()
-    target = branch if branch.startswith('release/') else env.get('CI_DEFAULT_BRANCH', 'master')
+    if branch.startswith('release/') or branch in DEVELOPMENT_BRANCHES:
+        target = branch
+    else:
+        target = env.get('CI_DEFAULT_BRANCH', 'master')
     print(f'No open MR: checking against {target}')
     return target
 
@@ -105,7 +111,7 @@ def expected_refs(path, target, default, refs):
         if not default or not default.startswith('refs/heads/'):
             raise CheckError('Remote did not advertise its default branch')
         names = [default]
-    elif path == 'kasmweb':
+    elif path == 'kasmweb' and target not in DEVELOPMENT_BRANCHES:
         names = sorted(ref for ref in refs if ref.startswith('refs/heads/release/'))
         if not names:
             raise CheckError('No remote release/* branches exist')
@@ -146,8 +152,8 @@ def main():
     except CheckError as error:
         print(f'FAIL: {error}')
         return 1
-    if target != 'master' and not target.startswith('release/'):
-        print(f'SKIP: target {target!r} is neither master nor release/*')
+    if target != 'master' and not target.startswith('release/') and target not in DEVELOPMENT_BRANCHES:
+        print(f'SKIP: target {target!r} is not master, release/* or ' + ', '.join(DEVELOPMENT_BRANCHES))
         return 0
     print(f'Submodule freshness for target {target} (remote tips at job execution time)')
     failures = 0
