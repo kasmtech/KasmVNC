@@ -1,0 +1,34 @@
+// Version resource for the KasmVNC Windows programs, filled in by
+// kasm_win_version_resource() in win/CMakeLists.txt. Windows Installer
+// compares FILEVERSION when it replaces a file; Explorer, crash reports and
+// support read it to tell builds apart.
+#include <winver.h>
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION    @KASM_RC_VERSION@
+ PRODUCTVERSION @KASM_RC_VERSION@
+ FILEFLAGSMASK  VS_FFI_FILEFLAGSMASK
+ FILEFLAGS      @KASM_RC_FLAGS@
+ FILEOS         VOS_NT_WINDOWS32
+ FILETYPE       @KASM_RC_FILETYPE@
+ FILESUBTYPE    VFT2_UNKNOWN
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName",      "Kasm Technologies Corp"
+      VALUE "FileDescription",  "@KASM_RC_DESCRIPTION@"
+      VALUE "FileVersion",      "@KASMVNC_WIN_VERSION@"
+      VALUE "InternalName",     "@KASM_RC_NAME@"
+      VALUE "LegalCopyright",   "Copyright (C) Kasm Technologies Corp and contributors. GNU GPL v2 or later."
+      VALUE "OriginalFilename", "@KASM_RC_FILENAME@"
+      VALUE "ProductName",      "KasmVNC"
+      VALUE "ProductVersion",   "@KASM_RC_PRODUCT_VERSION@"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END

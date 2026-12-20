@@ -1,0 +1,29 @@
+{
+  "$comment": "Windows build dependencies for KasmVNC. Used in manifest mode via -DVCPKG_MANIFEST_DIR=win (see win/BUILDING-windows.md).",
+  "name": "kasmvnc-windows",
+  "version-string": "1.0.0",
+  "dependencies": [
+    "zlib",
+    "libpng",
+    "libjpeg-turbo",
+    "freetype",
+    "libwebp",
+    "openssl",
+    "tbb",
+    "libyuv",
+    "fmt",
+    "pthreads",
+    "libyaml",
+    {
+      "name": "libdatachannel",
+      "default-features": false,
+      "features": [ "srtp" ]
+    },
+    {
+      "name": "ffmpeg",
+      "default-features": false,
+      "features": [ "avcodec", "avformat", "swscale", "x264", "x265", "nvcodec" ]
+    }
+  ],
+  "builtin-baseline": "94925a40b8eefc2a337321d7816d13fc35f2a6e6"
+}

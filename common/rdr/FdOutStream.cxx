@@ -27,9 +27,6 @@
 #include <errno.h>
 #ifdef _WIN32
 #include <winsock2.h>
-#undef errno
-#define errno WSAGetLastError()
-#include <os/winerrno.h>
 #else
 #include <sys/types.h>
 #include <unistd.h>
@@ -48,6 +45,14 @@
 #include <rdr/Exception.h>
 #include <rfb/util.h>
 
+
+
+#ifdef _WIN32
+// After every C++ header: the standard library needs the real (lvalue) errno.
+#undef errno
+#define errno WSAGetLastError()
+#include <os/winerrno.h>
+#endif
 
 using namespace rdr;
 

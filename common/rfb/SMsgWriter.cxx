@@ -835,7 +835,8 @@ void SMsgWriter::writeUserLeftSession(const std::string& username)
   endMsg();
 }
 
-void SMsgWriter::writeDisconnectNotify(bool graceful, const char *reason)
+void SMsgWriter::writeDisconnectNotify(bool graceful, const char *reason, bool reconnect,
+                                       bool superseded)
 {
   if (!cp->supportsDisconnectNotify)
     return;
@@ -844,11 +845,49 @@ void SMsgWriter::writeDisconnectNotify(bool graceful, const char *reason)
   size_t len = strlen(msg);
 
   startMsg(msgTypeServerDisconnect);
-  os->writeU8(graceful ? 1 : 0);
+  os->writeU8((graceful ? 0x01 : 0) | (reconnect ? 0x02 : 0) | (superseded ? 0x04 : 0));
   os->pad(3);
   os->writeU32(len);
   if (len > 0)
     os->writeBytes(msg, len);
+  endMsg();
+}
+
+void SMsgWriter::writeConnectionQueryRequest(rdr::U32 id, rdr::U8 flags,
+                                             rdr::U32 timeoutMs,
+                                             const std::string &user,
+                                             const std::string &address)
+{
+  if (!cp->supportsConnectionQuery)
+    return;
+
+  const size_t maxLen = 256;
+  const std::string u = user.substr(0, maxLen);
+  const std::string a = address.substr(0, maxLen);
+
+  startMsg(msgTypeConnectionQuery);
+  os->writeU8(0);
+  os->writeU8(flags);
+  os->pad(1);
+  os->writeU32(id);
+  os->writeU32(timeoutMs);
+  os->writeU32(u.size());
+  os->writeBytes(u.data(), u.size());
+  os->writeU32(a.size());
+  os->writeBytes(a.data(), a.size());
+  endMsg();
+}
+
+void SMsgWriter::writeConnectionQueryClosed(rdr::U32 id, rdr::U8 reason)
+{
+  if (!cp->supportsConnectionQuery)
+    return;
+
+  startMsg(msgTypeConnectionQuery);
+  os->writeU8(1);
+  os->writeU8(reason);
+  os->pad(1);
+  os->writeU32(id);
   endMsg();
 }
 

@@ -68,7 +68,8 @@ void Logger_File::write(int level, const char *logname, const char *message)
 
   char timebuf[128];
   struct tm local;
-  localtime_r(&tv.tv_sec, &local);
+  const time_t now = tv.tv_sec; // timeval::tv_sec is a long on Windows
+  localtime_r(&now, &local);
   strftime(timebuf, sizeof(timebuf), DATELOGFMT, &local);
 
   const unsigned msec = tv.tv_usec / 1000;

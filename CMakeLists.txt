@@ -3,7 +3,8 @@
 #
 
 cmake_minimum_required(VERSION 2.8)
-if(POLICY CMP0022)
+# CMake 4 removed the OLD behaviour (only the Windows build uses CMake 4).
+if(POLICY CMP0022 AND CMAKE_VERSION VERSION_LESS 4.0)
   cmake_policy(SET CMP0022 OLD)
 endif()
 
@@ -35,12 +36,13 @@ set(LOCALE_DIR "${DATA_DIR}/locale")
 set(DOC_DIR "${CMAKE_INSTALL_PREFIX}/share/doc/${CMAKE_PROJECT_NAME}-${VERSION}")
 
 if(WIN32)
-set(BIN_DIR "${CMAKE_INSTALL_PREFIX}")
-set(DOC_DIR "${CMAKE_INSTALL_PREFIX}")
+# Relative, so that cmake --install --prefix works
+set(BIN_DIR ".")
+set(DOC_DIR ".")
 endif()
 
-if(MSVC)
-  message(FATAL_ERROR "KasmVNC cannot be built with Visual Studio.  Please use MinGW")
+if(WIN32 AND NOT MSVC)
+  message(FATAL_ERROR "The Windows build of KasmVNC requires Visual Studio (MSVC); see win/BUILDING-windows.md")
 endif()
 
 # Default to optimised builds instead of debug ones. Our code has no bugs ;)
@@ -56,6 +58,12 @@ message(STATUS "VERSION = ${VERSION}")
 message(STATUS "WWWDIR = ${DATA_DIR}/kasmvnc/www")
 add_definitions(-DWWWDIR="${DATA_DIR}/kasmvnc/www")
 
+set(CMAKE_CXX_STANDARD 20)
+
+if(MSVC)
+  # Compiler flags, POSIX shims and vcpkg dependencies for Windows
+  include(cmake/Windows.cmake)
+else()
 # We want to keep our asserts even in release builds so remove NDEBUG
 set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} -UNDEBUG")
 set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -UNDEBUG")
@@ -66,7 +74,6 @@ set(CMAKE_CXX_FLAGS_MINSIZEREL "${CMAKE_CXX_FLAGS_MINSIZEREL} -UNDEBUG")
 
 # Make sure we get a sane C version
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu99")
-set(CMAKE_CXX_STANDARD 20)
 
 # Enable OpenMP
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fopenmp")
@@ -79,6 +86,7 @@ IF(CMAKE_BUILD_TYPE MATCHES Debug)
   set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Werror")
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Werror")
 ENDIF()
+endif()
 
 option(ENABLE_ASAN "Enable address sanitizer support" OFF)
 if(ENABLE_ASAN AND NOT WIN32 AND NOT APPLE)
@@ -90,15 +98,6 @@ option(ENABLE_TSAN "Enable thread sanitizer support" OFF)
 if(ENABLE_TSAN AND NOT WIN32 AND NOT APPLE AND CMAKE_SIZEOF_VOID_P MATCHES 8)
   set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=thread")
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=thread")
-endif()
-
-if(NOT DEFINED BUILD_WINVNC)
-  set(BUILD_WINVNC 1)
-endif()
-
-# Minimum version is Windows 7
-if(WIN32)
-  add_definitions(-D_WIN32_WINNT=0x0601)
 endif()
 
 if(CMAKE_SIZEOF_VOID_P MATCHES 8)
@@ -134,6 +133,8 @@ if(UNIX AND NOT APPLE)
   find_package(X11 REQUIRED)
 endif()
 
+# Linux dependency discovery; Windows finds these via vcpkg in cmake/Windows.cmake
+if(NOT WIN32)
 # Check for zlib
 find_package(ZLIB REQUIRED)
 
@@ -184,6 +185,7 @@ if(NOT FOUND_LIBJPEG_TURBO)
 endif()
 
 include_directories(${JPEG_INCLUDE_DIR})
+endif() # NOT WIN32
 
 # Check for GNUTLS library
 option(ENABLE_GNUTLS "Enable protocol encryption and advanced authentication" ON)
@@ -223,8 +225,10 @@ option(ENABLE_DEBUG_ENCODERS "Extended Debug output for encoders" ON)
 option(ENABLE_XDAMAGE "Enable XDamage" OFF)
 option(ATSPI_DEBUG "AT-SPI debug tracing in vncAtSpi.c" ON)
 
-# Check for SSE2
-check_cxx_compiler_flag(-msse2 COMPILER_SUPPORTS_SSE2)
+# Check for SSE2 (always available on x64 MSVC; set in cmake/Windows.cmake)
+if(NOT MSVC)
+  check_cxx_compiler_flag(-msse2 COMPILER_SUPPORTS_SSE2)
+endif()
 
 # Generate config.h and make sure the source finds it
 configure_file(config.h.in config.h)
@@ -233,11 +237,13 @@ include_directories(${CMAKE_BINARY_DIR})
 
 include(cmake/StaticBuild.cmake)
 
+if(NOT WIN32)
 find_package(PkgConfig REQUIRED)
 if(KASMVNC_FFMPEG_ADAPTERS)
   pkg_check_modules(FFMPEG REQUIRED libva)
 else()
   pkg_check_modules(FFMPEG REQUIRED libavcodec libavformat libavutil libswscale libva)
+endif()
 endif()
 if(KASMVNC_STATIC_FFMPEG)
   include(cmake/StaticFFmpeg.cmake)

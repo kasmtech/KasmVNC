@@ -82,6 +82,21 @@ class FreshnessTests(unittest.TestCase):
         git('-C', self.remote, 'branch', 'release/9.0')
         self.assertFalse(self.check('kasmweb', 'release/1.2'))
 
+    def test_develop_branch_requires_its_tip_for_every_submodule(self):
+        git('-C', self.remote, 'branch', 'develop-2')
+        for path in freshness.SUBMODULES:
+            self.assertTrue(self.check(path, 'develop-2'), path)
+        git('-C', self.remote, 'checkout', '-q', 'develop-2')
+        git('-C', self.remote, '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+            'commit', '--allow-empty', '-m', 'advance')
+        for path in freshness.SUBMODULES:
+            self.assertFalse(self.check(path, 'develop-2'), path)
+
+    def test_novnc_develop_branch_does_not_accept_release_or_default_branch(self):
+        git('-C', self.remote, 'branch', 'release/9.0')
+        with self.assertRaisesRegex(freshness.CheckError, 'Missing remote branch: develop-2'):
+            self.check('kasmweb', 'develop-2')
+
     def test_lookup_failure_is_not_stale_result(self):
         with patch.object(freshness, 'remote_refs', side_effect=freshness.CheckError('unavailable')):
             with self.assertRaisesRegex(freshness.CheckError, 'unavailable'):
@@ -102,9 +117,18 @@ class TargetTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(freshness.target_branch({'CI_COMMIT_BRANCH': 'feature/a'}), 'master')
                 self.assertEqual(freshness.target_branch({'CI_COMMIT_BRANCH': 'release/1.2'}), 'release/1.2')
+                self.assertEqual(freshness.target_branch({'CI_COMMIT_BRANCH': 'develop-2'}), 'develop-2')
         with patch.object(freshness, 'mr_targets', return_value={'master', 'release/1.2'}):
             with self.assertRaisesRegex(freshness.CheckError, 'Multiple MR targets'):
                 freshness.target_branch({'CI_COMMIT_BRANCH': 'feature/a'})
+
+    def test_develop_target_is_checked_and_other_targets_skip(self):
+        for target, checked in (('develop-2', 3), ('develop', 0), ('feature/a', 0)):
+            with patch.object(freshness, 'check_submodule', return_value=True) as run, \
+                    patch.object(freshness.os, 'chdir'), patch('sys.argv', ['check', target]), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(freshness.main(), 0)
+            self.assertEqual(run.call_count, checked, target)
 
     def test_paginated_mrs_ignore_forks(self):
         first = io.BytesIO(json.dumps([

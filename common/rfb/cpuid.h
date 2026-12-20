@@ -20,7 +20,11 @@
 #define __RFB_CPUID_H__
 
 #include <algorithm>
+#ifdef _WIN32
+#include <rfb/cpuid_win32.h>
+#else
 #include <libcpuid/libcpuid.h>
+#endif
 
 namespace cpu_info {
     //using namespace cpu_features;

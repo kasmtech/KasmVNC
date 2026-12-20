@@ -41,10 +41,10 @@ namespace winvnc {
     void setFilter(const char* filter);
     void setAddressChangeNotifier(rfb::win32::SocketManager::AddressChangeNotifier* acn);
 
+    void refresh();
     bool isListening();
 
   protected:
-    void refresh();
     std::list<network::SocketListener*> sockets;
     network::TcpFilter* filter;
     rfb::win32::SocketManager* manager;

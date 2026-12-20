@@ -27,7 +27,6 @@
 #include <rfb_win32/CurrentUser.h>
 #include <rfb_win32/MonitorInfo.h>
 #include <rfb_win32/SDisplayCorePolling.h>
-#include <rfb_win32/SDisplayCoreWMHooks.h>
 #include <rfb/Exception.h>
 #include <rfb/LogWriter.h>
 #include <rfb/ledStates.h>
@@ -41,8 +40,6 @@ static LogWriter vlog("SDisplay");
 
 // - SDisplay-specific configuration options
 
-IntParameter rfb::win32::SDisplay::updateMethod("UpdateMethod",
-  "How to discover desktop updates; 0 - Polling, 1 - Application hooking, 2 - Driver hooking.", 1);
 BoolParameter rfb::win32::SDisplay::disableLocalInputs("DisableLocalInputs",
   "Disable local keyboard and pointer input while the server is in use", false);
 StringParameter rfb::win32::SDisplay::disconnectAction("DisconnectAction",
@@ -53,7 +50,8 @@ BoolParameter rfb::win32::SDisplay::removeWallpaper("RemoveWallpaper",
   "Remove the desktop wallpaper when the server is in use.", false);
 BoolParameter rfb::win32::SDisplay::disableEffects("DisableEffects",
   "Disable desktop user interface effects when the server is in use.", false);
-
+IntParameter rfb::win32::SDisplay::updateMethod("UpdateMethod",
+  "Select screen update method", 0);
 
 //////////////////////////////////////////////////////////////////////////////
 //
@@ -160,23 +158,14 @@ void SDisplay::startCore() {
   recreatePixelBuffer(true);
 
   // Create the SDisplayCore
-  updateMethod_ = updateMethod;
-  int tryMethod = updateMethod_;
-  while (!core) {
-    try {
-      if (tryMethod == 1)
-        core = new SDisplayCoreWMHooks(this, &updates);
-      else
-        core = new SDisplayCorePolling(this, &updates);
-      core->setScreenRect(screenRect);
-    } catch (rdr::Exception& e) {
-      delete core; core = 0;
-      if (tryMethod == 0)
-        throw rdr::Exception("unable to access desktop");
-      tryMethod--;
-      vlog.error("%s", e.str());
-    }
+  try {
+    core = new SDisplayCorePolling(this, &updates);
+    core->setScreenRect(screenRect);
+  } catch (rdr::Exception& e) {
+    delete core; core = 0;
+    throw rdr::Exception("SDesktop: unable to access desktop");
   }
+  
   vlog.info("Started %s", core->methodName());
 
   // Start display monitor, clipboard handler and input handlers
@@ -231,13 +220,6 @@ bool SDisplay::isRestartRequired() {
 
   // - Check that we are in the input desktop
   if (rfb::win32::desktopChangeRequired())
-    return true;
-
-  // - Check that the update method setting hasn't changed
-  //   NB: updateMethod reflects the *selected* update method, not
-  //   necessarily the one in use, since we fall back to simpler
-  //   methods if more advanced ones fail!
-  if (updateMethod_ != updateMethod)
     return true;
 
   // - Check that the desktop optimisation settings haven't changed
@@ -317,8 +299,10 @@ void SDisplay::clientCutText(const char* text, int len) {
 void
 SDisplay::notifyClipboardChanged(const char* text, int len) {
   vlog.debug("clipboard text changed");
-  if (server)
-    server->serverCutText(text, len);
+  
+  // FIXME: Implement Windows clipboard
+  // if (server)
+  //   server->serverCutText(text, len);
 }
 
 
@@ -411,11 +395,29 @@ SDisplay::recreatePixelBuffer(bool force) {
   //   If no device is specified, open entire screen using GetDC().
   //   Opening the whole display with CreateDC doesn't work on multi-monitor
   //   systems for some reason.
+ 
+    DISPLAY_DEVICE monitorDevice = { 0 };
+    monitorDevice.cb = sizeof(DISPLAY_DEVICE);
+    EnumDisplayDevices(NULL, 0, &monitorDevice, EDD_GET_DEVICE_INTERFACE_NAME);
+ 
+    DEVMODE deviceSettings = { 0 };
+    EnumDisplaySettings(monitorDevice.DeviceName, ENUM_CURRENT_SETTINGS, &deviceSettings);
+
+    deviceSettings.dmPelsWidth = 1920;
+    deviceSettings.dmPelsHeight = 1080;
+    deviceSettings.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+    ChangeDisplaySettings(&deviceSettings, 0);
+ 
+    vlog.info("Display device name: %s", monitorDevice.DeviceName);
+    vlog.info("Display device resolution: %dx%d", deviceSettings.dmPelsWidth, deviceSettings.dmPelsHeight);
+
   DeviceContext* new_device = 0;
-  TCharArray deviceName(displayDevice.getData());
-  if (deviceName.buf[0]) {
-    vlog.info("Attaching to device %s", (const char*)CStr(deviceName.buf));
-    new_device = new DeviceDC(deviceName.buf);
+  
+  const char* deviceName = monitorDevice.DeviceName;
+
+  if (deviceName) {
+    vlog.info("Attaching to device %s", monitorDevice.DeviceName);
+    new_device = new DeviceDC(deviceName);
   }
   if (!new_device) {
     vlog.info("Attaching to virtual desktop");
@@ -424,8 +426,8 @@ SDisplay::recreatePixelBuffer(bool force) {
 
   // Get the coordinates of the specified dispay device
   Rect newScreenRect;
-  if (deviceName.buf[0]) {
-    MonitorInfo info(CStr(deviceName.buf));
+  if (deviceName) {
+    MonitorInfo info(deviceName);
     newScreenRect = Rect(info.rcMonitor.left, info.rcMonitor.top,
                          info.rcMonitor.right, info.rcMonitor.bottom);
   } else {
@@ -462,9 +464,6 @@ SDisplay::recreatePixelBuffer(bool force) {
 
   // Initialise the pixels
   pb->grabRegion(pb->getRect());
-
-  // Prevent future grabRect operations from throwing exceptions
-  pb->setIgnoreGrabErrors(true);
 
   // Update the clipping update tracker
   clipper.setClipRect(pb->getRect());

@@ -1,0 +1,228 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  KasmVNC Group Policy template (computer configuration).
+
+  Every policy writes one value under HKLM\SOFTWARE\Policies\KasmVNC and maps
+  onto one kasmvnc.yaml key (win/docs/group-policy.md). A configured policy
+  overrides the YAML files and the command line, and browser clients cannot
+  change it. Self-contained (no reference to Windows.admx), so it can be
+  imported into Intune as well as copied to a PolicyDefinitions store.
+
+  No policy holds a secret: Group Policy objects in SYSVOL are readable by
+  every domain user. Certificates are referenced by file path.
+-->
+<policyDefinitions xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   revision="1.0" schemaVersion="1.0"
+                   xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <policyNamespaces>
+    <target prefix="kasmvnc" namespace="Kasm.Policies.KasmVNC"/>
+  </policyNamespaces>
+  <resources minRequiredRevision="1.0"/>
+  <supportedOn>
+    <definitions>
+      <definition name="SUPPORTED_KasmVNC" displayName="$(string.SUPPORTED_KasmVNC)"/>
+    </definitions>
+  </supportedOn>
+  <categories>
+    <category name="KasmVNC" displayName="$(string.Cat_KasmVNC)"/>
+    <category name="Network" displayName="$(string.Cat_Network)">
+      <parentCategory ref="KasmVNC"/>
+    </category>
+    <category name="Session" displayName="$(string.Cat_Session)">
+      <parentCategory ref="KasmVNC"/>
+    </category>
+    <category name="Clipboard" displayName="$(string.Cat_Clipboard)">
+      <parentCategory ref="KasmVNC"/>
+    </category>
+    <category name="Client" displayName="$(string.Cat_Client)">
+      <parentCategory ref="KasmVNC"/>
+    </category>
+    <category name="Logging" displayName="$(string.Cat_Logging)">
+      <parentCategory ref="KasmVNC"/>
+    </category>
+    <category name="VirtualDisplay" displayName="$(string.Cat_VirtualDisplay)">
+      <parentCategory ref="KasmVNC"/>
+    </category>
+    <category name="Authentication" displayName="$(string.Cat_Authentication)">
+      <parentCategory ref="KasmVNC"/>
+    </category>
+  </categories>
+  <policies>
+    <!-- Network and TLS -->
+    <policy name="ListenInterface" class="Machine" displayName="$(string.ListenInterface)"
+            explainText="$(string.ListenInterface_Help)" presentation="$(presentation.ListenInterface)"
+            key="SOFTWARE\Policies\KasmVNC">
+      <parentCategory ref="Network"/>
+      <supportedOn ref="SUPPORTED_KasmVNC"/>
+      <elements>
+        <text id="ListenInterface" valueName="ListenInterface" required="true" maxLength="255"/>
+      </elements>
+    </policy>
+    <policy name="WebsocketPort" class="Machine" displayName="$(string.WebsocketPort)"
+            explainText="$(string.WebsocketPort_Help)" presentation="$(presentation.WebsocketPort)"
+            key="SOFTWARE\Policies\KasmVNC">
+      <parentCategory ref="Network"/>
+      <supportedOn ref="SUPPORTED_KasmVNC"/>
+      <elements>
+        <decimal id="WebsocketPort" valueName="WebsocketPort" required="true" minValue="1" maxValue="65535"/>
+      </elements>
+    </policy>
+    <policy name="RequireTls" class="Machine" displayName="$(string.RequireTls)"
+            explainText="$(string.RequireTls_Help)" key="SOFTWARE\Policies\KasmVNC" valueName="RequireTls">
+      <parentCategory ref="Network"/>
+      <supportedOn ref="SUPPORTED_KasmVNC"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+    <policy name="Certificate" class="Machine" displayName="$(string.Certificate)"
+            explainText="$(string.Certificate_Help)" presentation="$(presentation.Certificate)"
+            key="SOFTWARE\Policies\KasmVNC">
+      <parentCategory ref="Network"/>
+      <supportedOn ref="SUPPORTED_KasmVNC"/>
+      <elements>
+        <text id="CertificateFile" valueName="CertificateFile" required="true" expandable="true" maxLength="1024"/>
+        <text id="CertificateKeyFile" valueName="CertificateKeyFile" required="true" expandable="true" maxLength="1024"/>
+      </elements>
+    </policy>
+
+    <!-- Session -->
+    <policy name="SessionMode" class="Machine" displayName="$(string.SessionMode)"
+            explainText="$(string.SessionMode_Help)" presentation="$(presentation.SessionMode)"
+            key="SOFTWARE\Policies\KasmVNC">
+      <parentCategory ref="Session"/>
+      <supportedOn ref="SUPPORTED_KasmVNC"/>
+      <elements>
+        <enum id="SessionMode" valueName="SessionMode" required="true">
+          <item displayName="$(string.SessionMode_auto)">
+            <value><string>auto</string></value>
+          </item>
+          <item displayName="$(string.SessionMode_console)">
+            <value><string>console</string></value>
+          </item>
+          <item displayName="$(string.SessionMode_virtual)">
+            <value><string>virtual_display</string></value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="IdleTimeout" class="Machine" displayName="$(string.IdleTimeout)"
+            explainText="$(string.IdleTimeout_Help)" presentation="$(presentation.IdleTimeout)"
+            key="SOFTWARE\Policies\KasmVNC">
+      <parentCategory ref="Session"/>
+      <supportedOn ref="SUPPORTED_KasmVNC"/>
+      <elements>
+        <decimal id="IdleTimeout" valueName="IdleTimeout" required="true" minValue="0" maxValue="604800"/>
+      </elements>
+    </policy>
+    <policy name="MaxSessionTime" class="Machine" displayName="$(string.MaxSessionTime)"
+            explainText="$(string.MaxSessionTime_Help)" presentation="$(presentation.MaxSessionTime)"
+            key="SOFTWARE\Policies\KasmVNC">
+      <parentCategory ref="Session"/>
+      <supportedOn ref="SUPPORTED_KasmVNC"/>
+      <elements>
+        <decimal id="MaxSessionTime" valueName="MaxSessionTime" required="true" minValue="0" maxValue="2592000"/>
+      </elements>
+    </policy>
+
+    <!-- Clipboard (data loss prevention) -->
+    <policy name="ClipboardServerToClient" class="Machine" displayName="$(string.ClipboardServerToClient)"
+            explainText="$(string.ClipboardServerToClient_Help)" key="SOFTWARE\Policies\KasmVNC"
+            valueName="ClipboardServerToClient">
+      <parentCategory ref="Clipboard"/>
+      <supportedOn ref="SUPPORTED_KasmVNC"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+    <policy name="ClipboardServerToClientMaxBytes" class="Machine"
+            displayName="$(string.ClipboardServerToClientMaxBytes)"
+            explainText="$(string.ClipboardServerToClientMaxBytes_Help)"
+            presentation="$(presentation.ClipboardServerToClientMaxBytes)" key="SOFTWARE\Policies\KasmVNC">
+      <parentCategory ref="Clipboard"/>
+      <supportedOn ref="SUPPORTED_KasmVNC"/>
+      <elements>
+        <decimal id="ClipboardServerToClientMaxBytes" valueName="ClipboardServerToClientMaxBytes"
+                 required="true" minValue="0" maxValue="134217728"/>
+      </elements>
+    </policy>
+    <policy name="ClipboardClientToServer" class="Machine" displayName="$(string.ClipboardClientToServer)"
+            explainText="$(string.ClipboardClientToServer_Help)" key="SOFTWARE\Policies\KasmVNC"
+            valueName="ClipboardClientToServer">
+      <parentCategory ref="Clipboard"/>
+      <supportedOn ref="SUPPORTED_KasmVNC"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+    <policy name="ClipboardClientToServerMaxBytes" class="Machine"
+            displayName="$(string.ClipboardClientToServerMaxBytes)"
+            explainText="$(string.ClipboardClientToServerMaxBytes_Help)"
+            presentation="$(presentation.ClipboardClientToServerMaxBytes)" key="SOFTWARE\Policies\KasmVNC">
+      <parentCategory ref="Clipboard"/>
+      <supportedOn ref="SUPPORTED_KasmVNC"/>
+      <elements>
+        <decimal id="ClipboardClientToServerMaxBytes" valueName="ClipboardClientToServerMaxBytes"
+                 required="true" minValue="0" maxValue="134217728"/>
+      </elements>
+    </policy>
+
+    <!-- Browser client -->
+    <policy name="AllowClientOverride" class="Machine" displayName="$(string.AllowClientOverride)"
+            explainText="$(string.AllowClientOverride_Help)" key="SOFTWARE\Policies\KasmVNC"
+            valueName="AllowClientOverride">
+      <parentCategory ref="Client"/>
+      <supportedOn ref="SUPPORTED_KasmVNC"/>
+      <enabledValue><decimal value="1"/></enabledValue>
+      <disabledValue><decimal value="0"/></disabledValue>
+    </policy>
+    <policy name="MaxFrameRate" class="Machine" displayName="$(string.MaxFrameRate)"
+            explainText="$(string.MaxFrameRate_Help)" presentation="$(presentation.MaxFrameRate)"
+            key="SOFTWARE\Policies\KasmVNC">
+      <parentCategory ref="Client"/>
+      <supportedOn ref="SUPPORTED_KasmVNC"/>
+      <elements>
+        <decimal id="MaxFrameRate" valueName="MaxFrameRate" required="true" minValue="1" maxValue="120"/>
+      </elements>
+    </policy>
+
+    <!-- Logging -->
+    <policy name="LogLevel" class="Machine" displayName="$(string.LogLevel)"
+            explainText="$(string.LogLevel_Help)" presentation="$(presentation.LogLevel)"
+            key="SOFTWARE\Policies\KasmVNC">
+      <parentCategory ref="Logging"/>
+      <supportedOn ref="SUPPORTED_KasmVNC"/>
+      <elements>
+        <decimal id="LogLevel" valueName="LogLevel" required="true" minValue="0" maxValue="100"/>
+      </elements>
+    </policy>
+
+    <!-- Virtual display -->
+    <policy name="VirtualDisplaySize" class="Machine" displayName="$(string.VirtualDisplaySize)"
+            explainText="$(string.VirtualDisplaySize_Help)" presentation="$(presentation.VirtualDisplaySize)"
+            key="SOFTWARE\Policies\KasmVNC">
+      <parentCategory ref="VirtualDisplay"/>
+      <supportedOn ref="SUPPORTED_KasmVNC"/>
+      <elements>
+        <text id="VirtualDisplaySize" valueName="VirtualDisplaySize" required="true" maxLength="16"/>
+      </elements>
+    </policy>
+    <policy name="VirtualDisplayGpu" class="Machine" displayName="$(string.VirtualDisplayGpu)"
+            explainText="$(string.VirtualDisplayGpu_Help)" presentation="$(presentation.VirtualDisplayGpu)"
+            key="SOFTWARE\Policies\KasmVNC">
+      <parentCategory ref="VirtualDisplay"/>
+      <supportedOn ref="SUPPORTED_KasmVNC"/>
+      <elements>
+        <text id="VirtualDisplayGpu" valueName="VirtualDisplayGpu" required="true" maxLength="128"/>
+      </elements>
+    </policy>
+    <!-- Authentication -->
+    <policy name="DefaultDomain" class="Machine" displayName="$(string.DefaultDomain)"
+            explainText="$(string.DefaultDomain_Help)" presentation="$(presentation.DefaultDomain)"
+            key="SOFTWARE\Policies\KasmVNC">
+      <parentCategory ref="Authentication"/>
+      <supportedOn ref="SUPPORTED_KasmVNC"/>
+      <elements>
+        <text id="DefaultDomain" valueName="DefaultDomain" required="true" maxLength="255"/>
+      </elements>
+    </policy>
+  </policies>
+</policyDefinitions>

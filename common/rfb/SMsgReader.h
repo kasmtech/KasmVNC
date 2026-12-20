@@ -83,6 +83,7 @@ namespace rfb {
     bool readDirectMouseEvent();
     bool readLatencyMeasurementRequest();
     bool readTouchEvent();
+    bool readConnectionQueryReply();
 
     // Discards the rest of the current message without buffering it.
     bool skipMessage(size_t len);

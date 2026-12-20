@@ -128,7 +128,7 @@ void VncAuthPasswdParameter::getVncAuthPasswd(PlainPasswd *password, PlainPasswd
         return;
       }
 
-      FILE* fp = fopen(fname.buf, "r");
+      FILE* fp = fopen(fname.buf, "rb");
       if (!fp) {
         vlog.error("opening password file '%s' failed",fname.buf);
         return;

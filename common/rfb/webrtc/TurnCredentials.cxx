@@ -55,6 +55,34 @@ namespace rfb::turn {
         constexpr auto RETRY_AFTER_FAILURE = std::chrono::seconds(30);
         constexpr std::time_t EXPIRY_MARGIN_SECONDS = 2;
 
+        // Socket primitives: BSD file descriptors on Linux, Winsock on Windows.
+#ifdef _WIN32
+        int closeFd(int fd) {
+            return ::closesocket(static_cast<SOCKET>(fd));
+        }
+        int openNonBlocking(int family, int type, int protocol) {
+            const SOCKET s = ::socket(family, type, protocol);
+            if (s == INVALID_SOCKET)
+                return -1;
+            u_long on = 1;
+            ::ioctlsocket(s, FIONBIO, &on);
+            return static_cast<int>(s);
+        }
+        bool connectPending() {
+            return WSAGetLastError() == WSAEWOULDBLOCK;
+        }
+#else
+        int closeFd(int fd) {
+            return ::close(fd);
+        }
+        int openNonBlocking(int family, int type, int protocol) {
+            return ::socket(family, type | SOCK_NONBLOCK | SOCK_CLOEXEC, protocol);
+        }
+        bool connectPending() {
+            return errno == EINPROGRESS;
+        }
+#endif
+
         struct FetchError {
             std::string reason;
         };
@@ -64,7 +92,7 @@ namespace rfb::turn {
             explicit Socket(int fd_) : fd(fd_) {}
             ~Socket() {
                 if (fd >= 0)
-                    ::close(fd);
+                    closeFd(fd);
             }
             Socket(const Socket &) = delete;
             Socket &operator=(const Socket &) = delete;
@@ -115,16 +143,16 @@ namespace rfb::turn {
             std::unique_ptr<addrinfo, decltype(&freeaddrinfo)> addresses(found, freeaddrinfo);
             bool timedOut = false;
             for (const addrinfo *a = addresses.get(); a; a = a->ai_next) {
-                const int fd = ::socket(a->ai_family, a->ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC, a->ai_protocol);
+                const int fd = openNonBlocking(a->ai_family, a->ai_socktype, a->ai_protocol);
                 if (fd < 0)
                     continue;
                 if (::connect(fd, a->ai_addr, a->ai_addrlen) == 0)
                     return fd;
-                if (errno == EINPROGRESS) {
+                if (connectPending()) {
                     if (waitFor(fd, POLLOUT, deadline)) {
                         int error = 0;
                         socklen_t len = sizeof(error);
-                        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &len) == 0 && error == 0)
+                        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&error), &len) == 0 && error == 0)
                             return fd;
                     } else {
                         timedOut = Clock::now() >= deadline;
@@ -302,6 +330,35 @@ namespace rfb::turn {
             if (!creds)
                 throw FetchError{withId("invalid_response")};
             return creds;
+        } catch (const FetchError &e) {
+            failureReason = e.reason;
+        } catch (const std::exception &) {
+            failureReason = "internal_error";
+        }
+        return std::nullopt;
+    }
+
+    std::optional<std::string> httpsGet(const std::string &url, const std::string &caFile,
+        const std::string &wantedType, std::string &failureReason) {
+        try {
+            const auto endpoint = parseHttpsEndpoint(url);
+            if (!endpoint)
+                throw FetchError{"invalid_endpoint"};
+            const bool defaultPort = endpoint->port == 443;
+            const std::string hostHeader = (endpoint->host.find(':') != std::string::npos ? "[" + endpoint->host + "]"
+                                                                                           : endpoint->host) +
+                                           (defaultPort ? "" : ":" + std::to_string(endpoint->port));
+            const std::string request = "GET " + endpoint->target + " HTTP/1.1\r\n" + "Host: " + hostHeader + "\r\n" +
+                                        "Accept: " + wantedType + "\r\n" + "Connection: close\r\n\r\n";
+            const auto raw = exchange(*endpoint, request, caFile, false, Clock::now() + REQUEST_DEADLINE);
+            const auto response = parseHttpResponse(raw, MAX_RESPONSE_BYTES);
+            if (!response)
+                throw FetchError{"invalid_http_response"};
+            if (response->status != 200)
+                throw FetchError{"http_error http_status=" + std::to_string(response->status)};
+            if (contentType(*response) != wantedType)
+                throw FetchError{"invalid_content_type"};
+            return response->body;
         } catch (const FetchError &e) {
             failureReason = e.reason;
         } catch (const std::exception &) {

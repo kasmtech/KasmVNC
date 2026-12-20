@@ -24,6 +24,12 @@ using namespace win32;
 
 static LogWriter vlog("ManagedListener");
 
+rfb::IntParameter websocketPort("websocketPort", "websocket port to listen for", 6800);
+rfb::StringParameter cert("cert", "SSL pem cert to use for websocket connections", "");
+rfb::StringParameter certkey("key", "SSL pem key to use for websocket connections (if separate)", "");
+rfb::BoolParameter sslonly("sslOnly", "Require SSL for websockets", false);
+rfb::BoolParameter disablebasicauth("DisableBasicAuth", "Disable basic auth for websockets", true);
+rfb::StringParameter websocketInterface("interface", "listen on the specified network address", "0.0.0.0");
 
 ManagedListener::ManagedListener(SocketManager* mgr)
 : filter(0), manager(mgr), addrChangeNotifier(0), server(0), port(0), localOnly(false) {
@@ -45,7 +51,6 @@ void ManagedListener::setServer(network::SocketServer* svr) {
     return;
   vlog.info("set server to %p", svr);
   server = svr;
-  refresh();
 }
 
 void ManagedListener::setPort(int port_, bool localOnly_) {
@@ -54,7 +59,6 @@ void ManagedListener::setPort(int port_, bool localOnly_) {
   vlog.info("set port to %d", port_);
   port = port_;
   localOnly = localOnly_;
-  refresh();
 }
 
 void ManagedListener::setFilter(const char* filterStr) {
@@ -72,7 +76,6 @@ void ManagedListener::setAddressChangeNotifier(SocketManager::AddressChangeNotif
   if (acn == addrChangeNotifier)
     return;
   addrChangeNotifier = acn;
-  refresh();
 }
 
 bool ManagedListener::isListening() {
@@ -95,6 +98,16 @@ void ManagedListener::refresh() {
       else
         network::createTcpListeners(&sockets, NULL, port);
     }
+
+    network::createWebsocketListeners(&sockets,
+      websocketPort,
+      websocketInterface,
+      sslonly,
+      cert,
+      certkey,
+      disablebasicauth,
+      "Z:\\Desktop\\Coding\\kasm\\KasmVNC\\kasmweb"
+    );
   } catch (rdr::Exception& e) {
     vlog.error("%s", e.str());
   }

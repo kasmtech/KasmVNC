@@ -7,6 +7,7 @@
 #include <arpa/inet.h>
 #include <cctype>
 #include <cstdlib>
+#include <chrono>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -21,6 +22,11 @@ extern char **environ;
 namespace launcher {
 #include "settings.inc"
 #include "timezone-links.inc"
+    const std::set<std::string> &windowsOnlyOptions() {
+        static const std::set<std::string> names{
+            "SessionMode", "Output", "VirtualDisplaySize", "VirtualDisplayGpu", "VirtualDisplayWatchdog", "SsoMode"};
+        return names;
+    }
     namespace {
         constexpr std::size_t maxConfigBytes = 4 * 1024 * 1024;
         constexpr const char *envGate = "server.allow_environment_variables_to_override_config_settings";
@@ -256,15 +262,18 @@ namespace launcher {
                 break;
             }
             case Key::Rule::OptionKeys: {
+                // Windows-only settings are read once at startup and are
+                // not Xvnc parameters, so clients can never override them.
                 bool found = false;
                 for (const auto &option: options())
                     for (const auto &key: option.keys)
-                        found |= key.name == value;
+                        found |= key.name == value && !windowsOnlyOptions().contains(option.name);
                 if (!found) {
                     std::vector<std::string> names;
                     for (const auto &option: options())
                         for (const auto &key: option.keys)
-                            names.push_back(key.name);
+                            if (!windowsOnlyOptions().contains(option.name))
+                                names.push_back(key.name);
                     return "must be one of [" + join(names, ", ") + "]";
                 }
                 break;
@@ -586,6 +595,17 @@ namespace launcher {
         std::string zone = name;
         if (auto alias = timezoneLinks.find(zone); alias != timezoneLinks.end())
             zone = alias->second;
+#ifdef _WIN32
+        // No zoneinfo tree or POSIX TZ on Windows: use the C++20 time zone
+        // database (backed by the system ICU data).
+        try {
+            const std::chrono::time_zone *tz =
+                zone == "local" ? std::chrono::current_zone() : std::chrono::locate_zone(zone);
+            return static_cast<int>(tz->get_info(std::chrono::system_clock::now()).offset.count());
+        } catch (const std::exception &) {
+            throw std::runtime_error("Invalid timezone");
+        }
+#else
         if (zone != "local") {
             if (zone.empty() || zone.front() == '/' || zone.find("..") != std::string::npos ||
                 zone.starts_with("posix/") || zone.starts_with("right/"))
@@ -615,6 +635,7 @@ namespace launcher {
         if (!valid)
             throw std::runtime_error("Cannot resolve timezone");
         return static_cast<int>(result.tm_gmtoff);
+#endif
     }
     std::vector<Argument> arguments(const Config &c, Context &context, const std::set<std::string> &supplied) {
         std::vector<Argument> out;
@@ -624,6 +645,10 @@ namespace launcher {
         for (const auto &option: options()) {
             const auto &name = option.name;
             if (supplied.contains("-" + name))
+                continue;
+            // A shared kasmvnc.yaml may carry Windows settings; Xvnc would
+            // reject them as unknown parameters.
+            if (!context.windowsServer && windowsOnlyOptions().contains(name))
                 continue;
             if (c.get("network.protocol").present() && protocol != "http" && name != "noWebsocket" && name != "auth" &&
                 name != "desktop" && name != "fp" && name != "geometry")
@@ -640,6 +665,9 @@ namespace launcher {
             if (!present)
                 continue;
             if (name == "noWebsocket" && protocol != "vnc")
+                continue;
+            // An empty Windows setting means "use the server default".
+            if (windowsOnlyOptions().contains(name) && v.empty())
                 continue;
             if (name == "AlwaysShared" && v != "shared")
                 continue;

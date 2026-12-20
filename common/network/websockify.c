@@ -23,6 +23,9 @@
 #include <sys/time.h>
 #include <sys/types.h>
 #include "websocket.h"
+#ifdef _WIN32
+#include "internalsock_win32.h"
+#endif
 
 /*
 char USAGE[] = "Usage: [options] " \
@@ -46,10 +49,16 @@ static void do_proxy(ws_ctx_t *ws_ctx, int target) {
     unsigned int tout_start, tout_end, cout_start, cout_end;
     unsigned int tin_end;
     ssize_t len, bytes;
+    int logged_out = 0;
 
     tout_start = tout_end = cout_start = cout_end =
     tin_end = 0;
     maxfd = client > target ? client+1 : target+1;
+
+    // Counted while open, so Log out can wait for the close below.
+    const int counted = ws_ctx->jwt_auth || ws_ctx->basic_auth;
+    if (counted)
+        ws_login_opened(ws_ctx->user);
 
     while (1) {
         tv.tv_sec = 1;
@@ -81,6 +90,14 @@ static void do_proxy(ws_ctx_t *ws_ctx, int target) {
             ret = select(maxfd, &rlist, &wlist, &elist, &tv);
         } while (ret == -1 && errno == EINTR);
         if (pipe_error) { break; }
+
+        // A logout ended this login (POST /api/auth/logout): at most a
+        // second later, closing the websocket closes the RFB connection.
+        if (ws_logged_out(ws_ctx)) {
+            wserr("Closing the connection of %s: logged out\n", ws_ctx->user);
+            logged_out = 1;
+            break;
+        }
 
         if (FD_ISSET(target, &elist)) {
             handler_emsg("target exception\n");
@@ -208,9 +225,67 @@ static void do_proxy(ws_ctx_t *ws_ctx, int target) {
             tout_end = len;
         }
     }
+
+    // Tell the browser it was logged out, so it forgets its credentials
+    // instead of reconnecting. Also when the server closed first: Log out
+    // signs Windows out, which restarts the server, which ends the RFB
+    // connection, perhaps before the check above ran.
+    // Likewise tell it to connect again when the server is restarting for
+    // that (ws_request_reconnect).
+    if (!logged_out)
+        logged_out = ws_logged_out(ws_ctx);
+    const unsigned close_code = ws_final_close_code(logged_out, ws_reconnect_requested());
+    if (close_code) {
+        // Finish a frame already started, then the close frame.
+        while (cout_start < cout_end) {
+            bytes = ws_send(ws_ctx, ws_ctx->cout_buf + cout_start, cout_end - cout_start);
+            if (bytes <= 0)
+                break;
+            cout_start += bytes;
+        }
+        if (cout_start >= cout_end)
+            ws_send_close(ws_ctx, close_code,
+                          close_code == KASM_WS_CLOSE_LOGGED_OUT ? "logged out" : "reconnect");
+    }
+    if (counted)
+        ws_login_closed(ws_ctx->user);
 }
 
 void proxy_handler(ws_ctx_t *ws_ctx) {
+
+#ifdef _WIN32
+    {
+        // See internalsock_win32.h: the identity is registered in-process
+        // rather than encoded in an abstract socket name.
+        struct timeval tv;
+        gettimeofday(&tv, NULL);
+
+        char identity[256];
+        const int id_len = snprintf(identity, sizeof(identity), "%s@%s_%lu.%lu", ws_ctx->user, ws_ctx->ip,
+                                    (unsigned long) tv.tv_sec, (unsigned long) tv.tv_usec);
+        if (id_len < 0 || id_len >= (int) sizeof(identity)) {
+            wserr("username + client address too long for internal identity (%d), dropping connection\n", id_len);
+            return;
+        }
+
+        handler_msg("connecting to VNC target\n");
+
+        if (ws_ctx->jwt_auth)
+            kasm_jwt_session_put(identity, &ws_ctx->jwt);
+
+        const int wsock = kasm_internal_connect(identity);
+        if (wsock < 0) {
+            wserr("Could not connect to target: error %d\n", WSAGetLastError());
+            return;
+        }
+
+        do_proxy(ws_ctx, wsock);
+
+        shutdown(wsock, SD_BOTH);
+        closesocket(wsock);
+        return;
+    }
+#else
 
     char sockname[32];
     sprintf(sockname, ".KasmVNCSock%u", getpid());
@@ -234,6 +309,10 @@ void proxy_handler(ws_ctx_t *ws_ctx) {
         return;
     }
     myaddr.sun_path[0] = '\0';
+
+    // The server reads this name back as the peer address (TcpSocket.cxx).
+    if (ws_ctx->jwt_auth)
+        kasm_jwt_session_put(myaddr.sun_path + 1, &ws_ctx->jwt);
 
     int tsock = socket(AF_UNIX, SOCK_STREAM, 0);
     if (tsock == -1) {
@@ -263,6 +342,7 @@ void proxy_handler(ws_ctx_t *ws_ctx) {
 
     shutdown(tsock, SHUT_RDWR);
     close(tsock);
+#endif // _WIN32
 }
 
 #if 0

@@ -1,0 +1,344 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Windows Event Log manifest for kasmvncserver.exe.
+
+  Provider KasmVNC, two channels shown in Event Viewer under
+  Applications and Services Logs > KasmVNC:
+    KasmVNC/Admin        service operation: start, stop, configuration and
+                         policy, worker failures, certificate, virtual display
+    KasmVNC/Operational  audit: connections, authentication, Windows session
+                         changes, Ctrl+Alt+Del, clipboard (DLP) refusals
+
+  Event IDs, levels and fields are a stable interface for SIEM rules: never
+  renumber or reuse an ID, never remove or reorder a template field (add new
+  fields at the end, or a new event). Documented in win/docs/event-log.md.
+  No event carries a password, token, clipboard or file content.
+
+  Built with mc.exe into kasmvncserver.exe (resources + EventWrite macros),
+  registered with: wevtutil im kasmvnc-events.man /rf:<exe> /mf:<exe>
+-->
+<instrumentationManifest
+    xmlns="http://schemas.microsoft.com/win/2004/08/events"
+    xmlns:win="http://manifests.microsoft.com/win/2004/08/windows/events"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <instrumentation>
+    <events>
+      <provider name="KasmVNC"
+                guid="{ECAC82DB-5037-4444-921B-C1C30080B361}"
+                symbol="KASMVNC_PROVIDER"
+                resourceFileName="%ProgramFiles%\KasmVNC\kasmvncserver.exe"
+                messageFileName="%ProgramFiles%\KasmVNC\kasmvncserver.exe"
+                message="$(string.provider)">
+
+        <!-- Read: SYSTEM, Administrators, Event Log Readers. Writes come
+             from the provider through ETW (Application isolation). -->
+        <channels>
+          <channel chid="Admin" name="KasmVNC/Admin" type="Admin" enabled="true"
+                   symbol="KASMVNC_CHANNEL_ADMIN" message="$(string.channel.admin)"
+                   access="O:BAG:SYD:(A;;0xf0007;;;SY)(A;;0x7;;;BA)(A;;0x1;;;S-1-5-32-573)">
+            <logging>
+              <maxSize>10485760</maxSize>
+            </logging>
+          </channel>
+          <channel chid="Operational" name="KasmVNC/Operational" type="Operational" enabled="true"
+                   symbol="KASMVNC_CHANNEL_OPERATIONAL" message="$(string.channel.operational)"
+                   access="O:BAG:SYD:(A;;0xf0007;;;SY)(A;;0x7;;;BA)(A;;0x1;;;S-1-5-32-573)">
+            <logging>
+              <maxSize>52428800</maxSize>
+            </logging>
+          </channel>
+        </channels>
+
+        <tasks>
+          <task name="Service" value="1" message="$(string.task.service)"/>
+          <task name="Configuration" value="2" message="$(string.task.configuration)"/>
+          <task name="Worker" value="3" message="$(string.task.worker)"/>
+          <task name="Certificate" value="4" message="$(string.task.certificate)"/>
+          <task name="VirtualDisplay" value="5" message="$(string.task.virtualdisplay)"/>
+          <task name="Connection" value="6" message="$(string.task.connection)"/>
+          <task name="Authentication" value="7" message="$(string.task.authentication)"/>
+          <task name="Session" value="8" message="$(string.task.session)"/>
+          <task name="SecureAttention" value="9" message="$(string.task.sas)"/>
+          <task name="Clipboard" value="10" message="$(string.task.clipboard)"/>
+          <task name="SingleSignOn" value="11" message="$(string.task.sso)"/>
+          <task name="ConsoleAccess" value="12" message="$(string.task.consoleAccess)"/>
+        </tasks>
+
+        <templates>
+          <template tid="T_ServiceStarted">
+            <data name="SessionMode" inType="win:UnicodeString"/>
+            <data name="Build" inType="win:UnicodeString"/>
+          </template>
+          <template tid="T_Message">
+            <data name="Message" inType="win:UnicodeString"/>
+          </template>
+          <template tid="T_PolicyApplied">
+            <data name="Policies" inType="win:UnicodeString"/>
+            <data name="LockedParameters" inType="win:UnicodeString"/>
+          </template>
+          <template tid="T_WorkerStarted">
+            <data name="ProcessId" inType="win:UInt32"/>
+            <data name="SessionId" inType="win:UInt32"/>
+          </template>
+          <template tid="T_WorkerFailed">
+            <data name="ProcessId" inType="win:UInt32"/>
+            <data name="ExitCode" inType="win:UInt32" outType="win:HexInt32"/>
+            <data name="RunSeconds" inType="win:UInt64"/>
+            <data name="RestartDelayMs" inType="win:UInt64"/>
+          </template>
+          <template tid="T_Listening">
+            <data name="Interface" inType="win:UnicodeString"/>
+            <data name="Port" inType="win:UInt32"/>
+            <data name="Tls" inType="win:UnicodeString"/>
+          </template>
+          <template tid="T_CertificateError">
+            <data name="Path" inType="win:UnicodeString"/>
+            <data name="Message" inType="win:UnicodeString"/>
+          </template>
+          <template tid="T_CertificateExpiring">
+            <data name="Path" inType="win:UnicodeString"/>
+            <data name="DaysLeft" inType="win:UInt32"/>
+            <data name="NotAfter" inType="win:UnicodeString"/>
+          </template>
+          <template tid="T_Path">
+            <data name="Path" inType="win:UnicodeString"/>
+          </template>
+          <template tid="T_Size">
+            <data name="Size" inType="win:UnicodeString"/>
+          </template>
+          <template tid="T_SasPolicy">
+            <data name="SoftwareSASGeneration" inType="win:UInt32"/>
+          </template>
+          <template tid="T_Client">
+            <data name="Address" inType="win:UnicodeString"/>
+            <data name="User" inType="win:UnicodeString"/>
+          </template>
+          <template tid="T_ClientDisconnected">
+            <data name="Address" inType="win:UnicodeString"/>
+            <data name="User" inType="win:UnicodeString"/>
+            <data name="Reason" inType="win:UnicodeString"/>
+            <data name="ConnectedSeconds" inType="win:UInt64"/>
+          </template>
+          <template tid="T_AuthFailed">
+            <data name="Address" inType="win:UnicodeString"/>
+            <data name="User" inType="win:UnicodeString"/>
+            <data name="Reason" inType="win:UnicodeString"/>
+          </template>
+          <template tid="T_ConnectionDecision">
+            <data name="Address" inType="win:UnicodeString"/>
+            <data name="User" inType="win:UnicodeString"/>
+            <data name="Decision" inType="win:UnicodeString"/>
+          </template>
+          <template tid="T_Logout">
+            <data name="Address" inType="win:UnicodeString"/>
+            <data name="User" inType="win:UnicodeString"/>
+            <data name="Ended" inType="win:UnicodeString"/>
+          </template>
+          <template tid="T_WorkerSession">
+            <data name="PreviousSessionId" inType="win:UInt32"/>
+            <data name="SessionId" inType="win:UInt32"/>
+          </template>
+          <template tid="T_SessionEvent">
+            <data name="SessionId" inType="win:UInt32"/>
+            <data name="Change" inType="win:UnicodeString"/>
+          </template>
+          <template tid="T_Change">
+            <data name="Previous" inType="win:UnicodeString"/>
+            <data name="Current" inType="win:UnicodeString"/>
+          </template>
+          <template tid="T_Sas">
+            <data name="SoftwareSASGeneration" inType="win:UInt32"/>
+            <data name="Result" inType="win:UnicodeString"/>
+          </template>
+          <template tid="T_Clipboard">
+            <data name="Address" inType="win:UnicodeString"/>
+            <data name="User" inType="win:UnicodeString"/>
+            <data name="Direction" inType="win:UnicodeString"/>
+            <data name="Reason" inType="win:UnicodeString"/>
+            <data name="Bytes" inType="win:UInt64"/>
+          </template>
+          <template tid="T_Sso">
+            <data name="Address" inType="win:UnicodeString"/>
+            <data name="User" inType="win:UnicodeString"/>
+            <data name="Scenario" inType="win:UnicodeString"/>
+            <data name="SessionId" inType="win:UInt32"/>
+          </template>
+          <template tid="T_SsoRefused">
+            <data name="Address" inType="win:UnicodeString"/>
+            <data name="User" inType="win:UnicodeString"/>
+            <data name="Reason" inType="win:UnicodeString"/>
+          </template>
+          <template tid="T_PipeRejected">
+            <data name="Pipe" inType="win:UnicodeString"/>
+            <data name="ClientPid" inType="win:UInt32"/>
+            <data name="Reason" inType="win:UnicodeString"/>
+          </template>
+          <template tid="T_ConsoleAccess">
+            <data name="Address" inType="win:UnicodeString"/>
+            <data name="User" inType="win:UnicodeString"/>
+            <data name="SessionOwner" inType="win:UnicodeString"/>
+            <data name="SessionId" inType="win:UInt32"/>
+          </template>
+          <template tid="T_ConsoleLocked">
+            <data name="SessionOwner" inType="win:UnicodeString"/>
+            <data name="SessionId" inType="win:UInt32"/>
+            <data name="Method" inType="win:UnicodeString"/>
+          </template>
+        </templates>
+
+        <events>
+          <!-- KasmVNC/Admin -->
+          <event value="1000" symbol="KASMVNC_SERVICE_STARTED" version="0" channel="Admin" level="win:Informational"
+                 task="Service" template="T_ServiceStarted" message="$(string.e1000)"/>
+          <event value="1001" symbol="KASMVNC_SERVICE_STOPPED" version="0" channel="Admin" level="win:Informational"
+                 task="Service" message="$(string.e1001)"/>
+          <event value="1002" symbol="KASMVNC_CONFIGURATION_ERROR" version="0" channel="Admin" level="win:Error"
+                 task="Configuration" template="T_Message" message="$(string.e1002)"/>
+          <event value="1003" symbol="KASMVNC_POLICY_APPLIED" version="0" channel="Admin" level="win:Informational"
+                 task="Configuration" template="T_PolicyApplied" message="$(string.e1003)"/>
+          <event value="1004" symbol="KASMVNC_POLICY_INVALID" version="0" channel="Admin" level="win:Error"
+                 task="Configuration" template="T_Message" message="$(string.e1004)"/>
+          <event value="1005" symbol="KASMVNC_POLICY_CHANGED" version="0" channel="Admin" level="win:Informational"
+                 task="Configuration" message="$(string.e1005)"/>
+          <event value="1010" symbol="KASMVNC_WORKER_STARTED" version="0" channel="Admin" level="win:Informational"
+                 task="Worker" template="T_WorkerStarted" message="$(string.e1010)"/>
+          <event value="1011" symbol="KASMVNC_WORKER_FAILED" version="0" channel="Admin" level="win:Error"
+                 task="Worker" template="T_WorkerFailed" message="$(string.e1011)"/>
+          <event value="1012" symbol="KASMVNC_WORKER_START_FAILED" version="0" channel="Admin" level="win:Error"
+                 task="Worker" template="T_Message" message="$(string.e1012)"/>
+          <event value="1013" symbol="KASMVNC_LISTENING" version="0" channel="Admin" level="win:Informational"
+                 task="Worker" template="T_Listening" message="$(string.e1013)"/>
+          <event value="1020" symbol="KASMVNC_CERTIFICATE_ERROR" version="0" channel="Admin" level="win:Error"
+                 task="Certificate" template="T_CertificateError" message="$(string.e1020)"/>
+          <event value="1021" symbol="KASMVNC_CERTIFICATE_EXPIRING" version="0" channel="Admin" level="win:Warning"
+                 task="Certificate" template="T_CertificateExpiring" message="$(string.e1021)"/>
+          <event value="1022" symbol="KASMVNC_CERTIFICATE_SELF_SIGNED" version="0" channel="Admin" level="win:Warning"
+                 task="Certificate" template="T_Path" message="$(string.e1022)"/>
+          <event value="1030" symbol="KASMVNC_VIRTUAL_DISPLAY_UNAVAILABLE" version="0" channel="Admin" level="win:Error"
+                 task="VirtualDisplay" template="T_Message" message="$(string.e1030)"/>
+          <event value="1031" symbol="KASMVNC_VIRTUAL_DISPLAY_READY" version="0" channel="Admin" level="win:Informational"
+                 task="VirtualDisplay" template="T_Size" message="$(string.e1031)"/>
+          <event value="1032" symbol="KASMVNC_VIRTUAL_DISPLAY_STALLED" version="0" channel="Admin" level="win:Error"
+                 task="VirtualDisplay" template="T_Message" message="$(string.e1032)"/>
+          <event value="1040" symbol="KASMVNC_SAS_POLICY_BLOCKS" version="0" channel="Admin" level="win:Warning"
+                 task="SecureAttention" template="T_SasPolicy" message="$(string.e1040)"/>
+          <event value="1050" symbol="KASMVNC_SSO_PROVIDER_MISSING" version="0" channel="Admin" level="win:Error"
+                 task="SingleSignOn" message="$(string.e1050)"/>
+
+          <!-- KasmVNC/Operational (audit) -->
+          <event value="2000" symbol="KASMVNC_CLIENT_CONNECTED" version="0" channel="Operational" level="win:Informational"
+                 task="Connection" template="T_Client" message="$(string.e2000)"/>
+          <event value="2001" symbol="KASMVNC_CLIENT_DISCONNECTED" version="0" channel="Operational" level="win:Informational"
+                 task="Connection" template="T_ClientDisconnected" message="$(string.e2001)"/>
+          <event value="2002" symbol="KASMVNC_CONNECTION_APPROVED" version="0" channel="Operational" level="win:Informational"
+                 task="Connection" keywords="win:AuditSuccess" template="T_ConnectionDecision" message="$(string.e2002)"/>
+          <event value="2003" symbol="KASMVNC_CONNECTION_REFUSED" version="0" channel="Operational" level="win:Warning"
+                 task="Connection" keywords="win:AuditFailure" template="T_ConnectionDecision" message="$(string.e2003)"/>
+          <event value="2010" symbol="KASMVNC_AUTH_SUCCEEDED" version="0" channel="Operational" level="win:Informational"
+                 task="Authentication" keywords="win:AuditSuccess" template="T_Client" message="$(string.e2010)"/>
+          <event value="2011" symbol="KASMVNC_AUTH_FAILED" version="0" channel="Operational" level="win:Warning"
+                 task="Authentication" keywords="win:AuditFailure" template="T_AuthFailed" message="$(string.e2011)"/>
+          <event value="2012" symbol="KASMVNC_LOGOUT" version="0" channel="Operational" level="win:Informational"
+                 task="Authentication" keywords="win:AuditSuccess" template="T_Logout" message="$(string.e2012)"/>
+          <event value="2020" symbol="KASMVNC_WORKER_SESSION_CHANGED" version="0" channel="Operational" level="win:Informational"
+                 task="Session" template="T_WorkerSession" message="$(string.e2020)"/>
+          <event value="2021" symbol="KASMVNC_WINDOWS_SESSION_EVENT" version="0" channel="Operational" level="win:Informational"
+                 task="Session" template="T_SessionEvent" message="$(string.e2021)"/>
+          <event value="2022" symbol="KASMVNC_INPUT_DESKTOP_CHANGED" version="0" channel="Operational" level="win:Informational"
+                 task="Session" template="T_Change" message="$(string.e2022)"/>
+          <event value="2023" symbol="KASMVNC_SESSION_MODE_CHANGED" version="0" channel="Operational" level="win:Informational"
+                 task="Session" template="T_Change" message="$(string.e2023)"/>
+          <event value="2030" symbol="KASMVNC_CTRL_ALT_DEL_REQUESTED" version="0" channel="Operational" level="win:Informational"
+                 task="SecureAttention" template="T_Sas" message="$(string.e2030)"/>
+          <event value="2040" symbol="KASMVNC_CLIPBOARD_BLOCKED" version="0" channel="Operational" level="win:Warning"
+                 task="Clipboard" template="T_Clipboard" message="$(string.e2040)"/>
+          <event value="2050" symbol="KASMVNC_SSO_TICKET_ISSUED" version="0" channel="Operational" level="win:Informational"
+                 task="SingleSignOn" template="T_Sso" message="$(string.e2050)"/>
+          <event value="2051" symbol="KASMVNC_SSO_TICKET_DELIVERED" version="0" channel="Operational" level="win:Informational"
+                 task="SingleSignOn" keywords="win:AuditSuccess" template="T_Sso" message="$(string.e2051)"/>
+          <event value="2052" symbol="KASMVNC_SSO_TICKET_EXPIRED" version="0" channel="Operational" level="win:Warning"
+                 task="SingleSignOn" template="T_Sso" message="$(string.e2052)"/>
+          <event value="2054" symbol="KASMVNC_SSO_REFUSED" version="0" channel="Operational" level="win:Warning"
+                 task="SingleSignOn" template="T_SsoRefused" message="$(string.e2054)"/>
+          <event value="2055" symbol="KASMVNC_SSO_PIPE_CLIENT_REJECTED" version="0" channel="Operational" level="win:Warning"
+                 task="SingleSignOn" keywords="win:AuditFailure" template="T_PipeRejected" message="$(string.e2055)"/>
+          <event value="2060" symbol="KASMVNC_CONSOLE_ACCESS_REFUSED" version="0" channel="Operational" level="win:Warning"
+                 task="ConsoleAccess" keywords="win:AuditFailure" template="T_ConsoleAccess" message="$(string.e2060)"/>
+          <event value="2061" symbol="KASMVNC_CONSOLE_ACCESS_ENDED" version="0" channel="Operational" level="win:Warning"
+                 task="ConsoleAccess" template="T_ConsoleAccess" message="$(string.e2061)"/>
+          <event value="2062" symbol="KASMVNC_DESKTOP_SIGNED_OUT" version="0" channel="Operational" level="win:Informational"
+                 task="ConsoleAccess" keywords="win:AuditSuccess" template="T_ConsoleAccess" message="$(string.e2062)"/>
+          <event value="2063" symbol="KASMVNC_CONSOLE_LOCKED" version="0" channel="Operational" level="win:Informational"
+                 task="ConsoleAccess" template="T_ConsoleLocked" message="$(string.e2063)"/>
+          <event value="2064" symbol="KASMVNC_CONSOLE_USER_SWITCHED" version="0" channel="Operational" level="win:Informational"
+                 task="ConsoleAccess" template="T_ConsoleAccess" message="$(string.e2064)"/>
+        </events>
+      </provider>
+    </events>
+  </instrumentation>
+
+  <localization>
+    <resources culture="en-US">
+      <stringTable>
+        <string id="provider" value="KasmVNC"/>
+        <string id="channel.admin" value="KasmVNC server operation"/>
+        <string id="channel.operational" value="KasmVNC audit"/>
+        <string id="task.service" value="Service"/>
+        <string id="task.configuration" value="Configuration"/>
+        <string id="task.worker" value="Worker"/>
+        <string id="task.certificate" value="Certificate"/>
+        <string id="task.virtualdisplay" value="Virtual display"/>
+        <string id="task.connection" value="Connection"/>
+        <string id="task.authentication" value="Authentication"/>
+        <string id="task.session" value="Session"/>
+        <string id="task.sas" value="Ctrl+Alt+Del"/>
+        <string id="task.clipboard" value="Clipboard"/>
+        <string id="task.sso" value="Single sign-on"/>
+        <string id="task.consoleAccess" value="Console session access"/>
+
+        <string id="e1000" value="The KasmVNC service started in %1 session mode (build %2)."/>
+        <string id="e1001" value="The KasmVNC service stopped."/>
+        <string id="e1002" value="The KasmVNC configuration is invalid; no worker runs until it is fixed:%n%1"/>
+        <string id="e1003" value="KasmVNC configuration loaded. Group Policy settings in effect: %1%nLocked against the command line and browser clients: %2"/>
+        <string id="e1004" value="A KasmVNC Group Policy value is invalid; no worker runs until it is fixed:%n%1"/>
+        <string id="e1005" value="The KasmVNC Group Policy settings changed. The configuration is reloaded and the worker restarted; connected clients are disconnected."/>
+        <string id="e1010" value="The KasmVNC worker started: process %1 in session %2."/>
+        <string id="e1011" value="The KasmVNC worker (process %1) exited with code %2 after %3 seconds. It is restarted in %4 ms."/>
+        <string id="e1012" value="The KasmVNC worker could not be started: %1"/>
+        <string id="e1013" value="KasmVNC is listening on interface %1, port %2 (TLS: %3)."/>
+        <string id="e1020" value="KasmVNC cannot use the TLS certificate %1: %2"/>
+        <string id="e1021" value="The KasmVNC TLS certificate %1 expires in %2 days (%3)."/>
+        <string id="e1022" value="KasmVNC is using a self-signed TLS certificate (%1). Browsers will warn; configure a certificate from your PKI."/>
+        <string id="e1030" value="The Kasm Virtual Display driver is unavailable: %1"/>
+        <string id="e1031" value="The Kasm virtual display is ready: monitor 0 at %1."/>
+        <string id="e1032" value="A monitor stopped delivering frames to KasmVNC: %1"/>
+        <string id="e1050" value="Single sign-on (SsoMode password) is configured, but the KasmVNC credential provider is not registered. Web users get the normal Windows sign-in. Install KasmVNC with the Single sign-on feature, or run kasmvncserver.exe -InstallCredentialProvider."/>
+        <string id="e1040" value="Ctrl+Alt+Del from the browser is ignored by Windows: the SoftwareSASGeneration policy is %1; it must be 1 (services) or 3."/>
+
+        <string id="e2000" value="Client connected.%n%nAddress: %1%nUser: %2"/>
+        <string id="e2001" value="Client disconnected.%n%nAddress: %1%nUser: %2%nReason: %3%nConnected for: %4 seconds"/>
+        <string id="e2002" value="A user of the session approved a connection.%n%nAddress: %1%nUser: %2%nDecision: %3"/>
+        <string id="e2003" value="A connection that needed approval was refused.%n%nAddress: %1%nUser: %2%nDecision: %3"/>
+        <string id="e2010" value="Web authentication succeeded.%n%nAddress: %1%nUser: %2"/>
+        <string id="e2011" value="Web authentication failed.%n%nAddress: %1%nUser: %2%nReason: %3"/>
+        <string id="e2012" value="Web logout.%n%nAddress: %1%nUser: %2%nEnded: %3"/>
+        <string id="e2020" value="The console moved from session %1 to session %2; the KasmVNC worker follows it."/>
+        <string id="e2021" value="Windows session %1: %2."/>
+        <string id="e2022" value="The input desktop changed from %1 to %2."/>
+        <string id="e2023" value="The KasmVNC session mode changed from %1 to %2."/>
+        <string id="e2030" value="A browser client requested Ctrl+Alt+Del (SoftwareSASGeneration %1): %2."/>
+        <string id="e2040" value="Clipboard transfer refused (data loss prevention).%n%nAddress: %1%nUser: %2%nDirection: %3%nReason: %4%nBytes: %5"/>
+        <string id="e2050" value="Single sign-on ticket issued: the KasmVNC credential provider may sign this Windows account in or unlock it on the console for the next 30 seconds.%n%nAddress: %1%nUser: %2%nScenario: %3%nConsole session: %4"/>
+        <string id="e2051" value="Single sign-on ticket handed to the KasmVNC credential provider in LogonUI. Windows records the logon itself (Security event 4624 or 4625).%n%nAddress: %1%nUser: %2%nScenario: %3%nConsole session: %4"/>
+        <string id="e2052" value="Single sign-on ticket expired unused: the credential provider did not collect it within 30 seconds.%n%nAddress: %1%nUser: %2%nScenario: %3%nConsole session: %4"/>
+        <string id="e2054" value="Single sign-on not attempted.%n%nAddress: %1%nUser: %2%nReason: %3"/>
+        <string id="e2055" value="A process that is not the Windows sign-in screen connected to the single sign-on pipe and was refused.%n%nPipe: %1%nClient process: %2%nReason: %3"/>
+        <string id="e2060" value="A web user was refused because another Windows account is signed in to the session this server shows. Only that account may connect.%n%nAddress: %1%nUser: %2%nSession owner: %3%nSession: %4"/>
+        <string id="e2061" value="A connection was closed because another Windows account signed in to the session this server shows.%n%nAddress: %1%nUser: %2%nSession owner: %3%nSession: %4"/>
+        <string id="e2062" value="A web user signed out of Windows from the browser (Log out). Programs in the session were closed.%n%nAddress: %1%nUser: %2%nSession owner: %3%nSession: %4"/>
+        <string id="e2063" value="The session was locked because its web connections had been closed for 10 seconds. Single sign-on unlocks it at the next web login.%n%nSession owner: %1%nSession: %2%nMethod: %3"/>
+        <string id="e2064" value="The locked session of another account was disconnected so that a web user can sign in (switch user). Its programs keep running.%n%nAddress: %1%nUser: %2%nSession owner: %3%nSession: %4"/>
+      </stringTable>
+    </resources>
+  </localization>
+</instrumentationManifest>

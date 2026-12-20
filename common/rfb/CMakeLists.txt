@@ -13,6 +13,7 @@ set(RFB_SOURCES
         ComparingUpdateTracker.cxx
         Configuration.cxx
         ConnParams.cxx
+        ConnectionQuery.cxx
         CopyRectDecoder.cxx
         Cursor.cxx
         DecodeManager.cxx
@@ -93,7 +94,11 @@ if (WIN32)
     set(RFB_SOURCES ${RFB_SOURCES} WinPasswdValidator.cxx)
 endif (WIN32)
 
-set(RFB_LIBRARIES ${JPEG_LIBRARIES} ${PNG_LIBRARIES} os rdr Xregion statgrab fmt network)
+if (WIN32)
+    set(RFB_LIBRARIES ${JPEG_LIBRARIES} ${PNG_LIBRARIES} os rdr Xregion ${FMT_LIBRARIES} network ${WEBP_LIBRARIES} Freetype::Freetype)
+else ()
+    set(RFB_LIBRARIES ${JPEG_LIBRARIES} ${PNG_LIBRARIES} os rdr Xregion statgrab fmt network)
+endif ()
 
 cmake_host_system_information(RESULT DISTRO QUERY DISTRIB_INFO)
 if ((CMAKE_CXX_COMPILER_ID MATCHES "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 10) OR
@@ -130,7 +135,9 @@ set(SCALE_DUMMY_SOURCES
         scale_dummy.cxx)
 
 if (COMPILER_SUPPORTS_SSE2)
+    if (NOT MSVC) # SSE2 is the x64 baseline under MSVC
     set_source_files_properties(${SSE2_SOURCES} PROPERTIES COMPILE_FLAGS ${COMPILE_FLAGS} -msse2)
+    endif ()
     set(RFB_SOURCES
             ${RFB_SOURCES}
             ${SSE2_SOURCES}
@@ -142,6 +149,7 @@ else ()
     )
 endif ()
 
+if (NOT WIN32)
 find_package(PkgConfig REQUIRED)
 
 pkg_check_modules(CPUID REQUIRED libcpuid)
@@ -161,6 +169,10 @@ if (LIBYUV_LIBRARY)
     set(RFB_LIBRARIES ${RFB_LIBRARIES} ${LIBYUV_LIBRARY})
 else ()
     message(FATAL_ERROR "libyuv was not found")
+endif ()
+else ()
+    # Windows: found through vcpkg in cmake/Windows.cmake
+    set(RFB_LIBRARIES ${RFB_LIBRARIES} ${TBB_LIBRARIES} ${LIBYUV_LIBRARY})
 endif ()
 
 if (ENABLE_DEBUG_ENCODERS)
@@ -192,6 +204,10 @@ if (KASMVNC_STATIC_FFMPEG)
     # The backend owns FFmpeg symbols; rfb's facade only selects a backend.
     target_compile_definitions(kasmvnc_ffmpeg_legacy PRIVATE KASMVNC_STATIC_FFMPEG)
     list(APPEND RFB_LIBRARIES ${KASMVNC_FFMPEG_ARCHIVES})
+elseif (KASMVNC_WIN32_FFMPEG_DIRECT)
+    # Windows links the FFmpeg import libraries; the DLLs ship with the server.
+    target_compile_definitions(kasmvnc_ffmpeg_legacy PRIVATE KASMVNC_STATIC_FFMPEG)
+    list(APPEND RFB_LIBRARIES ${FFMPEG_LIBRARIES})
 elseif (DEBUG_FFMPEG AND NOT KASMVNC_FFMPEG_ADAPTERS)
     list(APPEND RFB_LIBRARIES ${FFMPEG_LIBRARIES})
 endif ()

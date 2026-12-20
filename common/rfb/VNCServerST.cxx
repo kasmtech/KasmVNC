@@ -66,6 +66,7 @@
 #include <rfb/util.h>
 #include <rfb/ledStates.h>
 #include <rfb/SMsgWriter.h>
+#include <network/audit.h>
 
 #include <rdr/types.h>
 
@@ -73,7 +74,9 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <string_view>
+#ifndef _WIN32
 #include <sys/inotify.h>
+#endif
 #include <unistd.h>
 #include <wordexp.h>
 
@@ -89,7 +92,7 @@ EncCache VNCServerST::encCache;
 
 void SelfBench();
 
-void benchmark(std::string_view, std::string_view);
+void benchmark(std::string_view, const std::string_view); // must match benchmark.cxx exactly: MSVC mangles the const
 
 //
 // -=- VNCServerST Implementation
@@ -141,7 +144,28 @@ VNCServerST::VNCServerST(const char* name_, SDesktop* desktop_, const video_enco
     name(strDup(name_)), pointerClient(nullptr), clipboardClient(nullptr),
     comparer(nullptr), cursor(new Cursor(0, 0, Point(), nullptr)),
     renderedCursorInvalid(false),
-    queryConnectionHandler(nullptr), keyRemapper(&KeyRemapper::defInstance),
+    queryConnectionHandler(nullptr),
+    connectionQuery([this](const void* requester, bool accept, const char* reason) {
+      queryTimer.stop();
+      for (VNCSConnectionST* client : clients) {
+        if (client == requester) {
+          connectionsLog.status("%s (user %s): connection %s%s%s",
+                                client->auditPeer(), client->getUsername().c_str(),
+                                accept ? "accepted" : "rejected",
+                                reason ? ": " : "", reason ? reason : "");
+          // Audit who let the connection in, or why it was kept out.
+          std::string detail = reason ? reason : (accept ? "accepted" : "rejected");
+          if (!queryAnsweredBy.empty())
+            detail = std::string(accept ? "accepted" : "rejected") + " by user " + queryAnsweredBy;
+          kasm_audit(accept ? KASM_AUDIT_CONNECTION_APPROVED : KASM_AUDIT_CONNECTION_REFUSED,
+                     client->auditPeer(), client->getUsername().c_str(), detail.c_str());
+          client->approveConnectionOrClose(accept, reason);
+          return;
+        }
+      }
+    }),
+    queryTimer(this),
+    keyRemapper(&KeyRemapper::defInstance),
     lastConnectionTime(0), disableclients(false),
     frameTimer(this), screenshotTimer(this), statsTimer(this), apimessager(nullptr), trackingFrameStats(0),
     clipboardId(0), sendWatermark(false), encoder_probe(encoder_probe_)
@@ -238,6 +262,24 @@ VNCServerST::VNCServerST(const char* name_, SDesktop* desktop_, const video_enco
   kasmpasswdpath[4095] = '\0';
   wordfree(&wexp);
 
+#ifdef _WIN32
+  if (kasmpasswdpath[0] && access(kasmpasswdpath, R_OK) == 0) {
+    // Watch the password file's directory for writes; the file's own write
+    // time tells whether it was the password file that changed.
+    const std::filesystem::path dir = std::filesystem::path(kasmpasswdpath).parent_path();
+    HANDLE h = FindFirstChangeNotificationW(dir.c_str(), FALSE,
+                                            FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME);
+    if (h == INVALID_HANDLE_VALUE)
+      slog.error("Failed to set watch on %s", kasmpasswdpath);
+    else
+      passwdChangeHandle = h;
+
+    WIN32_FILE_ATTRIBUTE_DATA attrs;
+    if (GetFileAttributesExA(kasmpasswdpath, GetFileExInfoStandard, &attrs))
+      passwdWriteTime = (static_cast<unsigned long long>(attrs.ftLastWriteTime.dwHighDateTime) << 32) |
+                        attrs.ftLastWriteTime.dwLowDateTime;
+  }
+#else
   if (kasmpasswdpath[0] && access(kasmpasswdpath, R_OK) == 0) {
     // Set up a watch on the password file
     inotify_fd = inotify_init();
@@ -250,6 +292,7 @@ VNCServerST::VNCServerST(const char* name_, SDesktop* desktop_, const video_enco
     if (inotify_add_watch(inotify_fd, kasmpasswdpath, IN_CLOSE_WRITE | IN_DELETE_SELF) < 0)
       slog.error("Failed to set watch");
   }
+#endif
 
   trackingClient[0] = 0;
 
@@ -293,6 +336,11 @@ VNCServerST::~VNCServerST()
   if (comparer)
     comparer->logStats();
   delete comparer;
+
+#ifdef _WIN32
+  if (passwdChangeHandle)
+    FindCloseChangeNotification(passwdChangeHandle);
+#endif
 
   delete cursor;
 }
@@ -742,6 +790,47 @@ void VNCServerST::closeClients(const char* reason, network::Socket* except)
   }
 }
 
+void VNCServerST::closeClientsForReconnect(const char* reason)
+{
+  std::list<VNCSConnectionST*>::iterator i, next_i;
+  for (i=clients.begin(); i!=clients.end(); i=next_i) {
+    next_i = i; next_i++;
+    (*i)->closeForReconnect(reason);
+  }
+}
+
+void VNCServerST::closeClientsSuperseded(const char* reason,
+                                        network::Socket* except)
+{
+  std::list<VNCSConnectionST*>::iterator i, next_i;
+  for (i=clients.begin(); i!=clients.end(); i=next_i) {
+    next_i = i; next_i++;
+    if ((*i)->getSock() != except)
+      (*i)->closeSuperseded(reason);
+  }
+}
+
+unsigned VNCServerST::closeClientsIf(
+  const std::function<bool(const std::string& user, const char* address)>& drop,
+  const char* reason)
+{
+  unsigned closed = 0;
+  std::list<VNCSConnectionST*>::iterator i, next_i;
+  for (i=clients.begin(); i!=clients.end(); i=next_i) {
+    next_i = i; next_i++;
+    // A client still in the handshake has no user yet: the desktop's
+    // authorizeUser() decides about it when it gets that far.
+    if (!(*i)->authenticated())
+      continue;
+    CharArray address((*i)->getSock()->getPeerAddress());
+    if (drop((*i)->getUsername(), address.buf)) {
+      (*i)->close(reason);
+      closed++;
+    }
+  }
+  return closed;
+}
+
 void VNCServerST::getSockets(std::list<network::Socket*>* sockets)
 {
   sockets->clear();
@@ -803,7 +892,69 @@ bool VNCServerST::handleTimeout(Timer* t)
         return true;
     }
 
+  if (t == &queryTimer) {
+    connectionQuery.checkTimeout();
+    const int left = connectionQuery.msUntilTimeout();
+    if (left > 0)
+      queryTimer.start(left);
+    return false;
+  }
+
   return false;
+}
+
+VNCServerST::queryResult
+VNCServerST::queryConnection(VNCSConnectionST* requester,
+                             const char* userName, std::string& reason)
+{
+  reason.clear();
+
+  if (queryConnectionHandler) {
+    CharArray why;
+    const queryResult qr =
+      queryConnectionHandler->queryConnection(requester->getSock(), userName,
+                                              &why.buf);
+    if (why.buf)
+      reason = why.buf;
+    return qr;
+  }
+
+  // Ask the users already in the session, in their browsers.
+  int others = 0;
+  std::vector<ConnectionQuery::Answerer*> candidates;
+  for (VNCSConnectionST* client : clients) {
+    if (client == requester || !client->authenticated())
+      continue;
+    others++;
+    candidates.push_back(client);
+  }
+
+  // NeverShared + DisconnectClients: accepting closes everyone else.
+  const uint8_t flags = (rfb::Server::neverShared && rfb::Server::disconnectClients)
+    ? ConnectionQuery::FlagDisconnectsOthers : 0;
+  const unsigned timeoutMs = (unsigned)rfb::Server::queryConnectTimeout * 1000;
+
+  switch (connectionQuery.query(requester, userName ? userName : "",
+                                requester->auditPeer(), flags, timeoutMs,
+                                others, candidates, reason)) {
+  case ConnectionQuery::Result::Accept:
+    return ACCEPT;
+  case ConnectionQuery::Result::Reject:
+    connectionsLog.status("%s (user %s): connection rejected: %s",
+                          requester->auditPeer(), requester->getUsername().c_str(),
+                          reason.c_str());
+    kasm_audit(KASM_AUDIT_CONNECTION_REFUSED, requester->auditPeer(),
+               requester->getUsername().c_str(), reason.c_str());
+    return REJECT;
+  case ConnectionQuery::Result::Pending:
+    break;
+  }
+
+  connectionsLog.status("%s (user %s): asking %u connected user(s) to approve the connection",
+                        requester->auditPeer(), requester->getUsername().c_str(),
+                        (unsigned)connectionQuery.answererCount());
+  queryTimer.start(connectionQuery.msUntilTimeout());
+  return PENDING;
 }
 
 // -=- Internal methods
@@ -1104,6 +1255,22 @@ void VNCServerST::writeUpdate()
   // Check if the password file was updated
   DEBUG_STOPWATCH(perm_check);
   bool permcheck = false;
+#ifdef _WIN32
+  if (passwdChangeHandle && WaitForSingleObject(passwdChangeHandle, 0) == WAIT_OBJECT_0) {
+    WIN32_FILE_ATTRIBUTE_DATA attrs;
+    unsigned long long wt = 0;
+    if (GetFileAttributesExA(kasmpasswdpath, GetFileExInfoStandard, &attrs))
+      wt = (static_cast<unsigned long long>(attrs.ftLastWriteTime.dwHighDateTime) << 32) |
+           attrs.ftLastWriteTime.dwLowDateTime;
+    // Deleted (wt == 0) or rewritten both count, like IN_DELETE_SELF/IN_CLOSE_WRITE
+    if (wt != passwdWriteTime) {
+      passwdWriteTime = wt;
+      permcheck = true;
+    }
+    FindNextChangeNotification(passwdChangeHandle);
+  }
+#endif
+#ifndef _WIN32
   if (inotify_fd >= 0) {
     char buf[256];
     int ret = read(inotify_fd, buf, 256);
@@ -1123,6 +1290,7 @@ void VNCServerST::writeUpdate()
       pos += sizeof(struct inotify_event) - ev->len;
     }
   }
+#endif
 
   DEBUG_STOPWATCH_PRINT_US(slog, perm_check);
   if (apimessager) {

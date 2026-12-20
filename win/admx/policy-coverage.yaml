@@ -1,0 +1,121 @@
+# Group Policy coverage decisions for kasmvnc.yaml keys.
+#
+# Every YAML key the launcher knows (unix/vncserver-native/settings.inc)
+# must be exactly one of:
+#   - covered by a Group Policy (win/kasmvncserver/Policy.cxx,
+#     policyDefinitions(), plus win/admx/KasmVNC.admx and en-US/KasmVNC.adml);
+#   - Linux-only: every option using it is in linuxOnlyOptions() (Policy.cxx).
+#     Those need no entry here;
+#   - listed below, with a category and a reason.
+#
+# The policy_test unit test (kasmvnc-unit-tests) fails when a key has no
+# decision, when an entry names a key that no longer exists, when a key is
+# both covered and listed, or when a "secret" key gets a policy.
+#
+# Categories:
+#   secret          Must never be a policy: Group Policy objects in SYSVOL
+#                   are readable by every domain user.
+#   not_applicable  No reason to enforce centrally: per-machine hardware or
+#                   network details, performance tuning, diagnostics, or
+#                   streaming settings the browser may adjust anyway.
+#   deferred        A good policy candidate not written yet. Moving one to a
+#                   policy means deleting its line here.
+#
+# One entry per line, in this exact form (the test parses it line by line):
+#   yaml.key: {category: <category>, reason: "<why>"}
+
+# --- secret ---
+network.udp.turn_credential: {category: secret, reason: "TURN shared secret; keep it in the YAML under %ProgramData%, readable only by SYSTEM and Administrators"}
+
+# --- not_applicable ---
+windows.output: {category: not_applicable, reason: "Monitor index depends on each machine's hardware"}
+windows.virtual_display.watchdog_ms: {category: not_applicable, reason: "Driver watchdog tuning for diagnostics"}
+pointer.game_mode: {category: not_applicable, reason: "Pointer behaviour preference, no security or compliance effect"}
+pointer.touch_support: {category: not_applicable, reason: "Input feature toggle, no security or compliance effect"}
+logging.log_writer_name: {category: not_applicable, reason: "Log routing detail; the LogLevel policy covers log detail and Windows has no syslog"}
+logging.log_dest: {category: not_applicable, reason: "The Windows server always logs to %ProgramData%\\KasmVNC\\logs; there is no syslog"}
+encoding.rect_encoding_mode.min_quality: {category: not_applicable, reason: "Streaming tuning the browser may adjust"}
+encoding.rect_encoding_mode.max_quality: {category: not_applicable, reason: "Streaming tuning the browser may adjust"}
+encoding.rect_encoding_mode.consider_lossless_quality: {category: not_applicable, reason: "Streaming tuning the browser may adjust"}
+encoding.rect_encoding_mode.rectangle_compress_threads: {category: not_applicable, reason: "Performance tuning that depends on each machine's CPU"}
+encoding.video_encoding_mode.jpeg_quality: {category: not_applicable, reason: "Streaming tuning the browser may adjust"}
+encoding.video_encoding_mode.webp_quality: {category: not_applicable, reason: "Streaming tuning the browser may adjust"}
+encoding.video_encoding_mode.max_resolution.width: {category: not_applicable, reason: "Streaming tuning"}
+encoding.video_encoding_mode.max_resolution.height: {category: not_applicable, reason: "Streaming tuning"}
+encoding.video_encoding_mode.enter_video_encoding_mode.time_threshold: {category: not_applicable, reason: "Streaming tuning the browser may adjust"}
+encoding.video_encoding_mode.enter_video_encoding_mode.area_threshold: {category: not_applicable, reason: "Streaming tuning the browser may adjust"}
+encoding.video_encoding_mode.exit_video_encoding_mode.time_threshold: {category: not_applicable, reason: "Streaming tuning the browser may adjust"}
+encoding.video_encoding_mode.logging.level: {category: not_applicable, reason: "Diagnostic logging"}
+encoding.video_encoding_mode.scaling_algorithm: {category: not_applicable, reason: "Streaming tuning the browser may adjust"}
+encoding.video_encoding_mode.webp_encoding_time: {category: not_applicable, reason: "Performance tuning"}
+encoding.video_streaming_mode.codec: {category: not_applicable, reason: "Depends on each machine's GPU and encoder support"}
+encoding.video_streaming_mode.quality: {category: not_applicable, reason: "Streaming tuning the browser may adjust"}
+encoding.video_streaming_mode.gop: {category: not_applicable, reason: "Streaming tuning the browser may adjust"}
+encoding.compare_framebuffer: {category: not_applicable, reason: "Performance tuning"}
+encoding.zrle_zlib_level: {category: not_applicable, reason: "Performance tuning"}
+encoding.hextile_improved_compression: {category: not_applicable, reason: "Performance tuning"}
+encoding.full_frame_updates: {category: not_applicable, reason: "Performance tuning"}
+encoding.scrolling.detect_vertical_scrolling: {category: not_applicable, reason: "Performance tuning"}
+encoding.scrolling.detect_horizontal_scrolling: {category: not_applicable, reason: "Performance tuning"}
+encoding.scrolling.scroll_detect_threshold: {category: not_applicable, reason: "Performance tuning"}
+server.http.httpd_directory: {category: not_applicable, reason: "Install layout; the web client ships next to the executable"}
+server.advanced.kasm_password_file: {category: not_applicable, reason: "Credential store location is install layout; moving it could weaken its ACL"}
+legacy.desktop_name: {category: not_applicable, reason: "Cosmetic; the server names the desktop after the host"}
+network.udp.public_ip: {category: not_applicable, reason: "Differs per machine"}
+
+# --- deferred (policy candidates) ---
+desktop.allow_resize: {category: deferred, reason: "Lock client-driven resize in virtual_display mode"}
+network.use_ipv4: {category: deferred, reason: "Network hardening"}
+network.use_ipv6: {category: deferred, reason: "Network hardening"}
+user_session.session_type: {category: deferred, reason: "Shared or exclusive sessions"}
+user_session.new_session_disconnects_existing_exclusive_session: {category: deferred, reason: "Session takeover control"}
+user_session.concurrent_connections_prompt: {category: deferred, reason: "Ask connected users in the browser before a new connection joins; policy decided with the session settings"}
+user_session.concurrent_connections_prompt_timeout: {category: deferred, reason: "Seconds to wait for the browser prompt; policy decided with the session settings"}
+pointer.enabled: {category: deferred, reason: "View-only enforcement"}
+security.brute_force_protection.blacklist_threshold: {category: deferred, reason: "Brute-force protection"}
+security.brute_force_protection.blacklist_timeout: {category: deferred, reason: "Brute-force protection"}
+security.authentication.method: {category: deferred, reason: "Web authentication; policies follow once the Workspaces token integration settles"}
+security.authentication.jwt.public_key_file: {category: deferred, reason: "Web authentication; policies follow once the Workspaces token integration settles"}
+security.authentication.jwt.jwks_url: {category: deferred, reason: "Web authentication; policies follow once the Workspaces token integration settles"}
+security.authentication.jwt.jwks_ca_file: {category: deferred, reason: "Web authentication; policies follow once the Workspaces token integration settles"}
+security.authentication.jwt.issuer: {category: deferred, reason: "Web authentication; policies follow once the Workspaces token integration settles"}
+security.authentication.jwt.audience: {category: deferred, reason: "Web authentication; policies follow once the Workspaces token integration settles"}
+security.authentication.jwt.clock_skew_seconds: {category: deferred, reason: "Web authentication; policies follow once the Workspaces token integration settles"}
+security.authentication.jwt.default_permissions: {category: deferred, reason: "Web authentication; policies follow once the Workspaces token integration settles"}
+security.authentication.jwt.token_lifetime_seconds: {category: deferred, reason: "Web authentication; policies follow once the Workspaces token integration settles"}
+security.authentication.jwt.signing_key_file: {category: not_applicable, reason: "Path of a private key; its location is install layout and its ACL must stay restrictive"}
+security.authentication.identity_source: {category: deferred, reason: "Web authentication; policies follow with the authentication policies above"}
+security.authentication.os.owners_group: {category: deferred, reason: "Web authentication; policies follow with the authentication policies above"}
+security.authentication.os.users_group: {category: deferred, reason: "Web authentication; policies follow with the authentication policies above"}
+security.authentication.os.viewers_group: {category: deferred, reason: "Web authentication; policies follow with the authentication policies above"}
+windows.sso.mode: {category: deferred, reason: "Single sign-on into the console; a policy (SsoMode) follows with the authentication policies above"}
+data_loss_prevention.visible_region.top: {category: deferred, reason: "DLP visible region"}
+data_loss_prevention.visible_region.left: {category: deferred, reason: "DLP visible region"}
+data_loss_prevention.visible_region.right: {category: deferred, reason: "DLP visible region"}
+data_loss_prevention.visible_region.bottom: {category: deferred, reason: "DLP visible region"}
+data_loss_prevention.visible_region.concealed_region.allow_click_down: {category: deferred, reason: "DLP visible region"}
+data_loss_prevention.visible_region.concealed_region.allow_click_release: {category: deferred, reason: "DLP visible region"}
+data_loss_prevention.clipboard.delay_between_operations: {category: deferred, reason: "Clipboard DLP"}
+data_loss_prevention.clipboard.allow_mimetypes: {category: deferred, reason: "Clipboard DLP"}
+data_loss_prevention.keyboard.enabled: {category: deferred, reason: "View-only enforcement"}
+data_loss_prevention.keyboard.rate_limit: {category: deferred, reason: "Keyboard DLP"}
+data_loss_prevention.watermark.image: {category: deferred, reason: "Compliance watermark"}
+data_loss_prevention.watermark.location: {category: deferred, reason: "Compliance watermark"}
+data_loss_prevention.watermark.tint: {category: deferred, reason: "Compliance watermark"}
+data_loss_prevention.watermark.repeat_spacing: {category: deferred, reason: "Compliance watermark"}
+data_loss_prevention.watermark.text.template: {category: deferred, reason: "Compliance watermark"}
+data_loss_prevention.watermark.text.font: {category: deferred, reason: "Compliance watermark"}
+data_loss_prevention.watermark.text.font_size: {category: deferred, reason: "Compliance watermark"}
+data_loss_prevention.watermark.text.timezone_name: {category: deferred, reason: "Compliance watermark"}
+data_loss_prevention.watermark.text.angle: {category: deferred, reason: "Compliance watermark"}
+data_loss_prevention.logging.level: {category: deferred, reason: "DLP audit logging"}
+server.http.headers: {category: deferred, reason: "Central security headers (HSTS, CSP)"}
+server.auto_shutdown.no_user_session_timeout: {category: deferred, reason: "Session lifetime limits; pairs with MaxSessionTime"}
+server.auto_shutdown.inactive_user_session_timeout: {category: deferred, reason: "Session lifetime limits; pairs with IdleTimeout"}
+network.udp.stun_server: {category: deferred, reason: "Organization-wide WebRTC infrastructure"}
+network.udp.turn_server: {category: deferred, reason: "Organization-wide WebRTC infrastructure"}
+network.udp.turn_username: {category: deferred, reason: "Organization-wide WebRTC infrastructure (not a secret; the credential is)"}
+network.udp.turn_credential_url: {category: deferred, reason: "Organization-wide WebRTC infrastructure; must not embed a token"}
+network.udp.turn_credential_ca_file: {category: deferred, reason: "Organization-wide WebRTC infrastructure"}
+network.udp.turn_credential_skip_verify: {category: deferred, reason: "Force TLS verification of the TURN credential service"}
+network.udp.force_turn: {category: deferred, reason: "Force media through TURN"}

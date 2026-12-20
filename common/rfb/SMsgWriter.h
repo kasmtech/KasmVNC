@@ -137,7 +137,22 @@ namespace rfb {
 
       void writeUserJoinedSession(const std::string &username);
       void writeUserLeftSession(const std::string &username);
-      void writeDisconnectNotify(bool graceful, const char *reason);
+      // Flags: graceful (0x01) - an orderly end, do not reconnect;
+      // reconnect (0x02) - the server is restarting and expects the client
+      // to connect again, e.g. the Windows console moved to another session;
+      // superseded (0x04) - another connection took over the session, do not
+      // reconnect (that would take it back).
+      void writeDisconnectNotify(bool graceful, const char *reason, bool reconnect = false,
+                                 bool superseded = false);
+
+      // Connection-approval prompt (msgTypeConnectionQuery). No-ops unless
+      // the client announced pseudoEncodingConnectionQuery.
+      // Request: U8 kind=0, U8 flags, U8 pad, U32 id, U32 timeoutMs,
+      //          U32 len + user, U32 len + address (each at most 256 bytes)
+      // Closed:  U8 kind=1, U8 reason, U8 pad, U32 id
+      void writeConnectionQueryRequest(rdr::U32 id, rdr::U8 flags, rdr::U32 timeoutMs,
+                                       const std::string &user, const std::string &address);
+      void writeConnectionQueryClosed(rdr::U32 id, rdr::U8 reason);
       void writeForceGameMode();
       void writeLatencyMeasurementResponse(uint32_t measurementId);
       void writeTouchEventsSupported();

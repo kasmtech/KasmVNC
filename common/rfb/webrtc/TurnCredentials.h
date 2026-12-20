@@ -38,6 +38,13 @@ namespace rfb::turn {
     std::optional<Credentials> fetchCredentials(
         const std::string &url, const std::string &caFile, bool skipVerify, std::string &failureReason);
 
+    // GETs an https:// URL with certificate verification (system roots, or
+    // caFile when set) and returns a 200 response's body of the given
+    // content type. Blocks for up to 5 seconds plus name resolution; call
+    // it from a background thread. Also used for the JWT key set (JwtAuth).
+    std::optional<std::string> httpsGet(const std::string &url, const std::string &caFile,
+        const std::string &contentType, std::string &failureReason);
+
     class CredentialSource {
     public:
         // Never destroyed: the detached refresh thread may still be running at process exit.

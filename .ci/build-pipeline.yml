@@ -144,6 +144,72 @@ functional_test_standard:
     - when: manual
       allow_failure: true
 
+# Windows tiers run every e2e_windows scenario (os and kasmvncpasswd
+# identity, Basic and JWT, with and without Windows SSO) on AWS Windows hosts,
+# against the MSI built above. Standard: Windows Server 2025. Extended: every
+# other supported Windows version (virtualization/windows_matrix.py).
+.functional_test_windows:
+  stage: functional_test
+  image: python:3.13-slim-trixie
+  services: []
+  timeout: 2h
+  retry: 0
+  needs:
+    - job: windows_x64_msi
+      artifacts: true
+  variables:
+    KASM_TEST_VM_TTL_MINUTES: "150"
+  before_script:
+    - . .ci/helpers.sh
+    - prepare_to_run_scripts_and_s3_uploads
+    - apt-get install -y --no-install-recommends openssh-client ca-certificates chromium fonts-liberation fonts-noto-cjk fonts-noto-color-emoji
+    - python -m venv kasmvnc-functional-tests/.vm/venv
+    - kasmvnc-functional-tests/.vm/venv/bin/python -m pip install --no-cache-dir -r kasmvnc-functional-tests/requirements-windows.txt
+  script:
+    - prepare_windows_functional_tests
+    - >-
+      set +e;
+      (export AWS_ACCESS_KEY_ID="${EC2_LAUNCHER_ID:-$AWS_ACCESS_KEY_ID}"
+      AWS_SECRET_ACCESS_KEY="${EC2_LAUNCHER_SECRET:-$AWS_SECRET_ACCESS_KEY}";
+      if [ -n "${EC2_LAUNCHER_ID:-}" ]; then unset AWS_SESSION_TOKEN AWS_SECURITY_TOKEN; fi;
+      .vm/venv/bin/python -m virtualization.windows_matrix --tier "$WINDOWS_TIER"
+      --state .vm/windows-state.json --report-dir report
+      ${WINDOWS_SCENARIOS:+$(printf -- '--scenario %s ' $WINDOWS_SCENARIOS)});
+      exit_code=$?; set -e
+    - upload_report_to_s3
+    - put_report_into_ci_pipeline "$exit_code"
+    - exit "$exit_code"
+  after_script:
+    - cd "$CI_PROJECT_DIR/kasmvnc-functional-tests"
+    - >-
+      if [ -f .vm/windows-state.json ]; then
+      (export AWS_ACCESS_KEY_ID="${EC2_LAUNCHER_ID:-$AWS_ACCESS_KEY_ID}"
+      AWS_SECRET_ACCESS_KEY="${EC2_LAUNCHER_SECRET:-$AWS_SECRET_ACCESS_KEY}";
+      if [ -n "${EC2_LAUNCHER_ID:-}" ]; then unset AWS_SESSION_TOKEN AWS_SECURITY_TOKEN; fi;
+      .vm/venv/bin/python -m virtualization cleanup --state .vm/windows-state.json --report-dir report);
+      fi
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths: [kasmvnc-functional-tests/report/]
+    reports:
+      junit: kasmvnc-functional-tests/report/*/*/junit.xml
+  rules:
+    - when: manual
+      allow_failure: true
+
+functional_test_windows_standard:
+  extends: .functional_test_windows
+  variables:
+    FUNCTIONAL_TEST_TIER: "windows-standard"
+    WINDOWS_TIER: "standard"
+
+functional_test_windows_extended:
+  extends: .functional_test_windows
+  variables:
+    FUNCTIONAL_TEST_TIER: "windows-extended"
+    WINDOWS_TIER: "extended"
+
 build_www:
   stage: www
   allow_failure: false
@@ -301,6 +367,132 @@ build_portable_musl_arm64:
   extends: .build_portable_musl
   resource_group: portable-musl-deps-arm64
   tags: [oci-fixed-arm]
+
+# Windows server (win/kasmvncserver) on GitLab.com hosted Windows runners:
+# Windows Server 2022, VS 2022 Build Tools, PowerShell shell, no image/services.
+# The runners are beta, have 2 vCPUs and stop jobs after 2 hours, so the job is
+# non-blocking. vcpkg caches each dependency in the project package registry as
+# soon as it is built (not GitLab's job cache, which a timed-out job loses), so
+# a cold cache fills over the retries instead of starting over each time.
+# vcpkg_cache_prune removes stale entries. See .ci/windows-build.ps1.
+windows_x64_build:
+  stage: build
+  tags: [saas-windows-medium-amd64]
+  services: []
+  needs: [build_www]
+  timeout: 2h
+  retry:
+    max: 2
+    when: [runner_system_failure, api_failure, stuck_or_timeout_failure]
+  variables:
+    # The web client comes from the build_www artifact; no submodules needed.
+    GIT_SUBMODULE_STRATEGY: none
+  script:
+    - tar -xzf output/www/kasm_www.tar.gz -C builder
+    - powershell -NoProfile -ExecutionPolicy Bypass -File .ci/windows-build.ps1
+  artifacts:
+    expire_in: 14 days
+    paths: [output/windows_x64/]
+  allow_failure: true
+  rules:
+    - when: on_success
+
+# Windows MSI (win/installer, .ci/windows-msi.ps1), built from the unpacked
+# zip so a packaging failure never costs the zip. Unsigned: signing waits for
+# the protected signing runner (win/docs/msi-installer.md 5). WiX 7 needs its
+# OSMF EULA accepted. Accepted provisionally on 2026-12-17 so development can
+# continue; the legal review and the fee are tracked in FOUND-45, which must
+# be resolved before the MSI is published. Clearing WIX_OSMF_EULA makes
+# .ci/windows-msi.ps1 refuse WiX 7 again.
+windows_x64_msi:
+  stage: build
+  tags: [saas-windows-medium-amd64]
+  services: []
+  needs:
+    - job: windows_x64_build
+      artifacts: true
+  timeout: 30m
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+    WIX_OSMF_EULA: "wix7"
+  script:
+    - Expand-Archive -Path output/windows_x64/kasmvncserver_windows_x64.zip -DestinationPath build-msi-ci/install
+    - powershell -NoProfile -ExecutionPolicy Bypass -File .ci/windows-msi.ps1 -InstallDir build-msi-ci/install -WorkDir build-msi-ci/work -OutDir output/windows_x64_msi
+  artifacts:
+    expire_in: 14 days
+    paths: [output/windows_x64_msi/]
+  allow_failure: true
+  rules:
+    - when: on_success
+
+# Install, check and uninstall the MSI. Only on the hosted runner: each job
+# gets a new, elevated VM, and the test changes the machine.
+windows_x64_msi_test:
+  stage: run_test
+  tags: [saas-windows-medium-amd64]
+  services: []
+  needs:
+    - job: windows_x64_msi
+      artifacts: true
+  timeout: 30m
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+  script:
+    - powershell -NoProfile -ExecutionPolicy Bypass -File .ci/windows-msi-test.ps1 -Msi output/windows_x64_msi/kasmvncserver_windows_x64.msi -LogDir output/windows_x64_msi_test
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths: [output/windows_x64_msi_test/]
+  allow_failure: true
+  rules:
+    - when: on_success
+
+# Publish from a Linux runner so S3 credentials stay off the hosted Windows VM.
+windows_x64_upload:
+  stage: run_test
+  image: $DEBIAN_STABLE_IMAGE
+  services: []
+  tags: [oci-fixed-amd]
+  needs:
+    - job: windows_x64_build
+      artifacts: true
+    - job: windows_x64_msi
+      artifacts: true
+      optional: true
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+  before_script:
+    - . .ci/helpers.sh
+  script:
+    - upload_windows_package
+  artifacts:
+    paths: [output/uploaded_s3_paths/]
+  allow_failure: true
+  rules:
+    - when: on_success
+
+# Delete Windows vcpkg cache packages unused for VCPKG_CACHE_MAX_AGE_DAYS.
+# Runs on default-branch pipelines (including scheduled ones) with CI_JOB_TOKEN,
+# which deletes with the role of the user who started the pipeline (one that
+# may delete packages, e.g. Maintainer); otherwise deletes are logged as failed.
+vcpkg_cache_prune:
+  stage: build
+  image: $DEBIAN_STABLE_IMAGE
+  services: []
+  tags: [oci-fixed-amd]
+  needs: []
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+    VCPKG_CACHE_MAX_AGE_DAYS: "30"
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates
+  script:
+    - python3 .ci/prune-vcpkg-cache.py
+  timeout: 15m
+  retry: 0
+  allow_failure: true
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
 .test_portable:
   stage: run_test

@@ -36,11 +36,13 @@
 #include <rfb/webrtc/WebRTCController.h>
 #include <network/Socket.h>
 #include <rfb/Congestion.h>
+#include <rfb/ConnectionQuery.h>
 #include <rfb/EncodeManager.h>
 #include <rfb/SConnection.h>
 #include <rfb/Timer.h>
 #include <rfb/msgTypes.h>
 #include <rfb/unixRelayLimits.h>
+#include <rfb/ViewOnly.h>
 
 #include <rfb/encoders/EncoderProbe.h>
 #include "kasmpasswd.h"
@@ -50,6 +52,7 @@ namespace rfb {
 
   class VNCSConnectionST : public SConnection,
                            public Timer::Callback,
+                           public ConnectionQuery::Answerer,
                            private WebRTCHost {
   public:
     VNCSConnectionST(VNCServerST* server_, network::Socket* s, const video_encoders::EncoderProbe &encoder_probe, bool reverse);
@@ -69,6 +72,12 @@ namespace rfb {
     // close() shuts down the socket to the client and deletes the
     // SConnectionST object.
     void close(const char* reason);
+    // Tells a client that supports it that the server restarts and it should
+    // connect again (disconnect notice, reconnect flag), then closes.
+    void closeForReconnect(const char* reason);
+    // Tells a client that supports it that another connection took over the
+    // session (disconnect notice, superseded flag), then closes.
+    void closeSuperseded(const char* reason);
 
     // processMessages() processes incoming messages from the client, invoking
     // various callbacks as a result.  It continues to process messages until
@@ -171,6 +180,18 @@ namespace rfb {
 
     const char* getPeerEndpoint() const {return peerEndpoint.buf;}
 
+    // The peer's address without the websocket user/serial decoration.
+    const char* auditPeer() const { return auditAddress.c_str(); }
+
+    // ConnectionQuery::Answerer. This client may decide whether another
+    // connection is let in when it is fully connected, its web client can
+    // show the prompt, and its user owns the session or has write
+    // permission with input currently allowed (not view-only).
+    bool mayAnswerConnectionQuery() override;
+    void showConnectionQuery(const ConnectionQuery::Request& req,
+                             uint32_t remainingMs) override;
+    void closeConnectionQuery(uint32_t id, ConnectionQuery::CloseReason why) override;
+
     // approveConnectionOrClose() is called some time after
     // VNCServerST::queryConnection() has returned with PENDING to accept or
     // reject the connection.  The accept argument should be true for
@@ -259,7 +280,7 @@ namespace rfb {
     network::ImageChannelStream *imageStream() override;
     void attachWrtcTransport(uint8_t screenId, network::WebRTCMediaTransport *t) override;
     bool hasWrtcTransport() const override { return anyWrtcTransport(); }
-    uint8_t takeCodecMismatch() override { return takeWrtcCodecMismatch(); }
+    WebRTCScreenMask takeCodecMismatch() override { return takeWrtcCodecMismatch(); }
     bool takeEncoderFailed() override { return takeWrtcEncoderFailed(); }
 
     // SConnection callbacks
@@ -289,6 +310,7 @@ namespace rfb {
                                          int x, int y, int w, int h);
     virtual void handleClipboardAnnounce(bool available);
     virtual void handleClipboardAnnounceBinary(const unsigned num, const char mimes[][32]);
+    void clientClipboardRefused(const char* reason, rdr::U32 len) override;
     virtual void webrtcSignal(rdr::U8 kind, rdr::U8 screenId, const char *payload, size_t len) override;
     virtual void subscribeUnixRelay(const char *name);
     virtual void unixRelay(const char *name, const rdr::U8 *buf, const unsigned len);
@@ -299,11 +321,17 @@ namespace rfb {
     virtual void supportsLEDState();
     void supportsDirectMouse() override;
     void supportsTouchEvents() override;
+    void supportsConnectionQuery() override;
+    void connectionQueryReply(rdr::U32 id, rdr::U8 decision) override;
+    // Joins or leaves the clients asked about a pending connection after
+    // this client's rights changed.
+    void recheckConnectionQueryRights();
 
     bool isPointerEventValid();
 
     bool canChangeKasmSettings() const override {
-        return (accessRights & (AccessPtrEvents | AccessKeyEvents)) ==
+        return mayControl &&
+               (accessRights & (AccessPtrEvents | AccessKeyEvents)) ==
                (AccessPtrEvents | AccessKeyEvents);
     }
 
@@ -385,6 +413,15 @@ namespace rfb {
     char kasmpasswdpath[4096];
     bool needsPermCheck;
 
+    // Permissions of a token-authenticated (WebAuthMethod jwt) websocket,
+    // fixed for the life of the connection; such users need not exist in
+    // the password file.
+    bool tokenSession = false;
+    bool tokenRead = false, tokenWrite = false, tokenOwner = false;
+    // False for a view-only login (no write permission); every input,
+    // clipboard, resize and takeover path checks it (rfb/ViewOnly.h).
+    bool mayControl = false;
+
     time_t lastEventTime;
     time_t pointerEventTime;
     Point pointerEventPos;
@@ -399,6 +436,13 @@ namespace rfb {
 
     CharArray closeReason;
     time_t startTime;
+
+    // Security audit (network/audit.h): the client's address without the
+    // internal socket suffix, and whether a "clipboard disabled" refusal
+    // was already reported for this connection, per direction.
+    std::string auditAddress;
+    bool auditedSendDisabled = false, auditedAcceptDisabled = false;
+    void auditClipboard(int direction, const char* reason, unsigned long long bytes);
 
     std::vector<CopyPassRect> copypassed;
 

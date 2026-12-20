@@ -161,6 +161,9 @@ bool SMsgReader::readMsg()
   case msgTypeTouchEvent:
     ret = readTouchEvent();
     break;
+  case msgTypeConnectionQuery:
+    ret = readConnectionQueryReply();
+    break;
   default:
     vlog.error("unknown message type %d", currentMsgType);
     throw Exception("unknown message type");
@@ -473,6 +476,7 @@ bool SMsgReader::readBinaryClipboard()
           (Server::DLP_ClipAcceptMax && (len > static_cast<unsigned>(Server::DLP_ClipAcceptMax) ||
           clipTotal + len > static_cast<unsigned>(Server::DLP_ClipAcceptMax)))) {
         vlog.info("DLP: refused to receive binary clipboard, too large");
+        handler->clientClipboardRefused("too large", len);
         skipRemaining = len;
         payloadStage = PAYLOAD_ENTRY_SKIP;
       } else {
@@ -508,6 +512,8 @@ bool SMsgReader::readBinaryClipboard()
 
   if (clipAllowed)
     handler->handleClipboardAnnounceBinary(clipValid, clipMimes);
+  else if (clipNum)
+    handler->clientClipboardRefused("disabled", 0);
   return true;
 }
 
@@ -750,6 +756,18 @@ bool SMsgReader::readDirectMouseEvent()
   int scrollY = is->readS16();
 
   handler->directMouseEvent(dx, dy, buttonMask, scrollX, scrollY);
+  return true;
+}
+
+// U8 decision (0 reject, 1 accept), U16 pad, U32 id
+bool SMsgReader::readConnectionQueryReply()
+{
+  if (!is->hasData(1 + 2 + 4))
+    return false;
+  const rdr::U8 decision = is->readU8();
+  is->skip(2);
+  const rdr::U32 id = is->readU32();
+  handler->connectionQueryReply(id, decision);
   return true;
 }
 

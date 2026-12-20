@@ -19,23 +19,27 @@
 // -=- SDisplayCorePolling.cxx
 
 #include <rfb_win32/SDisplayCorePolling.h>
+#include <rfb/ServerCore.h>
 #include <rfb/LogWriter.h>
 #include <rfb/util.h>
+
+#include <intrin.h>
 
 using namespace rfb;
 using namespace rfb::win32;
 
 static LogWriter vlog("SDisplayCorePolling");
 
-const int POLLING_SEGMENTS = 16;
-
 const unsigned int SDisplayCorePolling::pollTimerId = 1;
 
 SDisplayCorePolling::SDisplayCorePolling(SDisplay* d, UpdateTracker* ut, int pollInterval_)
-  : MsgWindow(_T("rfb::win32::SDisplayCorePolling")), 
-  pollTimer(getHandle(), pollTimerId), pollNextStrip(false), display(d), updateTracker(ut) {
-  pollInterval = __rfbmax(10, (pollInterval_ / POLLING_SEGMENTS));
+  : MsgWindow(_T("rfb::win32::SDisplayCorePolling")),
+    display(d),
+    updateTracker(ut),
+    pollTimer(getHandle(), pollTimerId) {
+  pollInterval = 1000 / rfb::Server::frameRate;
   copyrect.setUpdateTracker(ut);
+  pollTimer.start(pollInterval);
 }
 
 SDisplayCorePolling::~SDisplayCorePolling() {
@@ -43,40 +47,24 @@ SDisplayCorePolling::~SDisplayCorePolling() {
 
 LRESULT SDisplayCorePolling::processMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
   if (msg == WM_TIMER && wParam == pollTimerId) {
-    pollNextStrip = true;
-    SetEvent(display->getUpdateEvent());
+    SetEvent(display->getUpdateEvent());    
     return 0;
   }
+
   return MsgWindow::processMessage(msg, wParam, lParam);
 }
 
 void SDisplayCorePolling::setScreenRect(const Rect& screenRect_) {
-  vlog.info("setScreenRect");
   screenRect = screenRect_;
-  pollIncrementY = (screenRect.height()+POLLING_SEGMENTS-1)/POLLING_SEGMENTS;
-  pollNextY = screenRect.tl.y;
-  pollTimer.start(pollInterval);
+  SetEvent(display->getUpdateEvent());
 }
 
 void SDisplayCorePolling::flushUpdates() {
-  vlog.write(120, "flushUpdates");
-
-  // Check for window movement
-  while (copyrect.processEvent()) {}
-
-  if (pollNextStrip) {
-    // Poll the next strip of the screen (in Screen coordinates)
-    pollNextStrip = false;
-    Rect pollrect = screenRect;
-    if (pollNextY >= pollrect.br.y) {
-      // Yes.  Reset the counter and return
-      pollNextY = pollrect.tl.y;
-    } else {
-      // No.  Poll the next section
-      pollrect.tl.y = pollNextY;
-      pollNextY += pollIncrementY;
-      pollrect.br.y = __rfbmin(pollNextY, pollrect.br.y);
-      updateTracker->add_changed(pollrect);
-    }
-  }
+  //
+  Region changed;
+  Region copied;
+  DeviceFrameBuffer* frameBuffer = display->getFrameBuffer();
+  
+  frameBuffer->extractFrame(changed, copied);
+  updateTracker->add_changed(changed);
 }

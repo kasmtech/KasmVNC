@@ -62,6 +62,8 @@ namespace rfb {
     virtual void clearBinaryClipboard();
     virtual void addBinaryClipboard(const char mime[], const rdr::U8 *data,
                                     const rdr::U32 len, const rdr::U32 id);
+    // DLP refused clipboard data the client sent (for the audit log).
+    virtual void clientClipboardRefused(const char* /*reason*/, rdr::U32 /*len*/) {}
 
     virtual void sendStats(const bool toClient = true) = 0;
     virtual void sendNetworkStats() = 0;
@@ -110,6 +112,13 @@ namespace rfb {
     // client supports the direct mouse extension
     virtual void supportsDirectMouse();
     virtual void supportsTouchEvents();
+
+    // supportsConnectionQuery() is called the first time the client
+    // announces pseudoEncodingConnectionQuery.
+    virtual void supportsConnectionQuery() {}
+    // The client answered a connection-approval prompt (msgTypeConnectionQuery):
+    // decision 1 accepts, 0 rejects; anything else is ignored.
+    virtual void connectionQueryReply(rdr::U32 /*id*/, rdr::U8 /*decision*/) {}
 
     virtual void webrtcSignal(rdr::U8 kind, rdr::U8 screenId, const char *payload, size_t len) {}
 

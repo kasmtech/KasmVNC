@@ -559,16 +559,17 @@ Terminate after \fIN\fP seconds of user inactivity.  Default is 0.
 .
 .TP
 .B \-QueryConnect
-Prompts the user of the desktop to explicitly accept or reject incoming
-connections. Default is off.
-
-The \fBvncconfig\fP(1) program must be running on the desktop in order for
-QueryConnect to be supported.
+When other users are already connected, asks them in their browsers to accept
+or reject each new connection. Only a connected user who owns the session or
+has write permission (and is not currently view-only) can answer. If no such
+user is connected, the connection is rejected; if nobody else is connected, it
+is accepted without asking. One connection is asked about at a time; others
+arriving meanwhile are rejected. Default is off.
 .
 .TP
 .B \-QueryConnectTimeout \fIseconds\fP
-Number of seconds to show the Accept Connection dialog before rejecting the
-connection.  Default is \fB10\fP.
+Number of seconds to wait for an answer to the QueryConnect prompt before
+rejecting the connection (1 to 3600).  Default is \fB10\fP.
 .
 .TP
 .B \-localhost

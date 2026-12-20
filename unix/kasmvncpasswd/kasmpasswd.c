@@ -148,6 +148,10 @@ int write_kasm_passwd(const char path[], const struct kasmpasswd_t *set) {
 	}
 
 	FILE *f = fdopen(fd, "w");
+#ifdef _WIN32
+	if (f)
+		_setmode(fd, _O_BINARY); // keep LF line endings, as on Linux
+#endif
 	if (!f) {
 		perror("fdopen");
 	    close(fd);
@@ -171,7 +175,15 @@ int write_kasm_passwd(const char path[], const struct kasmpasswd_t *set) {
     fflush(f);
     fsync(fd);
 
+#ifdef _WIN32
+	// Windows cannot rename an open file, and rename() does not replace an
+	// existing destination; close first and replace atomically.
+	fclose(f);
+	f = NULL;
+	if (!MoveFileExA(dest, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+#else
 	if (rename(dest, path)) {
+#endif
 		fprintf(stderr, "Failed writing the password file %s\n", path);
 	    unlink(dest);
 
@@ -182,7 +194,8 @@ int write_kasm_passwd(const char path[], const struct kasmpasswd_t *set) {
 	result = 0;
 
 cleanup:
-    fclose(f);
+    if (f)
+        fclose(f);
 
 	return result;
 }

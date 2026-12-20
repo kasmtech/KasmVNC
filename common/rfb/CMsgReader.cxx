@@ -210,7 +210,8 @@ void CMsgReader::readSetXCursor(int width, int height, const Point& hotspot)
   if (width > maxCursorSize || height > maxCursorSize)
     throw Exception("Too big cursor");
 
-  rdr::U8 buf[width*height*4];
+  rdr::U8Array bufArray(width*height*4);
+  rdr::U8* buf = bufArray.buf;
 
   if (width * height > 0) {
     rdr::U8 pr, pg, pb;
@@ -275,7 +276,8 @@ void CMsgReader::readSetCursor(int width, int height, const Point& hotspot)
   rdr::U8Array mask(mask_len);
 
   int x, y;
-  rdr::U8 buf[width*height*4];
+  rdr::U8Array bufArray(width*height*4);
+  rdr::U8* buf = bufArray.buf;
   rdr::U8* in;
   rdr::U8* out;
 

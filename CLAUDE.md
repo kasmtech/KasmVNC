@@ -37,7 +37,7 @@ TigerVNC variant.
 | `builder/` | Docker-based build & packaging for every supported distro. Canonical build path lives here. |
 | `tests/`, `spec/`, `kasmvnc-functional-tests/` | Three distinct test layers (see Testing). |
 | `debian/`, `fedora/`, `alpine/`, `opensuse/`, `oracle/` | Distro packaging metadata. |
-| `win/` | **Unsupported Windows build. Do not invest effort here.** |
+| `win/` | Windows server. `win/kasmvncserver/` is the supported `kasmvncserver.exe`; `win/rfb_win32`, `winvnc`, `vncconfig`, `wm_hooks` are TigerVNC-era legacy. See [Windows server](#windows-server-winkasmvncserver). |
 
 ### Submodules
 
@@ -481,6 +481,96 @@ or `in_triage`; an old dismissal must not silently outlive its justification.
 Reopen stale decisions when authorized, otherwise report the discrepancy and
 required action. Do not assume a regenerated report resets a GitLab dismissal.
 
+## Windows server (`win/kasmvncserver`)
+
+> **Windows work: also read [`win/CLAUDE.md`](win/CLAUDE.md)** (also linked as
+> `win/AGENTS.md`). It covers the
+> source map, building on Windows, the MSI, the SYSTEM service, SSO, the
+> virtual display driver, how to test, and the open tickets. Load it for any
+> task that touches `win/`, the `.ci/windows-*` scripts and jobs, or shared
+> code the Windows server uses.
+
+KasmVNC also ships a Windows server, `kasmvncserver.exe`. It shares the
+interactive Windows desktop with the same browser client. It is not Xvnc: it
+links the same `common/` libraries (RFB core, encoders, websocket/HTTPS server,
+WebRTC/UDP, DLP, watermarking, stats API) and the same YAML launcher code
+(`unix/vncserver-native/config.cxx`), and replaces only the platform layer:
+
+| Linux (Xvnc) | Windows (`win/kasmvncserver/`) |
+|---|---|
+| X framebuffer + damage | `DxgiCapture` — DXGI Desktop Duplication, GDI polling fallback |
+| XTest input | `WinInput` — `SendInput`, `InjectTouchInput` |
+| X11 clipboard | `WinClipboard` — text, HTML, PNG/DIB |
+| RandR resize | `WinDesktop` — refused in `console` session mode (`SessionMode.h`) |
+| `vncserver` / native launcher | `main.cxx` — YAML layers, cert, passwd, crash handler |
+
+Shared code still carries `_WIN32` branches (sockets are not CRT fds, `long` is
+32-bit, files must be opened in binary mode). Keep them neutral on Linux.
+
+**Parity rule: any change to Xvnc or the shared server code must be evaluated
+for the Windows server.** That includes `common/`, `unix/xserver/hw/vnc/`, the
+native launcher and its YAML options, and new web-client features that need
+server support. For each such change, decide and state in the MR one of:
+
+- it applies to Windows automatically (shared code), and still builds there;
+- it needs a Windows-side counterpart — implement it, or open a follow-up
+  ticket and link it;
+- it is Linux-only (X11/Wayland/unix-socket specific) — say why. If it adds a
+  YAML option, add it to `linuxOnlyOptions()` in `win/kasmvncserver/Policy.cxx`
+  so Windows warns about it instead of rejecting the config.
+
+### Windows Group Policy
+
+`kasmvncserver.exe` reads Group Policy from `HKLM\SOFTWARE\Policies\KasmVNC`
+(templates: `win/admx/KasmVNC.admx` + `en-US/KasmVNC.adml`; code:
+`win/kasmvncserver/Policy.cxx`). Each policy maps to one existing YAML key and
+goes through the same YAML validation. Details for admins are in
+[`win/docs/group-policy.md`](win/docs/group-policy.md).
+
+- **Layering:** policy > `%ProgramData%\KasmVNC\kasmvnc.yaml` and the command
+  line > `kasmvnc_windows.yaml` > `kasmvnc_defaults.yaml`.
+- **Client overrides:** browsers normally may change the streaming settings
+  (frame rate, quality, video thresholds, scaling); only kiosk-style
+  deployments turn that off. So a policy-set streaming setting is only the
+  starting value while `allow_client_to_override_kasm_server_settings`
+  (policy `AllowClientOverride`) is true, and is enforced when it is false.
+  Every other policy-set parameter is locked (immutable). The
+  client-adjustable list is `clientAdjustable()` in `Policy.cxx`; keep it in
+  step with `ConnParams::setEncodings()`.
+- **Live reload, fail closed:** the service watches the policy key and
+  restarts the worker only if the effective configuration changed. An invalid
+  policy never falls back to the YAML value; the service runs no worker until
+  it is fixed (event 1004).
+- **Never put a secret in a policy.** Group Policy objects in SYSVOL are
+  readable by every domain user; certificate policies take file paths.
+- **Every YAML key needs a Group Policy decision.**
+  `win/admx/policy-coverage.yaml` records, for each key without a policy,
+  `secret`, `not_applicable` or `deferred` with a reason; Linux-only keys
+  (`linuxOnlyOptions()`) need no entry. The `PolicyCoverage` unit tests fail
+  when a key has no decision, an entry is stale, or a secret gets a policy.
+  When you add a YAML key, add a policy (Policy.cxx, ADMX, ADML,
+  `group-policy.md`) or a line in that file, in the same MR.
+
+### Windows Event Log
+
+Provider `KasmVNC` (manifest `win/kasmvncserver/events/kasmvnc-events.man`,
+compiled with mc.exe into the exe, registered by `-InstallService`). Channels
+`KasmVNC/Admin` (service, configuration, policy, certificates) and
+`KasmVNC/Operational` (audit: connections, web auth success/failure,
+sessions, clipboard blocks), readable by Event Log Readers so forwarding
+agents need no admin rights. Event IDs are a stable interface: never renumber
+or reuse one; add new IDs and document them in
+[`win/docs/event-log.md`](win/docs/event-log.md). Never log passwords,
+headers, tokens or clipboard/file contents. Shared code reports through the
+platform-neutral hook in `common/network/audit.h` (a no-op on Linux).
+
+Do not break the Windows build with Linux-only APIs in shared code; guard them
+or provide a `win/compat` shim. The `windows_x64_build` CI job (GitLab.com
+hosted Windows runner) builds the package and `windows_x64_upload` publishes it
+to S3 next to the Linux packages. Build, run and limitation details are in
+[`win/BUILDING-windows.md`](win/BUILDING-windows.md); the CI build script is
+`.ci/windows-build.ps1`.
+
 ## Configuration
 
 YAML-based, layered:
@@ -495,15 +585,27 @@ Full setting reference: <https://www.kasmweb.com/kasmvnc/docs/latest/configurati
 Many encoding settings are client-overridable unless
 `runtime_configuration.allow_client_to_override_kasm_server_settings: false`.
 
+**Every server setting needs a YAML key.** When you add a CLI argument (an
+Xvnc / `kasmvncserver.exe` parameter) that users or admins are meant to set,
+add a matching YAML key in the native launcher
+(`unix/vncserver-native/settings.inc`), its default in
+`unix/kasmvnc_defaults.yaml`, validation, and documentation; keep the legacy
+Perl wrapper (`unix/KasmVNC/*.pm`) in step while it ships. YAML is the
+supported configuration interface, and on Windows it is also what Group
+Policy maps to, so a CLI-only setting cannot be managed centrally. Adding the
+key then needs a Group Policy decision (see
+[Windows Group Policy](#windows-group-policy)). Internal or debug-only
+parameters may stay CLI-only; say so in the MR.
+
 ## Legacy / do-not-touch
 
 This tree carries inheritance from TigerVNC. Avoid spending effort on, and don't
 expand, the following — they are unsupported or dead:
 
-- **`win/` — Windows build.** Self-contained directory, built only under
-  `if(WIN32)` so it never compiles on Linux. Unsupported. Don't extend it.
-  (There are also scattered `WIN32`/`_WIN32` `#ifdef`s in ~22 cross-platform
-  `common/` files — likewise dead on Linux.)
+- **The TigerVNC-era Windows server (`winvnc4`)** — `win/rfb_win32`,
+  `win/winvnc`, `win/vncconfig`, `win/wm_hooks`. Built only with
+  `-DBUILD_WINVNC=ON`; replaced by `win/kasmvncserver` (see
+  [Windows server](#windows-server-winkasmvncserver)). Don't extend it.
 - **Native viewer + its client stack.** The TigerVNC viewer GUI has been removed
   (no `vncviewer/` directory), but a fair amount of client-side code is still
   compiled into `librfb` with no live consumer. Treat all of the following as
@@ -560,3 +662,4 @@ the browser client (`kasmweb/`) and the Xvnc server path before changing it.
 - `BUILDING.md` — full build, dev-container, CI detail.
 - `DEBUGGING.md` — symbolizing crash backtraces with debug-symbol packages.
 - `builder/README.md` — packaging.
+- `win/BUILDING-windows.md` — Windows server build, run, limitations.

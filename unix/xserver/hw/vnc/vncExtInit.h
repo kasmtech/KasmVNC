@@ -41,8 +41,6 @@ extern int vncNoClipboard;
 
 void vncAddExtension(void);
 
-int vncNotifyQueryConnect(void);
-
 // vncExtInit.cc
 extern void* vncFbptr[];
 extern int vncFbstride[];
@@ -77,10 +75,6 @@ void vncGetBinaryClipboardData(const char *mime, const unsigned char **ptr,
                                unsigned *len);
 
 int vncConnectClient(const char *addr);
-
-void vncGetQueryConnect(uint32_t *opaqueId, const char**username,
-                        const char **address, int *timeout);
-void vncApproveConnection(uint32_t opaqueId, int approve);
 
 void vncBell(void);
 

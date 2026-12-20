@@ -32,6 +32,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#ifndef _WIN32
+#define closesocket close
+#endif
+
 namespace network {
 
     namespace {
@@ -184,7 +188,7 @@ namespace network {
             explicit UdpSocket(const int family) : fd(socket(family, SOCK_DGRAM, 0)) {}
             ~UdpSocket() {
                 if (fd >= 0)
-                    close(fd);
+                    closesocket(fd);
             }
             UdpSocket(const UdpSocket &) = delete;
             UdpSocket &operator=(const UdpSocket &) = delete;
@@ -205,7 +209,7 @@ namespace network {
         unsigned char request[headerSize] = {0x00, 0x01}; // binding request, zero-length body
         std::random_device random;
         std::generate(request + 4, request + headerSize, [&] { return static_cast<unsigned char>(random()); });
-        if (sendto(sock.fd, request, headerSize, 0, reinterpret_cast<const sockaddr *>(&*dst), dstLen) !=
+        if (sendto(sock.fd, reinterpret_cast<const char *>(request), headerSize, 0, reinterpret_cast<const sockaddr *>(&*dst), dstLen) !=
             static_cast<ssize_t>(headerSize))
             return std::nullopt;
 
@@ -220,7 +224,7 @@ namespace network {
             unsigned char buf[1500];
             sockaddr_storage from{};
             socklen_t fromLen = sizeof(from);
-            const ssize_t len = recvfrom(sock.fd, buf, sizeof(buf), 0, reinterpret_cast<sockaddr *>(&from), &fromLen);
+            const ssize_t len = recvfrom(sock.fd, reinterpret_cast<char *>(buf), sizeof(buf), 0, reinterpret_cast<sockaddr *>(&from), &fromLen);
             // Stray datagrams are skipped so they cannot cut the wait short or answer for the server.
             if (len < static_cast<ssize_t>(headerSize) || !sameEndpoint(from, *dst) ||
                 memcmp(buf + 4, request + 4, headerSize - 4))

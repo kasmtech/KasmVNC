@@ -2,6 +2,7 @@ include_directories(${CMAKE_SOURCE_DIR}/common ${CMAKE_SOURCE_DIR}/unix/kasmvncp
 
 set(NETWORK_SOURCES
         GetAPIMessager.cxx
+        audit.c
         Blacklist.cxx
         iceip.cxx
         StunServer.cxx
@@ -9,6 +10,10 @@ set(NETWORK_SOURCES
         TcpSocket.cxx
         cJSON.c
         jsonescape.c
+        JwtAuth.cxx
+        JwtCore.cxx
+        IdentityCore.cxx
+        OsIdentity.cxx
         websocket.c
         websockify.c
 
@@ -16,6 +21,8 @@ set(NETWORK_SOURCES
 
 if (NOT WIN32)
     set(NETWORK_SOURCES ${NETWORK_SOURCES} UnixSocket.cxx)
+else ()
+    set(NETWORK_SOURCES ${NETWORK_SOURCES} internalsock_win32.c)
 endif ()
 
 set(NETWORK_SOURCES ${NETWORK_SOURCES}
@@ -27,6 +34,12 @@ set(NETWORK_SOURCES ${NETWORK_SOURCES}
 
 add_library(network STATIC ${NETWORK_SOURCES})
 
+if(WIN32)
+    # vcpkg provides libdatachannel (with libsrtp, libjuice and usrsctp) as a
+    # CMake package; see cmake/Windows.cmake.
+    target_link_libraries(network ${KASM_LIBDATACHANNEL_TARGET} ${OPENSSL_LIBS} ws2_32 iphlpapi advapi32)
+    target_compile_definitions(network PUBLIC RTC_ENABLE_WEBSOCKET=0 RTC_ENABLE_MEDIA=1)
+else()
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBSRTP2 QUIET libsrtp2)
 
@@ -85,11 +98,9 @@ target_link_libraries(network
     ${KASM_datachannel_STATIC}
     ${KASM_juice_STATIC}
     ${KASM_usrsctp_STATIC}
-    ${KASM_SRTP2_LIBS})
-
-if(WIN32)
-	target_link_libraries(network ws2_32)
-endif()
+    ${KASM_SRTP2_LIBS}
+    ${CMAKE_DL_LIBS})
+endif() # WIN32
 
 if(UNIX)
   libtool_create_control_file(network)

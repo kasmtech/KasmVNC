@@ -29,7 +29,11 @@ namespace rfb {
   constexpr uint8_t WEBRTC_SESSION_SCREEN = 0xFF;
   constexpr uint8_t WEBRTC_IMAGE_SCREEN = 0xFE;
 
-  constexpr uint8_t MAX_WEBRTC_SCREENS = 8;
+  constexpr uint8_t MAX_WEBRTC_SCREENS = 16;
+
+  // One bit per WebRTC screen id.
+  using WebRTCScreenMask = uint32_t;
+  static_assert(MAX_WEBRTC_SCREENS <= 32, "WebRTCScreenMask has one bit per screen");
 
   constexpr std::size_t MAX_WEBRTC_SIGNAL_BYTES = 16 * 1024;
 

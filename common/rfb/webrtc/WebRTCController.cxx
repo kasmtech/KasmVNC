@@ -105,7 +105,7 @@ void WebRTCController::tickBeforeUpdate()
     tickPendingRemoval();
     tickHandshakeTimeout();
 
-    uint8_t iceFailed = 0;
+    WebRTCScreenMask iceFailed = 0;
     for (auto &kv: webRTCScreens) {
         WebRTCScreenSlot &slot = kv.second;
         const int64_t failedSinceNs = slot.live.cb ? slot.live.cb->failedSinceNs.load(std::memory_order_acquire) : 0;
@@ -203,10 +203,10 @@ bool WebRTCController::allScreensRoutedOverRtp() const {
     return true;
 }
 
-uint8_t WebRTCController::activeScreenMask() const {
+WebRTCScreenMask WebRTCController::activeScreenMask() const {
     const unsigned n = std::min<unsigned>(static_cast<unsigned>(host.layout().num_screens()),
         static_cast<unsigned>(MAX_WEBRTC_SCREENS));
-    return static_cast<uint8_t>((1u << n) - 1);
+    return n >= 32 ? ~WebRTCScreenMask{0} : static_cast<WebRTCScreenMask>((WebRTCScreenMask{1} << n) - 1);
 }
 
 void WebRTCController::forceScreenKeyframe(rdr::U8 screenId) {
@@ -246,7 +246,7 @@ void WebRTCController::tickReoffer() {
         return;
 
     const int64_t nowNs = monotonicNowNs();
-    const uint8_t active = activeScreenMask();
+    const WebRTCScreenMask active = activeScreenMask();
 
     const auto inFlight = [this](rdr::U8 id) {
         const auto it = webRTCScreens.find(id);
@@ -294,7 +294,7 @@ void WebRTCController::tickReoffer() {
 }
 
 void WebRTCController::tickTrailingVideoIdr() {
-    const rdr::U8 touched = trailingIdrScreens;
+    const WebRTCScreenMask touched = trailingIdrScreens;
     trailingIdrScreens = 0;
     trailingIdrArea.reset();
     if (host.connState() != SConnection::RFBSTATE_NORMAL)
@@ -486,7 +486,7 @@ void WebRTCController::syncCallbackState() {
         }
     }
 
-    const rdr::U8 mismatch = host.takeCodecMismatch();
+    const WebRTCScreenMask mismatch = host.takeCodecMismatch();
     for (rdr::U8 id = 0; mismatch && id < MAX_WEBRTC_SCREENS; ++id) {
         if (!(mismatch & (1u << id)))
             continue;
@@ -830,7 +830,7 @@ void WebRTCController::reconcileScreens() {
     if (host.connState() != SConnection::RFBSTATE_NORMAL)
         return;
 
-    const uint8_t active = activeScreenMask();
+    const WebRTCScreenMask active = activeScreenMask();
     const int64_t nowNs = monotonicNowNs();
 
     for (const auto &kv: webRTCScreens)
@@ -851,7 +851,7 @@ void WebRTCController::tickPendingRemoval() {
     const int64_t nowNs = monotonicNowNs();
     const int64_t debounceNs = std::chrono::duration_cast<std::chrono::nanoseconds>(WEBRTC_REMOVAL_DEBOUNCE).count();
     const int64_t maxDeferNs = std::chrono::duration_cast<std::chrono::nanoseconds>(WEBRTC_REMOVAL_MAX_DEFER).count();
-    const uint8_t active = activeScreenMask();
+    const WebRTCScreenMask active = activeScreenMask();
 
     std::vector<rdr::U8> toRemove;
     for (auto it = webRTCPendingRemoval.begin(); it != webRTCPendingRemoval.end();) {

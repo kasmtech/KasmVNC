@@ -44,6 +44,8 @@
 #include <rfb/screenTypes.h>
 #include <rfb/util.h>
 
+#include <string>
+
 namespace rfb {
 
   class VNCServer;
@@ -64,6 +66,15 @@ namespace rfb {
     // can be made once stop has returned.
 
     virtual void stop() {}
+
+    // authorizeUser() is called once a client has authenticated, before it
+    // is accepted. A desktop that shows one operating system account's
+    // session refuses other accounts here; reason goes to the client.
+    virtual bool authorizeUser(const char* __unused_attr user,
+                               const char* __unused_attr address,
+                               std::string& __unused_attr reason) {
+      return true;
+    }
 
     // setScreenLayout() requests to reconfigure the framebuffer and/or
     // the layout of screens.
@@ -93,6 +104,14 @@ namespace rfb {
                                                const char __unused_attr mimes[][32]) {}
 
     virtual void clearLocalClipboards() {}
+
+    // syncLockKeys() tells the server whether to insert fake CapsLock and
+    // NumLock presses to keep the desktop's lock state in step with clients
+    // that do not report their LED state (the browser client never does).
+    // A desktop that already injects the exact character the client sent,
+    // whatever its own lock state, returns false so that the host's lock
+    // keys and LEDs are left alone.
+    virtual bool syncLockKeys() const { return true; }
 
     virtual void receivedUnixRelayData(const char name[], const unsigned char *buf,
                                        const unsigned len) {}

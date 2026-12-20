@@ -40,6 +40,76 @@ class PipelinePolicy(unittest.TestCase):
         self.assertEqual(job['retry'], 0)
         self.assertEqual(job['variables']['GIT_SUBMODULE_STRATEGY'], 'none')
 
+    def test_windows_package_builds_on_hosted_windows_and_uploads_from_linux(self):
+        ci = yaml.safe_load((ROOT / '.ci/build-pipeline.yml').read_text())
+        build, upload = ci['windows_x64_build'], ci['windows_x64_upload']
+        self.assertEqual(build['tags'], ['saas-windows-medium-amd64'])
+        self.assertEqual(build['services'], [])
+        self.assertEqual(build['needs'], ['build_www'])
+        self.assertEqual(build['artifacts']['paths'], ['output/windows_x64/'])
+        self.assertTrue(any('.ci/windows-build.ps1' in line for line in build['script']))
+        self.assertTrue((ROOT / '.ci/windows-build.ps1').is_file())
+        # S3 credentials are only used on the project's own Linux runners.
+        self.assertEqual(upload['tags'], ['oci-fixed-amd'])
+        # The MSI is optional so a failed MSI build never blocks the zip upload.
+        self.assertEqual(upload['needs'], [
+            {'job': 'windows_x64_build', 'artifacts': True},
+            {'job': 'windows_x64_msi', 'artifacts': True, 'optional': True},
+        ])
+        self.assertEqual(upload['script'], ['upload_windows_package'])
+        stages = ci['stages']
+        self.assertLess(stages.index(upload['stage']), stages.index('upload_build_preview'))
+        # The index page lists the Windows package only if its paths are artifacts.
+        self.assertIn('output/uploaded_s3_paths/', upload['artifacts']['paths'])
+
+    def test_windows_msi_builds_and_tests_on_hosted_windows(self):
+        ci = yaml.safe_load((ROOT / '.ci/build-pipeline.yml').read_text())
+        msi, test = ci['windows_x64_msi'], ci['windows_x64_msi_test']
+        for job in (msi, test):
+            self.assertEqual(job['tags'], ['saas-windows-medium-amd64'])
+            self.assertEqual(job['services'], [])
+            self.assertTrue(job['allow_failure'])
+        self.assertEqual(msi['needs'], [{'job': 'windows_x64_build', 'artifacts': True}])
+        self.assertEqual(test['needs'], [{'job': 'windows_x64_msi', 'artifacts': True}])
+        self.assertTrue(any('.ci/windows-msi.ps1' in line for line in msi['script']))
+        self.assertTrue(any('.ci/windows-msi-test.ps1' in line for line in test['script']))
+        self.assertTrue((ROOT / '.ci/windows-msi.ps1').is_file())
+        self.assertTrue((ROOT / '.ci/windows-msi-test.ps1').is_file())
+        self.assertEqual(msi['artifacts']['paths'], ['output/windows_x64_msi/'])
+        # The WiX 7 EULA is accepted explicitly here, nowhere implicitly (FOUND-45).
+        self.assertEqual(msi['variables']['WIX_OSMF_EULA'], 'wix7')
+        # One version for the programs and the MSI: the build stamps it, the
+        # MSI reads it back from kasmvncserver.exe.
+        build_script = (ROOT / '.ci/windows-build.ps1').read_text()
+        self.assertIn('-DKASMVNC_WIN_VERSION=$Version', build_script)
+        self.assertIn("windows-version.ps1", build_script)
+        self.assertIn("windows-version.ps1", (ROOT / '.ci/windows-msi.ps1').read_text())
+
+    def test_windows_dependency_cache_survives_timeouts_and_is_pruned(self):
+        ci = yaml.safe_load((ROOT / '.ci/build-pipeline.yml').read_text())
+        build = ci['windows_x64_build']
+        # The job cache is lost when a job times out; vcpkg uploads each port
+        # to the package registry instead, so retries resume a cold cache.
+        self.assertNotIn('cache', build)
+        self.assertIn('stuck_or_timeout_failure', build['retry']['when'])
+        self.assertEqual(build['retry']['max'], 2)
+        script = (ROOT / '.ci/windows-build.ps1').read_text()
+        self.assertIn('/projects/$env:CI_PROJECT_ID/packages/generic"', script)
+        self.assertIn('$packages/vcpkg-bin-{name}/{sha}/{triplet}.zip', script)
+        self.assertIn('JOB-TOKEN: $env:CI_JOB_TOKEN', script)
+        self.assertIn("$Triplet = 'x64-windows-release'", script)
+        triplet = (ROOT / 'win/triplets/x64-windows-release.cmake').read_text()
+        self.assertIn('set(VCPKG_BUILD_TYPE release)', triplet)
+
+        prune = ci['vcpkg_cache_prune']
+        self.assertEqual(prune['tags'], ['oci-fixed-amd'])
+        self.assertEqual(prune['needs'], [])
+        self.assertTrue(prune['allow_failure'])
+        self.assertEqual(prune['script'], ['python3 .ci/prune-vcpkg-cache.py'])
+        # Uses CI_JOB_TOKEN (no stored secret); one pruner, on the default branch.
+        self.assertEqual(prune['rules'], [{'if': '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'}])
+        self.assertIn("'JOB-TOKEN'", (ROOT / '.ci/prune-vcpkg-cache.py').read_text())
+
     def test_standard_requires_manual_action_and_is_nonblocking(self):
         ci = yaml.safe_load((ROOT / '.ci/build-pipeline.yml').read_text())
         self.assertEqual(ci['functional_test_standard']['rules'], [
