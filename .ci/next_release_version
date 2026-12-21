@@ -2,6 +2,20 @@
 
 set -e
 
+# The lowest version a non-release branch may build: develop-2 builds 2.0.0
+# even though the newest tag is a 1.x release. Tags above it win.
+base_version() {
+  local file
+  file="$(dirname "$0")/base_version"
+  if [ -f "$file" ]; then
+    tr -d '[:space:]' < "$file"
+  fi
+}
+
+higher_version() {
+  printf '%s\n' "$@" | grep -v '^$' | sort -V | tail -1
+}
+
 version_from_tags() {
   git tag | sort -r | head -1 | sed -e 's/^v//' -e 's/\-.\+//' | awk -F. -v OFS=. 'NF==1{print ++$NF}; NF>1{if(length($NF+1)>length($NF))$(NF-1)++; $NF=sprintf("%0*d", length($NF), ($NF+1)%(10^length($NF))); print}'
 }
@@ -19,7 +33,7 @@ fi
 if [ -n "$RELEASE_BRANCH" ]; then
   RELEASE_VERSION=$(echo "$branch_name" | sed 's!release/!!');
 else
-  RELEASE_VERSION="$(version_from_tags)"
+  RELEASE_VERSION="$(higher_version "$(version_from_tags)" "$(base_version)")"
 fi
 
 echo "$RELEASE_VERSION"

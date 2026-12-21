@@ -30,7 +30,7 @@ Made by the product owner on 2026-12-17:
 | Service | Started at the end of install. |
 | Firewall | Program rule, Domain and Private profiles. |
 | Uninstall | Offers removing `%ProgramData%\KasmVNC` (`PURGEDATA=1`; default keeps it). |
-| Version | The MSI version is the KasmVNC version (tag `v1.5.2` → `1.5.2`); branch builds use the next version, same-version upgrades allowed, the pipeline number in the ignored fourth field (section 5.6). |
+| Version | The MSI version is the KasmVNC version (tag `v1.5.2` → `1.5.2`); branch builds use the next version (at least `.ci/base_version`), same-version upgrades allowed, the pipeline number in the ignored fourth field (section 5.6). |
 | S3 | The zip and the MSI are both uploaded. |
 | WiX licence | WiX 7's OSMF EULA **accepted provisionally** (2026-12-17) so development and CI can continue. The legal review and the fee are tracked in **FOUND-45**, which blocks FOUND-24 and must be resolved before the MSI is published (section 7.1 item 7). |
 | Runner | `kasm-windows2022` set-up (protected runner, enabling it for KasmVNC, WiX and signing tools) is walked through with the user when the signed job is built. |

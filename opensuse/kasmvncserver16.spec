@@ -1,5 +1,5 @@
 Name:           kasmvncserver
-Version:        1.5.1
+Version:        2.0.0
 Release:        leap16
 Summary:        VNC server accessible from a web browser
 
@@ -116,6 +116,8 @@ stop_vncserver_systemd_services_for_all_logged_in_users
 %doc /usr/share/doc/kasmvncserver/README.md
 
 %changelog
+* Mon Dec 21 2026 KasmTech <info@kasm.com> - 2.0.0-leap16
+- Start of KasmVNC 2.0 development (develop-2).
 * Mon Jul 27 2026 KasmTech <info@kasm.com> - 1.5.1-leap16
 - Fixed Kasm Workspaces sessions failing to recover from unexpected connection drops. The web client now reconnects in place with bounded retries while preserving idle-timeout tracking.
 - Fixed excessive server log output in newly generated user configurations by aligning their default log level with KasmVNC defaults.
