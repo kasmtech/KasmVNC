@@ -6,6 +6,27 @@ it forked from once worked.
 
 > `AGENTS.md` is a symlink to this file.
 
+## This branch: `develop-2` (KasmVNC 2.0)
+
+`develop-2` is the integration branch for **KasmVNC 2.0**, currently version
+**2.0.0**. Two teams work in parallel: the 1.x line lives on `master` and
+`release/1.x.y`, and 2.0 work lives here. On this branch:
+
+- Start 2.0 work from `develop-2` and target merge requests at `develop-2`,
+  not `master`.
+- 1.x fixes do not reach 2.0 on their own. Bring a fix forward with its own
+  merge request into `develop-2` when 2.0 needs it.
+- Every submodule follows its own `develop-2` branch (see
+  [Submodules](#submodules)).
+- Packages, zips and the Windows MSI built from any non-release branch are
+  named with `.ci/base_version` (2.0.0) or, when higher, the newest `vX.Y.Z`
+  tag plus one patch (`.ci/next_release_version`,
+  `.ci/windows-version.ps1`); `release/X.Y.Z` branches build `X.Y.Z`. The
+  packaging versions (`unix/xserver/hw/vnc/xvnc.c`, the RPM specs,
+  `debian/changelog`, `alpine/kasmvncserver/APKBUILD`) are 2.0.0 too. Bump
+  them together with `builder/bump-package-version <version>`, and raise
+  `.ci/base_version` with them.
+
 ## What KasmVNC is (and isn't)
 
 KasmVNC is a **web-native remote desktop server**. It was forked from TigerVNC
@@ -42,13 +63,21 @@ TigerVNC variant.
 ### Submodules
 
 ```bash
-git submodule init
-git submodule update --remote --merge
+git submodule update --init      # the pinned revisions this commit was tested with
 ```
 
-- `kasmweb` → the noVNC fork (public).
+- `kasmweb` → the noVNC fork (public, GitHub `kasmtech/noVNC`).
+- `kasmvnc-unit-tests` → **private** GitLab repo with the unit suites.
 - `kasmvnc-functional-tests` → **private** GitLab repo; external agents may not
   have access.
+
+On `develop-2` all three track their own `develop-2` branch (`branch =
+develop-2` in `.gitmodules`), and the advisory `submodule_freshness` CI job
+checks that each pin is at the tip of that branch
+(`python3 .ci/check-submodule-freshness.py develop-2` locally). To move the
+pins forward, update each submodule to its `develop-2` tip (`git submodule
+update --remote`), run the tests against that exact set, and commit the new
+gitlinks; a change spanning a submodule and KasmVNC pushes the submodule first.
 
 ## Building (Docker dev container — canonical)
 
@@ -652,10 +681,13 @@ the browser client (`kasmweb/`) and the Xvnc server path before changing it.
   the ticket number — e.g. `feature/VNC-123_add_claude_file`,
   `bugfix/VNC-325_hw_h264_nvenc`.
 - **Frontend (submodule) changes:** if a task touches the UI, create a branch
-  with the **same name** in the `kasmweb` (noVNC) submodule, and point the
-  KasmVNC submodule reference at the tip of that branch. Server and frontend
-  branches for one ticket share the same name.
-- **Commits/PRs:** only commit or push when asked; branch off `master` first.
+  with the **same name** in the `kasmweb` (noVNC) submodule, branched from and
+  merged back into noVNC `develop-2`, and point the KasmVNC submodule reference
+  at the tip of that branch. Server and frontend branches for one ticket share
+  the same name. Before the KasmVNC merge, the noVNC branch is merged and the
+  gitlink moved to the noVNC `develop-2` tip.
+- **Commits/PRs:** only commit or push when asked. For 2.0 work branch off
+  `develop-2` and target `develop-2`; 1.x work branches off `master`.
 
 ## Pointers
 
