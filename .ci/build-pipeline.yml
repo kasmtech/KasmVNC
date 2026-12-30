@@ -157,6 +157,10 @@ functional_test_standard:
   needs:
     - job: windows_x64_msi
       artifacts: true
+      optional: true
+    - job: windows_x64_msi_signed
+      artifacts: true
+      optional: true
   variables:
     KASM_TEST_VM_TTL_MINUTES: "150"
   before_script:
@@ -398,8 +402,9 @@ windows_x64_build:
     - when: on_success
 
 # Windows MSI (win/installer, .ci/windows-msi.ps1), built from the unpacked
-# zip so a packaging failure never costs the zip. Unsigned: signing waits for
-# the protected signing runner (win/docs/msi-installer.md 5). WiX 7 needs its
+# zip so a packaging failure never costs the zip. Unsigned; refs that sign
+# build it in windows_x64_msi_signed instead (same artifact path, so the jobs
+# after it take either). WiX 7 needs its
 # OSMF EULA accepted. Accepted provisionally on 2026-12-17 so development can
 # continue; the legal review and the fee are tracked in FOUND-45, which must
 # be resolved before the MSI is published. Clearing WIX_OSMF_EULA makes
@@ -423,7 +428,42 @@ windows_x64_msi:
     paths: [output/windows_x64_msi/]
   allow_failure: true
   rules:
+    - if: $CI_COMMIT_BRANCH == "feature/FOUND-49_ev_code_signing"
+      when: never
     - when: on_success
+
+# The signed MSI, on the self-hosted kasm-windows2022 runner that also signs
+# kasm-desktop-service. Signs kasmvncserver.exe, kasmvncpasswd.exe and
+# KasmVNCCredentialProvider.dll before WiX packs them, then the MSI
+# (.ci/windows-sign.ps1, DigiCert KeyLocker: the key never reaches the
+# runner). The runner is persistent and shared, so the decoded client
+# certificate lives in a per-job folder that after_script removes as well.
+# Signing refs: for the first test only the FOUND-49 branch; before merging
+# this becomes protected develop-2 and release branches, in this job's rule
+# and in the matching `when: never` rule of windows_x64_msi.
+windows_x64_msi_signed:
+  stage: build
+  tags: [kasm-windows2022]
+  services: []
+  needs:
+    - job: windows_x64_build
+      artifacts: true
+  timeout: 30m
+  resource_group: windows-signing
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+    WIX_OSMF_EULA: "wix7"
+  script:
+    - Expand-Archive -Path output/windows_x64/kasmvncserver_windows_x64.zip -DestinationPath build-msi-ci/install
+    - powershell -NoProfile -ExecutionPolicy Bypass -File .ci/windows-msi.ps1 -Sign -InstallDir build-msi-ci/install -WorkDir build-msi-ci/work -OutDir output/windows_x64_msi
+  after_script:
+    - Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -Path (Join-Path ([System.IO.Path]::GetTempPath()) "kasmvnc-sign-$env:CI_JOB_ID")
+  artifacts:
+    expire_in: 14 days
+    paths: [output/windows_x64_msi/]
+  allow_failure: true
+  rules:
+    - if: $CI_COMMIT_BRANCH == "feature/FOUND-49_ev_code_signing"
 
 # Install, check and uninstall the MSI. Only on the hosted runner: each job
 # gets a new, elevated VM, and the test changes the machine.
@@ -434,6 +474,10 @@ windows_x64_msi_test:
   needs:
     - job: windows_x64_msi
       artifacts: true
+      optional: true
+    - job: windows_x64_msi_signed
+      artifacts: true
+      optional: true
   timeout: 30m
   variables:
     GIT_SUBMODULE_STRATEGY: none
@@ -457,6 +501,9 @@ windows_x64_upload:
     - job: windows_x64_build
       artifacts: true
     - job: windows_x64_msi
+      artifacts: true
+      optional: true
+    - job: windows_x64_msi_signed
       artifacts: true
       optional: true
   variables:

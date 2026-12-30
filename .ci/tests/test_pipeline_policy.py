@@ -55,6 +55,7 @@ class PipelinePolicy(unittest.TestCase):
         self.assertEqual(upload['needs'], [
             {'job': 'windows_x64_build', 'artifacts': True},
             {'job': 'windows_x64_msi', 'artifacts': True, 'optional': True},
+            {'job': 'windows_x64_msi_signed', 'artifacts': True, 'optional': True},
         ])
         self.assertEqual(upload['script'], ['upload_windows_package'])
         stages = ci['stages']
@@ -70,7 +71,10 @@ class PipelinePolicy(unittest.TestCase):
             self.assertEqual(job['services'], [])
             self.assertTrue(job['allow_failure'])
         self.assertEqual(msi['needs'], [{'job': 'windows_x64_build', 'artifacts': True}])
-        self.assertEqual(test['needs'], [{'job': 'windows_x64_msi', 'artifacts': True}])
+        self.assertEqual(test['needs'], [
+            {'job': 'windows_x64_msi', 'artifacts': True, 'optional': True},
+            {'job': 'windows_x64_msi_signed', 'artifacts': True, 'optional': True},
+        ])
         self.assertTrue(any('.ci/windows-msi.ps1' in line for line in msi['script']))
         self.assertTrue(any('.ci/windows-msi-test.ps1' in line for line in test['script']))
         self.assertTrue((ROOT / '.ci/windows-msi.ps1').is_file())
@@ -84,6 +88,34 @@ class PipelinePolicy(unittest.TestCase):
         self.assertIn('-DKASMVNC_WIN_VERSION=$Version', build_script)
         self.assertIn("windows-version.ps1", build_script)
         self.assertIn("windows-version.ps1", (ROOT / '.ci/windows-msi.ps1').read_text())
+
+    def test_windows_msi_is_signed_only_on_signing_refs(self):
+        ci = yaml.safe_load((ROOT / '.ci/build-pipeline.yml').read_text())
+        unsigned, signed = ci['windows_x64_msi'], ci['windows_x64_msi_signed']
+        # The self-hosted signing runner, never a hosted VM.
+        self.assertEqual(signed['tags'], ['kasm-windows2022'])
+        self.assertEqual(signed['services'], [])
+        self.assertEqual(signed['needs'], [{'job': 'windows_x64_build', 'artifacts': True}])
+        self.assertTrue(any('.ci/windows-msi.ps1 -Sign' in line for line in signed['script']))
+        self.assertFalse(any('-Sign' in line for line in unsigned['script']))
+        # Same artifact path, so the jobs after it take whichever ran.
+        self.assertEqual(signed['artifacts'], unsigned['artifacts'])
+        self.assertEqual(signed['variables']['WIX_OSMF_EULA'], 'wix7')
+        # Mutually exclusive: the signing condition runs one and skips the other.
+        signing_if = signed['rules'][0]['if']
+        self.assertEqual(signed['rules'], [{'if': signing_if}])
+        self.assertEqual(unsigned['rules'][0], {'if': signing_if, 'when': 'never'})
+        # The decoded client certificate is removed even if the job is killed.
+        self.assertIn('kasmvnc-sign-$env:CI_JOB_ID', ' '.join(signed['after_script']))
+        # No secret value in the pipeline file; the signing script reads them
+        # from the environment and logs names only.
+        sign_script = (ROOT / '.ci/windows-sign.ps1').read_text()
+        for name in ('SM_HOST', 'SM_API_KEY', 'SM_CLIENT_CERT_FILE_B64', 'SM_CLIENT_CERT_PASSWORD',
+                     'SM_CODE_SIGNING_HASH'):
+            self.assertIn(name, sign_script)
+        self.assertNotIn('Set-PSDebug', sign_script)
+        self.assertIn('verify /pa', sign_script)
+        self.assertIn('/tr $script:KasmTimestampUrl /td SHA256', sign_script)
 
     def test_windows_dependency_cache_survives_timeouts_and_is_pruned(self):
         ci = yaml.safe_load((ROOT / '.ci/build-pipeline.yml').read_text())

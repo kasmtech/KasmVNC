@@ -9,7 +9,10 @@
        requires a VC++ runtime at least that new.
     2. Get WiX: the version pinned in win/installer/.config/dotnet-tools.json
        (dotnet tool install --tool-path under -WorkDir), or -WixExe.
-    3. wix build win/installer/Package.wxs, then a SHA-256 file.
+    3. With -Sign: sign Kasm's own binaries in the install tree, which WiX
+       then compresses into the MSI (.ci/windows-sign.ps1).
+    4. wix build win/installer/Package.wxs.
+    5. With -Sign: sign and verify the MSI. Then a SHA-256 file.
 
   WiX 6 and later binaries come under the Open Source Maintenance Fee EULA,
   which WiX 7 makes you accept before building. Accepting it is Kasm's
@@ -40,6 +43,12 @@
 .PARAMETER WixExtensionVersion
   Version of the WiX extensions; must match the wix.exe. Default: the
   pinned tool version.
+
+.PARAMETER Sign
+  Sign kasmvncserver.exe, kasmvncpasswd.exe, KasmVNCCredentialProvider.dll
+  and the MSI with Kasm's EV certificate (DigiCert KeyLocker). Only on the
+  kasm-windows2022 signing runner; needs the SM_* CI/CD variables. Third-party
+  DLLs are not signed (msi-installer.md 0).
 #>
 [CmdletBinding()]
 param(
@@ -49,7 +58,8 @@ param(
   [string]$WorkDir = 'build-win-ci\msi',
   [string]$ProductVersion = '',
   [string]$WixExe = '',
-  [string]$WixExtensionVersion = ''
+  [string]$WixExtensionVersion = '',
+  [switch]$Sign
 )
 
 Set-StrictMode -Version Latest
@@ -107,6 +117,26 @@ function Get-PinnedWixVersion {
   return $manifest.tools.wix.version
 }
 
+# The hosted runner has the .NET SDK; the signing runner may not. Then a
+# private SDK goes under -WorkDir (no admin rights, nothing machine-wide).
+function Use-Dotnet {
+  if (Get-Command dotnet -ErrorAction SilentlyContinue) {
+    $sdks = @(& dotnet --list-sdks 2>$null | Where-Object { $_ -match '^(\d+)\.' -and [int]$Matches[1] -ge 8 })
+    if ($sdks.Count) { return }
+  }
+  $dir = Join-Path $WorkDir 'dotnet'
+  if (-not (Test-Path (Join-Path $dir 'dotnet.exe'))) {
+    New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
+    $installer = Join-Path $WorkDir 'dotnet-install.ps1'
+    Write-Log "no .NET 8+ SDK on PATH: installing one in $dir"
+    Invoke-WebRequest -UseBasicParsing -Uri 'https://dot.net/v1/dotnet-install.ps1' -OutFile $installer
+    & $installer -Channel 8.0 -InstallDir $dir -NoPath | Out-Host
+    if (-not (Test-Path (Join-Path $dir 'dotnet.exe'))) { throw "dotnet-install did not produce $dir\dotnet.exe" }
+  }
+  $env:DOTNET_ROOT = $dir
+  $env:PATH = "$dir;$env:PATH"
+}
+
 # The pinned wix .NET tool goes into a tool path under -WorkDir, so wix
 # runs from -WorkDir, where `wix extension add` caches the extensions.
 function Get-Wix([string]$Version) {
@@ -114,6 +144,7 @@ function Get-Wix([string]$Version) {
     if (-not (Test-Path $WixExe)) { throw "wix.exe not found at $WixExe" }
     return (Resolve-Path $WixExe).Path
   }
+  Use-Dotnet
   $toolPath = Join-Path $WorkDir 'tools'
   $exe = Join-Path $toolPath 'wix.exe'
   if (Test-Path $exe) {
@@ -136,6 +167,13 @@ try {
     }
   } else {
     Write-Log "no -DriverDir: building without the Virtual Display feature"
+  }
+
+  if ($Sign) {
+    . (Join-Path $PSScriptRoot 'windows-sign.ps1')
+    Initialize-KasmSigning
+    Invoke-KasmSign (@('kasmvncserver.exe', 'kasmvncpasswd.exe', 'KasmVNCCredentialProvider.dll') |
+      ForEach-Object { Join-Path $InstallDir $_ })
   }
 
   $vcMin = Get-VcRuntimeMinVersion (Join-Path $InstallDir 'kasmvncserver.exe')
@@ -171,6 +209,8 @@ try {
     Invoke-Native $wix $wixArgs
   } finally { Pop-Location }
 
+  if ($Sign) { Invoke-KasmSign @($msi) 'KasmVNC Server' }
+
   $hash = (Get-FileHash -Algorithm SHA256 $msi).Hash.ToLowerInvariant()
   Set-Content -Encoding ascii -NoNewline -Path "$msi.sha256" -Value ("{0}  {1}`n" -f $hash, (Split-Path $msi -Leaf))
   Write-Log ("built {0} sha256={1}" -f (Split-Path $msi -Leaf), $hash)
@@ -179,4 +219,7 @@ try {
 catch {
   Write-Log ("FAILED: {0}" -f $_.Exception.Message)
   exit 1
+}
+finally {
+  if ($Sign -and (Get-Command Remove-KasmSigning -ErrorAction SilentlyContinue)) { Remove-KasmSigning }
 }

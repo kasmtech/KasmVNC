@@ -37,7 +37,10 @@ class WindowsFunctionalJobs(unittest.TestCase):
     def test_tiers_install_this_pipelines_msi_before_any_launch(self):
         for name in TIERS:
             job = resolved_job(self.ci, name)
-            self.assertEqual(job['needs'], [{'job': 'windows_x64_msi', 'artifacts': True}])
+            self.assertEqual(job['needs'], [
+                {'job': 'windows_x64_msi', 'artifacts': True, 'optional': True},
+                {'job': 'windows_x64_msi_signed', 'artifacts': True, 'optional': True},
+            ])
             launch = next(command for command in job['script'] if 'virtualization.windows_matrix' in command)
             self.assertIn('--tier "$WINDOWS_TIER"', launch)
             self.assertLess(job['script'].index('prepare_windows_functional_tests'), job['script'].index(launch))
