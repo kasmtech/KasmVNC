@@ -217,6 +217,11 @@ try {
                  'policy\KasmVNC.admx', 'licenses\openssl\copyright') {
     if (-not (Test-Path (Join-Path $installDir $f))) { throw "install tree is missing $f" }
   }
+  # Each Kasm program is installed once, at the top level: a copy in a
+  # subfolder would ship in the MSI unsigned.
+  $strays = @(Get-ChildItem -Path $installDir -Recurse -File -Include 'kasmvncserver.exe', 'kasmvncpasswd.exe', 'KasmVNCCredentialProvider.dll' |
+    Where-Object { $_.DirectoryName -ne (Get-Item $installDir).FullName })
+  if ($strays) { throw ("install tree has extra copies of Kasm programs: {0}" -f (($strays | ForEach-Object FullName) -join ', ')) }
   Test-Dependencies $installDir
   Invoke-Native (Join-Path $installDir 'kasmvncserver.exe') @('-version')
   foreach ($f in 'kasmvncserver.exe', 'kasmvncpasswd.exe', 'KasmVNCCredentialProvider.dll') {

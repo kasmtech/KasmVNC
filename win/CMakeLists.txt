@@ -121,8 +121,11 @@ target_link_libraries(kasmvncpasswd kasm_win32_compat OpenSSL::Crypto)
 kasm_win_version_resource(kasmvncpasswd kasmvncpasswd.exe "KasmVNC password tool")
 
 # Ship the vcpkg DLLs the build copied next to the programs (applocal).
+# credprov is the credential provider's own build folder: its DLL is
+# installed once, at the top level, by win/credprov/CMakeLists.txt.
 install(DIRECTORY $<TARGET_FILE_DIR:kasmvncserver>/ DESTINATION .
-        FILES_MATCHING PATTERN "*.dll" PATTERN "CMakeFiles" EXCLUDE PATTERN "events" EXCLUDE)
+        FILES_MATCHING PATTERN "*.dll" PATTERN "CMakeFiles" EXCLUDE PATTERN "events" EXCLUDE
+        PATTERN "credprov" EXCLUDE)
 install(TARGETS kasmvncserver kasmvncpasswd RUNTIME DESTINATION .)
 install(FILES
   ${CMAKE_SOURCE_DIR}/unix/kasmvnc_defaults.yaml

@@ -457,7 +457,9 @@ windows_x64_msi_signed:
     - Expand-Archive -Path output/windows_x64/kasmvncserver_windows_x64.zip -DestinationPath build-msi-ci/install
     - powershell -NoProfile -ExecutionPolicy Bypass -File .ci/windows-msi.ps1 -Sign -InstallDir build-msi-ci/install -WorkDir build-msi-ci/work -OutDir output/windows_x64_msi
   after_script:
-    - Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -Path (Join-Path ([System.IO.Path]::GetTempPath()) "kasmvnc-sign-$env:CI_JOB_ID")
+    # The script's finally block normally removed it already; Test-Path keeps
+    # the step from reporting a failure when there is nothing to remove.
+    - $dir = Join-Path ([System.IO.Path]::GetTempPath()) "kasmvnc-sign-$env:CI_JOB_ID"; if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
   artifacts:
     expire_in: 14 days
     paths: [output/windows_x64_msi/]
