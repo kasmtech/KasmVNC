@@ -58,7 +58,7 @@ function Find-Smctl {
 function Initialize-KasmSigning {
   $required = 'SM_HOST', 'SM_API_KEY', 'SM_CLIENT_CERT_FILE_B64', 'SM_CLIENT_CERT_PASSWORD', 'SM_CODE_SIGNING_HASH'
   $missing = @($required | Where-Object { -not [Environment]::GetEnvironmentVariable($_) })
-  Write-SignLog ("ref {0}, protected={1}" -f $env:CI_COMMIT_REF_NAME, $env:CI_COMMIT_REF_PROTECTED)
+  Write-SignLog ("ref {0}, protected={1}, pipeline {2}" -f $env:CI_COMMIT_REF_NAME, $env:CI_COMMIT_REF_PROTECTED, $env:CI_PIPELINE_ID)
   foreach ($name in $required) {
     $state = if ($missing -contains $name) { 'missing' } else { 'set' }
     # A machine-level value would reach every job on the runner, protected
@@ -67,6 +67,10 @@ function Initialize-KasmSigning {
     Write-SignLog "$name $state$machine"
   }
   if ($missing.Count) {
+    # Names only, never values: shows a variable that arrived under another
+    # name (renamed, misspelled or differently cased).
+    $present = @(Get-ChildItem Env: | Where-Object { $_.Name -like 'SM_*' } | ForEach-Object Name | Sort-Object)
+    Write-SignLog ("SM_* names in this job: {0}" -f $(if ($present.Count) { $present -join ', ' } else { '(none)' }))
     throw ("signing variables not available to this job: {0}. They are protected CI/CD variables: the ref must be protected and the variables must reach this project." -f ($missing -join ', '))
   }
 
